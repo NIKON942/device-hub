@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 
 // Типи повторюють crates/hub-core/src/{model,change,settings}.rs та app/src/hub.rs.
 export type Kind = "mouse" | "buds" | "keyboard";
+/** Власний ID пристрою: `mouse/1532:009C`. */
+export type DeviceId = `${Kind}/${string}`;
 export type Link = "unknown" | "ready" | "asleep" | "absent" | "failed";
 export type Part = "single" | "left" | "right" | "case";
 export type Noise = "cancelling" | "off" | "transparency" | "transparencyVoice";
@@ -190,6 +192,7 @@ export function writeKind(change: Change): WriteKind | null {
 }
 
 export interface Device {
+  device: DeviceId;
   kind: Kind;
   link: Link;
   error: string | null;
@@ -208,7 +211,7 @@ export type PopupData = "battery" | "connection" | "dpi" | "polling" | "noise" |
 export type PopupButtons = "dpi" | "polling" | "noise" | "connect";
 /** Що показує спливна панель. Порядок у списку - порядок на панелі. */
 export interface PopupDevice {
-  kind: Kind;
+  device: DeviceId;
   shown: boolean;
   data: PopupData[];
   buttons: PopupButtons[];
@@ -228,6 +231,18 @@ export interface Wheel {
   pauseFullscreen: boolean;
 }
 
+/** Через донгл клавіатура має інші команди, тому й згоди там окремі. */
+export interface Consents {
+  main: WriteKind[];
+  dongle: WriteKind[];
+}
+
+export const kindOf = (device: DeviceId) => device.split("/")[0] as Kind;
+
+export function consentsOf(settings: Settings, { device, kind, connection }: Device): WriteKind[] {
+  return settings.consents[device]?.[kind === "keyboard" && connection === "dongle" ? "dongle" : "main"] ?? [];
+}
+
 export interface Settings {
   /** `system` або назва однієї теми. */
   theme: string;
@@ -242,10 +257,8 @@ export interface Settings {
   blockOffset: number | null;
   lowBattery: boolean;
   lowThresholds: number[];
-  /** Типи запису, які пристрій власника вже підтвердив. */
-  consents: WriteKind[];
-  /** Згоди на запис у клавіатуру через донгл: там інші команди. */
-  dongleConsents: WriteKind[];
+  /** Типи запису, які кожен пристрій власника вже підтвердив. */
+  consents: Partial<Record<DeviceId, Consents>>;
   hotkeys: { connect: Combo | null; noise: Combo | null };
   wheel: Wheel;
   /** Порожній список програма замінює типовим. */
@@ -257,9 +270,9 @@ export interface Snapshot {
   settings: Settings;
   autostart: boolean;
   conflicts: { kind: Kind; name: string }[];
-  sim: Record<Kind, Scenario> | null;
+  sim: Record<DeviceId, Scenario> | null;
   /** Як закінчилася остання зміна пристрою. */
-  writes: Partial<Record<Kind, { state: "pending" | "applied" | "failed"; error: string | null }>>;
+  writes: Partial<Record<DeviceId, { state: "pending" | "applied" | "failed"; error: string | null }>>;
   hotkeysTaken: ("connect" | "noise")[];
   wheelState: "off" | "on" | "noKeyboard" | "paused" | "failed" | "simulated";
   /** Запущено AutoHotkey. */
@@ -276,8 +289,8 @@ export interface Api {
   setAutostart(on: boolean): Promise<void>;
   /** Помилка - до пристрою нічого не пішло. Код `consent` - спершу спитати власника. */
   /** `connection` - те, яке бачить власник: якщо пристрій уже на іншому, запису не буде. */
-  apply(change: Change, confirmed: boolean, connection: Connection | null): Promise<void>;
-  setScenario(kind: Kind, scenario: Scenario): Promise<void>;
+  apply(device: DeviceId, change: Change, confirmed: boolean, connection: Connection | null): Promise<void>;
+  setScenario(device: DeviceId, scenario: Scenario): Promise<void>;
   /** Спливна панель картинкою PNG, намальована самою програмою. `null` у браузері. */
   popupPicture(scale: number): Promise<ArrayBuffer | null>;
   onChange(call: () => void): () => void;
@@ -295,8 +308,8 @@ const tauri: Api = {
   refresh: () => invoke("refresh"),
   changeSettings: (patch) => invoke("change_settings", { patch }),
   setAutostart: (on) => invoke("set_autostart", { on }),
-  apply: (change, confirmed, connection) => invoke("apply_change", { change, confirmed, connection }),
-  setScenario: (kind, scenario) => invoke("set_scenario", { kind, scenario }),
+  apply: (device, change, confirmed, connection) => invoke("apply_change", { device, change, confirmed, connection }),
+  setScenario: (device, scenario) => invoke("set_scenario", { device, scenario }),
   popupPicture: (scale) => invoke("popup_picture", { scale }),
   onChange: (call) => subscribe("changed", call),
   onPage: (call) => subscribe("page", call),

@@ -211,7 +211,7 @@ export function LinkState({ link }: { link: Link }) {
 /** Стан запису замість стану зв'язку, доки пристрій на зв'язку. Після невдачі подробиці - окремим рядком. */
 export function DeviceState({ device, writes }: { device: Device; writes: Snapshot["writes"] }) {
   const { t } = useText();
-  const write = writes[device.kind];
+  const write = writes[device.device];
   if (!write || (write.state === "applied" && device.link !== "ready")) return <LinkState link={device.link} />;
   const [tone, icon, text]: [string, IconName, Key] = {
     pending: ["warn", "clock", "write.pending"] as const,

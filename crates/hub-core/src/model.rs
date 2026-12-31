@@ -1,6 +1,6 @@
 //! Стан пристрою таким, яким його бачить інтерфейс. Лише те, що підтвердив сам пристрій.
 
-use crate::WriteKind;
+use crate::{DeviceId, WriteKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -631,11 +631,14 @@ pub struct Reading {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceState {
+    pub device: DeviceId,
+    /// Родина: значок, назва й вид сторінки.
     pub kind: DeviceKind,
     pub link: Link,
     pub error: Option<ErrorCode>,
     pub connection: Option<Connection>,
     pub model: Option<String>,
+    /// Що пристрій назвав сам. За донглом невпізнаної клавіатури може бути й чужа.
     pub id: Option<String>,
     pub firmware: Option<String>,
     pub battery: Vec<Cell>,
@@ -645,9 +648,10 @@ pub struct DeviceState {
 }
 
 impl DeviceState {
-    pub fn new(kind: DeviceKind) -> Self {
+    pub fn new(device: DeviceId) -> Self {
         Self {
-            kind,
+            device,
+            kind: device.kind,
             link: Link::Unknown,
             error: None,
             connection: None,
@@ -726,7 +730,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sleep_keeps_last_known_values() {
-        let mut s = DeviceState::new(DeviceKind::Mouse);
+        let mut s = DeviceState::new(DeviceId::DEATHADDER);
         s.apply(Ok(reading(64)), 100);
         s.apply(Err(ErrorCode::Asleep), 200);
         assert_eq!((s.link, s.read_at), (Link::Asleep, Some(100)));
@@ -735,7 +739,7 @@ pub(crate) mod tests {
 
     #[test]
     fn absence_clears_battery_and_return_restores_it() {
-        let mut s = DeviceState::new(DeviceKind::Mouse);
+        let mut s = DeviceState::new(DeviceId::DEATHADDER);
         s.apply(Ok(reading(64)), 100);
         s.apply(Err(ErrorCode::NotFound), 200);
         assert_eq!(s.link, Link::Absent);
@@ -750,7 +754,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lowest_ignores_the_case() {
-        let mut s = DeviceState::new(DeviceKind::Buds);
+        let mut s = DeviceState::new(DeviceId::ENCO);
         let cell = |part, percent| Cell {
             part,
             percent,

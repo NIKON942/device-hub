@@ -1,4 +1,5 @@
-import type { Device, KeyboardDetails, Snapshot } from "../api";
+import type { Device, DeviceId, KeyboardDetails, Snapshot } from "../api";
+import { ChangesOf, type Send } from "../changes";
 import { Battery, DeviceState, Value } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { EFFECTS } from "../effects";
@@ -36,24 +37,26 @@ function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
   );
 }
 
-export function Devices({ snapshot, open }: { snapshot: Snapshot; open(page: Device["kind"]): void }) {
+export function Devices({ snapshot, open, send }: { snapshot: Snapshot; open(page: DeviceId): void; send: Send }) {
   const { t } = useText();
   const low = snapshot.settings.lowThresholds[0] ?? 0;
   return snapshot.devices.map((d) => {
     const name = d.model ?? t(`device.${d.kind}`);
     const about = d.connection ? `${t(`device.${d.kind}`)}, ${t(`connection.${d.connection}`)}` : t(`device.${d.kind}`);
     return (
-      <section key={d.kind} className="group">
-        <button onClick={() => open(d.kind)} aria-label={t("action.openDevice", { name })}>
+      <section key={d.device} className="group">
+        <button onClick={() => open(d.device)} aria-label={t("action.openDevice", { name })}>
           <Icon name={d.kind} size={22} />
           <span>
             <strong>{name}</strong>
             <small>{about}</small>
           </span>
-          {(d.link !== "ready" || snapshot.writes[d.kind]) && <DeviceState device={d} writes={snapshot.writes} />}
+          {(d.link !== "ready" || snapshot.writes[d.device]) && <DeviceState device={d} writes={snapshot.writes} />}
           <Battery device={d} low={low} />
         </button>
-        <Quick device={d} snapshot={snapshot} />
+        <ChangesOf device={d} settings={snapshot.settings} send={send}>
+          <Quick device={d} snapshot={snapshot} />
+        </ChangesOf>
         <WriteNote device={d} snapshot={snapshot} />
       </section>
     );

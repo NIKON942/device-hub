@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type Api, type Change, type Connection, type Kind, type Snapshot, writeKind } from "./api";
-import { ChangesContext } from "./changes";
+import { type Api, type Change, type Connection, type Device, type DeviceId, type Snapshot } from "./api";
+import { ChangesOf } from "./changes";
 import { Ask } from "./components/Ask";
 import { Note } from "./components/controls";
 import { SideEdge } from "./components/SideEdge";
@@ -12,29 +12,14 @@ import { Devices } from "./pages/Devices";
 import { SettingsPage } from "./pages/Settings";
 import { type Draft, useDocument } from "./theme";
 
-const PAGES = ["devices", "mouse", "buds", "keyboard", "settings"] as const;
-type Page = (typeof PAGES)[number];
+/** Сторінка пристрою зветься його ID. */
+type Page = "devices" | "settings" | DeviceId;
 
-const toPage = (text: string): Page => PAGES.find((p) => p === text) ?? "devices";
-
-const ICONS: Record<Page, IconName> = {
-  devices: "home",
-  mouse: "mouse",
-  buds: "buds",
-  keyboard: "keyboard",
-  settings: "gear",
-};
-const NAMES: Record<Page, Key> = {
-  devices: "nav.devices",
-  mouse: "device.mouse",
-  buds: "device.buds",
-  keyboard: "device.keyboard",
-  settings: "nav.settings",
-};
+const toPage = (text: string): Page => (text === "settings" || text.includes("/") ? (text as Page) : "devices");
 
 /** Найменший заряд самого пристрою, без кейса: те саме число, що й у блоці. */
-export function lowest(snapshot: Snapshot, kind: Kind): number | null {
-  const cells = snapshot.devices.find((d) => d.kind === kind)?.battery.filter((c) => c.part !== "case") ?? [];
+export function lowest(device: Device): number | null {
+  const cells = device.battery.filter((c) => c.part !== "case");
   return cells.length ? Math.min(...cells.map((c) => c.percent)) : null;
 }
 
@@ -43,7 +28,7 @@ export function App({ api }: { api: Api }) {
   const [page, setPage] = useState<Page>(() => toPage(location.hash.slice(1)));
   const [failure, setFailure] = useState<string>();
   /** Зміна, на яку чекаємо згоди. */
-  const [asked, setAsked] = useState<{ change: Change; connection: Connection | null }>();
+  const [asked, setAsked] = useState<{ device: DeviceId; change: Change; connection: Connection | null }>();
   /** Кольори, які власник підбирає просто зараз. */
   const [draft, setDraft] = useState<Draft>();
   /** Ширина бічної панелі, поки її тягнуть і доки не збережено. */
@@ -80,31 +65,25 @@ export function App({ api }: { api: Api }) {
   }, []);
 
   const apply = useCallback(
-    (change: Change, confirmed: boolean, connection: Connection | null) => {
+    (device: DeviceId, change: Change, confirmed: boolean, connection: Connection | null) => {
       setFailure(undefined);
       setAsked(undefined);
       // Повернення початкових кнопок стирає нинішні, тому про нього питаємо завжди.
-      if (change.type === "restoreButtons" && !confirmed) return setAsked({ change, connection });
-      api.apply(change, confirmed, connection).catch((code: unknown) => (code === "consent" ? setAsked({ change, connection }) : setFailure(String(code))));
+      if (change.type === "restoreButtons" && !confirmed) return setAsked({ device, change, connection });
+      api.apply(device, change, confirmed, connection).catch((code: unknown) => (code === "consent" ? setAsked({ device, change, connection }) : setFailure(String(code))));
     },
     [api],
   );
-  const devices = snapshot?.devices;
-  const send = useCallback(
-    (change: Change) => {
-      const kind = writeKind(change);
-      apply(change, false, devices?.find((d) => kind?.startsWith(d.kind))?.connection ?? null);
-    },
-    [apply, devices],
-  );
+  const send = useCallback((d: Device, change: Change) => apply(d.device, change, false, d.connection), [apply]);
 
   const show = (p: Page) => {
     setPage(p);
     setAsked(undefined);
     setFailure(undefined);
   };
+  const pages: Page[] = ["devices", ...(snapshot?.devices.map((d) => d.device) ?? []), "settings"];
   useKeys((index) => {
-    const page = PAGES[index];
+    const page = pages[index];
     if (!page) return false;
     show(page);
     // Те, на чому був фокус, зникає разом зі сторінкою.
@@ -114,16 +93,15 @@ export function App({ api }: { api: Api }) {
 
   if (!snapshot) return null;
   const lang = snapshot.settings.language;
-  const device = snapshot.devices.find((d) => d.kind === page);
+  const device = snapshot.devices.find((d) => d.device === page);
 
   const set = (patch: Parameters<Api["changeSettings"]>[0]) => run(api.changeSettings(patch));
 
-  const link = (p: Page) => {
-    const level = p === "devices" || p === "settings" ? null : lowest(snapshot, p);
+  const link = (p: Page, icon: IconName, name: Key, level: number | null = null) => {
     return (
-      <button key={p} tabIndex={p === page ? 0 : -1} aria-keyshortcuts={`Control+${PAGES.indexOf(p) + 1}`} aria-current={p === page ? "page" : undefined} onClick={() => show(p)}>
-        <Icon name={ICONS[p]} />
-        <span>{translate(lang, NAMES[p])}</span>
+      <button key={p} tabIndex={p === page ? 0 : -1} aria-keyshortcuts={`Control+${pages.indexOf(p) + 1}`} aria-current={p === page ? "page" : undefined} onClick={() => show(p)}>
+        <Icon name={icon} />
+        <span>{translate(lang, name)}</span>
         <small>{level !== null && translate(lang, "battery.percent", { percent: level })}</small>
       </button>
     );
@@ -131,12 +109,12 @@ export function App({ api }: { api: Api }) {
 
   return (
     <LangContext value={lang}>
-      <ChangesContext value={{ send, consents: snapshot.settings.consents }}>
         <div className="app" style={{ gridTemplateColumns: `${width ?? saved}px 1fr` }}>
           <nav ref={side} className="side" aria-label={translate(lang, "nav.label")}>
-            {PAGES.slice(0, 4).map(link)}
+            {link("devices", "home", "nav.devices")}
+            {snapshot.devices.map((d) => link(d.device, d.kind, `device.${d.kind}`, lowest(d)))}
             <span className="flex-1" />
-            {link("settings")}
+            {link("settings", "gear", "nav.settings")}
           </nav>
           <SideEdge
             width={width ?? snapshot.settings.sideWidth}
@@ -147,7 +125,7 @@ export function App({ api }: { api: Api }) {
             }}
           />
           <main className="page">
-            {asked && <Ask {...asked} yes={() => apply(asked.change, true, asked.connection)} no={() => setAsked(undefined)} />}
+            {asked && <Ask {...asked} yes={() => apply(asked.device, asked.change, true, asked.connection)} no={() => setAsked(undefined)} />}
             {failure && (
               <div role="alert">
                 <Note>{translate(lang, errorKey(failure))}</Note>
@@ -155,13 +133,16 @@ export function App({ api }: { api: Api }) {
             )}
             {/* Поки питання відкрите, змінити те, про що питають, не можна. */}
             <div className="contents" inert={asked !== undefined}>
-            {page === "devices" && <Devices snapshot={snapshot} open={show} />}
+            {page === "devices" && <Devices snapshot={snapshot} open={show} send={send} />}
             {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} preview={setDraft} />}
-            {device && <DevicePage key={device.kind} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} set={set} />}
+            {device && (
+                <ChangesOf device={device} settings={snapshot.settings} send={send}>
+                  <DevicePage key={device.device} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} set={set} />
+                </ChangesOf>
+              )}
             </div>
           </main>
         </div>
-      </ChangesContext>
     </LangContext>
   );
 }

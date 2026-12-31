@@ -1,17 +1,17 @@
 //! Один потік на пристрій. Він єдиний звертається до пристрою, тому дві команди водночас неможливі.
 
 use crate::{
-    Change, Connection, Details, DeviceKind, DeviceState, ErrorCode, Link, Reading, unix_now,
+    Change, Connection, Details, DeviceId, DeviceState, ErrorCode, Link, Reading, unix_now,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub trait Device: Send {
-    fn kind(&self) -> DeviceKind;
+    fn id(&self) -> DeviceId;
     /// Повне читання. Може тривати секунди: виконується в потоці пристрою.
     fn read(&mut self) -> Result<Reading, ErrorCode>;
     /// Одна зміна: прочитати поточне, записати, якщо воно інше, перечитати й порівняти.
@@ -36,6 +36,10 @@ pub fn read(device: &mut dyn Device) -> Result<Reading, ErrorCode> {
 
 fn write(device: &mut dyn Device, change: &Change) -> Result<Written, ErrorCode> {
     change.check()?;
+    // Зміна не за адресою до пристрою не доходить.
+    if change.family() != device.id().kind {
+        return Err(ErrorCode::Invalid);
+    }
     alone(device, |d| d.write(change))
 }
 
@@ -43,10 +47,12 @@ fn alone<T>(
     device: &mut dyn Device,
     talk: impl FnOnce(&mut dyn Device) -> Result<T, ErrorCode>,
 ) -> Result<T, ErrorCode> {
-    static BUSY: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
-    let _guard = BUSY[device.kind() as usize]
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    static BUSY: Mutex<BTreeMap<DeviceId, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let busy = {
+        let mut all = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        all.entry(device.id()).or_default().clone()
+    };
+    let _guard = busy.lock().unwrap_or_else(PoisonError::into_inner);
     catch_unwind(AssertUnwindSafe(|| talk(device))).unwrap_or(Err(ErrorCode::Io))
 }
 
@@ -95,7 +101,7 @@ impl Worker {
     ) -> Self {
         let (commands, inbox) = channel();
         let body = move || {
-            let mut state = DeviceState::new(device.kind());
+            let mut state = DeviceState::new(device.id());
             let mut again = AGAIN;
             let mut queue = VecDeque::new();
             loop {
@@ -228,16 +234,16 @@ mod tests {
     const LONG: Duration = Duration::from_secs(5);
 
     /// Віддає задані відповіді по черзі, остання повторюється. `None` - паніка в коді пристрою.
-    struct Script(Mutex<Vec<Step>>, Vec<Change>);
+    struct Script(DeviceId, Mutex<Vec<Step>>, Vec<Change>);
     type Step = Option<Result<Reading, ErrorCode>>;
 
     impl Device for Script {
-        fn kind(&self) -> DeviceKind {
-            DeviceKind::Mouse
+        fn id(&self) -> DeviceId {
+            self.0
         }
         fn read(&mut self) -> Result<Reading, ErrorCode> {
             let next = {
-                let mut all = self.0.lock().unwrap();
+                let mut all = self.1.lock().unwrap();
                 if all.len() > 1 {
                     all.remove(0)
                 } else {
@@ -248,7 +254,7 @@ mod tests {
         }
         /// Вдається лише частота: решта змін - відмова.
         fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
-            self.1.push(change.clone());
+            self.2.push(change.clone());
             match change {
                 Change::Polling { hz } => Ok(Written {
                     details: Some(Details::Mouse(crate::MouseDetails {
@@ -266,8 +272,16 @@ mod tests {
         script: Vec<Option<Result<Reading, ErrorCode>>>,
         pace: Pace,
     ) -> (Worker, Receiver<DeviceState>) {
+        run_as(DeviceId::DEATHADDER, script, pace)
+    }
+
+    fn run_as(
+        id: DeviceId,
+        script: Vec<Option<Result<Reading, ErrorCode>>>,
+        pace: Pace,
+    ) -> (Worker, Receiver<DeviceState>) {
         let (tx, rx) = channel();
-        let device = Script(Mutex::new(script), vec![]);
+        let device = Script(id, Mutex::new(script), vec![]);
         let worker = Worker::spawn(Box::new(device), pace, move |s| {
             let _ = tx.send(s);
         });
@@ -358,7 +372,7 @@ mod tests {
             });
             r
         };
-        let (w, _rx) = run(vec![Some(Ok(holding(4)))], NEVER);
+        let (w, _rx) = run_as(DeviceId::S75, vec![Some(Ok(holding(4)))], NEVER);
         let (tx, results) = channel();
         for seen in [holding(5), holding(4)] {
             let tx = tx.clone();
@@ -377,6 +391,16 @@ mod tests {
             [next(), next()],
             [Err(ErrorCode::Stale), Err(ErrorCode::Refused)]
         );
+    }
+
+    #[test]
+    fn a_change_for_another_family_never_reaches_the_device() {
+        let (w, _rx) = run_as(DeviceId::ENCO, vec![Some(Ok(reading(5)))], NEVER);
+        let (tx, results) = channel();
+        w.change(Change::Polling { hz: 500 }, None, None, move |r| {
+            tx.send(r).unwrap();
+        });
+        assert_eq!(results.recv_timeout(LONG), Ok(Err(ErrorCode::Invalid)));
     }
 
     #[test]

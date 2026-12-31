@@ -122,7 +122,7 @@ export function ConnectRow({ device, snapshot, first }: { device: Device; snapsh
     <Row label={t("buds.connection")} first={first}>
       <button
         className="key"
-        disabled={snapshot.writes.buds?.state === "pending"}
+        disabled={snapshot.writes[device.device]?.state === "pending"}
         onClick={() => send({ type: on ? "disconnect" : "connect" })}
       >
         {t(on ? "buds.disconnect" : "buds.connect")}

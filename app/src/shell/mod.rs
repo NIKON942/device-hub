@@ -9,11 +9,12 @@ mod views;
 
 pub use palette::Palette;
 pub use taskbar::apps_are_light;
-pub use views::Action;
+pub use views::{Action, Page};
 
 use crate::hub::{HotkeyAction, Hub, Snapshot, WheelState};
 use canvas::Canvas;
 use hub_actions::Hook;
+use hub_core::DeviceId;
 use hub_core::battery::LowBattery;
 use hub_core::i18n::{t, tf};
 use hub_core::settings::{Hotkeys, Settings, Wheel};
@@ -517,7 +518,7 @@ impl Shell {
         );
         let lang = self.hub.settings().language;
         for low in news {
-            let device = t(lang, &format!("device.{}", low.kind.id()));
+            let device = t(lang, &format!("device.{}", low.device.kind.id()));
             let args = [
                 ("device", device.as_str()),
                 ("percent", &*low.percent.to_string()),
@@ -605,11 +606,11 @@ impl Shell {
     }
 
     fn run_action(&self, action: Action) {
-        if let Some((change, page)) = action.change(&self.hub.snapshot()) {
+        if let Some((device, change)) = action.change(&self.hub.snapshot()) {
             // Картка лишається відкритою й показує, чим закінчилося. Питання - лише у вікні.
-            if self.hub.apply(change, false).is_err() {
+            if self.hub.apply(device, change, false).is_err() {
                 self.close_popup();
-                (self.act)(Action::Open(page));
+                (self.act)(Action::Open(Page::Device(device)));
             }
             return;
         }
@@ -629,9 +630,9 @@ impl Shell {
         match message {
             UPDATE => self.update(),
             BUTTONS => self.dock(),
-            SHOW => (self.act)(Action::Open("devices")),
+            SHOW => (self.act)(Action::Open(Page::Devices)),
             TRAY => match lp.0 as u32 {
-                WM_LBUTTONUP => (self.act)(Action::Open("devices")),
+                WM_LBUTTONUP => (self.act)(Action::Open(Page::Devices)),
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.show_popup(Popup::Menu, cursor()),
                 _ => {}
             },
@@ -643,7 +644,7 @@ impl Shell {
                     _ => HotkeyAction::Noise,
                 };
                 if self.hub.hotkey(action).is_err() {
-                    (self.act)(Action::Open("buds"));
+                    (self.act)(Action::Open(Page::Device(DeviceId::ENCO)));
                 }
             }
             WM_TIMER => {

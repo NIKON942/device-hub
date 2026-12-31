@@ -6,6 +6,7 @@ pub mod bluetooth;
 pub mod change;
 pub mod conflicts;
 pub mod i18n;
+pub mod id;
 pub mod journal;
 pub mod model;
 pub mod originals;
@@ -15,6 +16,7 @@ pub mod themes;
 pub mod worker;
 
 pub use change::{Change, WriteKind};
+pub use id::{DeviceId, Model};
 pub use model::*;
 
 /// Секунди від початку епохи Unix.

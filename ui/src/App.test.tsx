@@ -2,9 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
-import type { Api, KeyboardDetails, Snapshot } from "./api";
+import type { Api, KeyboardDetails, Kind, Settings, Snapshot, WriteKind } from "./api";
 import { mouseLayout } from "./components/pictures";
-import { demo } from "./demo";
+import { demo, IDS, scenarios } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
 import { neighbour } from "./keys";
@@ -36,6 +36,8 @@ const start = async (api: Api = demo()) => {
   await screen.findByRole("navigation");
   return api;
 };
+/** Згоди на звичайні записи одного пристрою. */
+const allowed = (kind: Kind, ...main: WriteKind[]): Settings["consents"] => ({ [IDS[kind]]: { main, dongle: [] } });
 const go = (name: string) => fireEvent.click(within(screen.getByRole("navigation")).getByText(name));
 
 test("три пристрої на головній сторінці", async () => {
@@ -48,7 +50,7 @@ test("три пристрої на головній сторінці", async () 
 
 test("у меню найменший заряд без кейса", async () => {
   const snapshot = await demo().snapshot();
-  expect([lowest(snapshot, "buds"), lowest(snapshot, "mouse"), lowest(snapshot, "keyboard")]).toEqual([75, 64, null]);
+  expect(snapshot.devices.map(lowest)).toEqual([64, 75, null]);
 });
 
 test("клавіатура: сторінки, вкладки й рядки без миші", async () => {
@@ -185,17 +187,17 @@ test("власна тема: перегляд наживо, попереджен
 });
 
 test("від'єднаний пристрій пояснює, що робити, а повернений показує дані", async () => {
-  const api = await start(demo({ sim: { mouse: "absent", buds: "ready", keyboard: "ready" } }));
+  const api = await start(demo({ sim: scenarios({ mouse: "absent" }) }));
   go(uk["device.mouse"]);
   expect(await screen.findByText(uk["error.notFound"])).toBeTruthy();
   expect(screen.queryByText("0%")).toBeNull();
-  await api.setScenario("mouse", "ready");
+  await api.setScenario(IDS.mouse, "ready");
   expect(await screen.findByText(uk["link.ready"])).toBeTruthy();
   expect(screen.queryByText(uk["error.notFound"])).toBeNull();
 });
 
 test("сонний пристрій лишає останні дані й час", async () => {
-  await start(demo({ sim: { mouse: "asleep", buds: "ready", keyboard: "ready" } }));
+  await start(demo({ sim: scenarios({ mouse: "asleep" }) }));
   go(uk["device.mouse"]);
   expect(screen.getByText(uk["link.asleep"])).toBeTruthy();
   expect(screen.getByText(/Останні відомі дані, \d\d:\d\d/)).toBeTruthy();
@@ -266,11 +268,14 @@ test("перший запис питає, показує стан і зніма�
   expect(await screen.findByText(uk["write.applied.mouse"])).toBeTruthy();
   expect(wanted.getAttribute("aria-pressed")).toBe("true");
   expect(screen.getAllByText(uk["write.unverified"])).toHaveLength(marks - 1);
-  expect(apply.mock.calls.map(([, confirmed]) => confirmed)).toEqual([false, true]);
+  expect(apply.mock.calls.map(([device, , confirmed]) => [device, confirmed])).toEqual([
+    [IDS.mouse, false],
+    [IDS.mouse, true],
+  ]);
 });
 
 test("скасоване питання нічого не надсилає", async () => {
-  const api = await start(demo({ settings: { ...(await demo().snapshot()).settings, consents: ["mouseButton"] } }));
+  const api = await start(demo({ settings: { ...(await demo().snapshot()).settings, consents: allowed("mouse", "mouseButton") } }));
   const apply = vi.spyOn(api, "apply");
   go(uk["device.mouse"]);
   fireEvent.click(screen.getByText(uk["mouse.restore"]));
@@ -282,7 +287,7 @@ test("скасоване питання нічого не надсилає", asy
 });
 
 test("кнопку миші можна призначити комбінацією клавіш", async () => {
-  await start(demo({ settings: { ...(await demo().snapshot()).settings, consents: ["mouseButton"] } }));
+  await start(demo({ settings: { ...(await demo().snapshot()).settings, consents: allowed("mouse", "mouseButton") } }));
   go(uk["device.mouse"]);
   expect(screen.getAllByRole("combobox")).toHaveLength(8);
   expect(chosen(uk["mouse.button.forward"])).toBe("Ctrl + Shift + M");
@@ -310,7 +315,7 @@ test("схема миші: кнопки DPI зліва зверху, біля л
 });
 
 test("рівні DPI: X та Y окремо, поза межами записати не можна", async () => {
-  await start(demo({ settings: { ...(await demo().snapshot()).settings, consents: ["mouseStages"] } }));
+  await start(demo({ settings: { ...(await demo().snapshot()).settings, consents: allowed("mouse", "mouseStages") } }));
   go(uk["device.mouse"]);
   fireEvent.click(screen.getByRole("button", { name: uk["mouse.editStages"] }));
   const y = screen.getByLabelText("Рівень 3, Y");
@@ -329,12 +334,12 @@ test("рівні DPI: X та Y окремо, поза межами записа�
 });
 
 test("навушники: жест, режим і відмова словами", async () => {
-  const settings = { ...(await demo().snapshot()).settings, consents: ["budsNoise", "budsGesture"] as const };
-  const api = await start(demo({ settings: { ...settings, consents: [...settings.consents] } }));
+  const settings = { ...(await demo().snapshot()).settings, consents: allowed("buds", "budsNoise", "budsGesture") };
+  const api = await start(demo({ settings }));
   go(uk["device.buds"]);
   choose(uk["gesture.left.triple"], uk["tap.assistant"]);
   await waitFor(() => expect(chosen(uk["gesture.left.triple"])).toBe(uk["tap.assistant"]));
-  await api.setScenario("buds", "refusing");
+  await api.setScenario(IDS.buds, "refusing");
   const group = screen.getByRole("group", { name: uk["noise.title"] });
   const off = within(group).getByText(uk["noise.off"]);
   fireEvent.click(off);
@@ -355,7 +360,7 @@ test("гучний звук пошуку питає щоразу, а вимик�
 });
 
 test("навушники під'єднуються і з головної, і зі своєї сторінки", async () => {
-  await start(demo({ sim: { mouse: "ready", buds: "absent", keyboard: "ready" } }));
+  await start(demo({ sim: scenarios({ buds: "absent" }) }));
   fireEvent.click(screen.getByRole("button", { name: uk["buds.connect"] }));
   fireEvent.click(await screen.findByRole("button", { name: uk["buds.disconnect"] }));
   go(uk["device.buds"]);
@@ -363,14 +368,14 @@ test("навушники під'єднуються і з головної, і з
 });
 
 test("сонну мишу видно, але змінити не можна", async () => {
-  await start(demo({ sim: { mouse: "asleep", buds: "ready", keyboard: "ready" } }));
+  await start(demo({ sim: scenarios({ mouse: "asleep" }) }));
   go(uk["device.mouse"]);
   expect(screen.getByRole("button", { name: "500 Гц" }).matches(":disabled")).toBe(true);
   expect(screen.queryByText(uk["mouse.restore"])).toBeNull();
 });
 
 test("коліщатко: вимкнене, доки не ввімкнути, а кожна дія змінюється окремо", async () => {
-  const api = await start(demo({ autohotkey: true, wheelState: "paused", sim: { mouse: "ready", buds: "ready", keyboard: "absent" } }));
+  const api = await start(demo({ autohotkey: true, wheelState: "paused", sim: scenarios({ keyboard: "absent" }) }));
   go(uk["device.keyboard"]);
   // Клавіатури немає, а налаштувати дії однаково можна.
   tab(uk["tab.wheel"]);
@@ -411,8 +416,8 @@ test("гаряча клавіша без Ctrl, Alt чи Win не зберіга�
   expect(await screen.findByText("Ctrl + Alt + B")).toBeTruthy();
 });
 
-async function keyboard(consents: Snapshot["settings"]["consents"] = []) {
-  const settings = { ...(await demo().snapshot()).settings, consents };
+async function keyboard(...writes: WriteKind[]) {
+  const settings = { ...(await demo().snapshot()).settings, consents: allowed("keyboard", ...writes) };
   const api = await start(demo({ settings }));
   const apply = vi.spyOn(api, "apply");
   go(uk["device.keyboard"]);
@@ -420,7 +425,7 @@ async function keyboard(consents: Snapshot["settings"]["consents"] = []) {
 }
 
 test("підсвітка: зміни лишаються переглядом, доки не натиснуто «Застосувати»", async () => {
-  const apply = await keyboard(["keyboardLight"]);
+  const apply = await keyboard("keyboardLight");
   fireEvent.click(screen.getByText(uk["effect.7"]));
   for (const value of ["4", "3", "2"]) fireEvent.change(screen.getByLabelText(uk["light.brightness"]), { target: { value } });
   // Перехід між вкладками чернетку не губить і нічого не пише.
@@ -430,12 +435,12 @@ test("підсвітка: зміни лишаються переглядом, д
   fireEvent.click(screen.getByText(uk["action.apply"]));
   expect(await screen.findByText(uk["keyboard.stored"])).toBeTruthy();
   expect(apply).toHaveBeenCalledTimes(1);
-  expect(apply.mock.calls[0]![0]).toMatchObject({ type: "lighting", again: false, lighting: { mode: 7, brightness: 2 } });
+  expect(apply.mock.calls[0]![1]).toMatchObject({ type: "lighting", again: false, lighting: { mode: 7, brightness: 2 } });
   // Без змін звичайного запису немає, лише явний повтор.
   expect(screen.queryByText(uk["action.apply"])).toBeNull();
   fireEvent.click(screen.getByText(uk["keyboard.again"]));
   await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
-  expect(apply.mock.calls[1]![0]).toMatchObject({ again: true });
+  expect(apply.mock.calls[1]![1]).toMatchObject({ again: true });
 });
 
 test("шар Fn: прочитане лишається, зайняті комбінації та недоторкана Fn", async () => {
@@ -505,8 +510,8 @@ test("клавіатура: чернетка зникає, коли в клав�
 });
 
 test("клавіатура: через донгл записувати можна за окремою згодою, через Bluetooth ні", async () => {
-  const settings = { ...(await demo().snapshot()).settings, consents: ["keyboardLight" as const] };
-  const api = await start(demo({ settings, sim: { mouse: "bluetooth", buds: "ready", keyboard: "low" } }));
+  const settings = { ...(await demo().snapshot()).settings, consents: allowed("keyboard", "keyboardLight") };
+  const api = await start(demo({ settings, sim: scenarios({ mouse: "bluetooth", keyboard: "low" }) }));
   go(uk["device.keyboard"]);
   expect(screen.getAllByText(uk["write.unverified"]).length).toBeGreaterThan(0);
   expect(screen.getByText<HTMLButtonElement>(uk["action.apply"]).disabled).toBe(false);
@@ -515,11 +520,11 @@ test("клавіатура: через донгл записувати можн�
   fireEvent.click(screen.getByText(uk["effect.7"]));
   fireEvent.click(screen.getByText(uk["action.apply"]));
   expect((await screen.findByRole("alertdialog")).textContent).toContain(uk["consent.dongle"]);
-  await act(() => api.setScenario("keyboard", "ready"));
+  await act(() => api.setScenario(IDS.keyboard, "ready"));
   fireEvent.click(screen.getByText(uk["consent.write"]));
   expect(await screen.findByText(uk["error.moved"])).toBeTruthy();
-  expect(apply.mock.lastCall!.slice(1)).toEqual([true, "dongle"]);
-  await act(() => api.setScenario("keyboard", "bluetooth"));
+  expect(apply.mock.lastCall!.slice(2)).toEqual([true, "dongle"]);
+  await act(() => api.setScenario(IDS.keyboard, "bluetooth"));
   await waitFor(() => expect(screen.getByText<HTMLButtonElement>(uk["action.apply"]).disabled).toBe(true));
   expect(screen.getByText(uk["error.overBluetooth"])).toBeTruthy();
   go(uk["device.mouse"]);
@@ -528,7 +533,7 @@ test("клавіатура: через донгл записувати можн�
 });
 
 test("кольори клавіш: пензель, гумка й лише один запис", async () => {
-  const apply = await keyboard(["keyboardPaint"]);
+  const apply = await keyboard("keyboardPaint");
   tab(uk["tab.paint"]);
   fireEvent.pointerDown(screen.getByRole("button", { name: "Пофарбувати A" }));
   fireEvent.pointerDown(screen.getByRole("button", { name: "Пофарбувати B" }));
@@ -536,7 +541,7 @@ test("кольори клавіш: пензель, гумка й лише оди
   fireEvent.pointerDown(screen.getByRole("button", { name: "Пофарбувати B" }));
   fireEvent.click(screen.getByText(uk["action.apply"]));
   await screen.findByText(uk["keyboard.stored"]);
-  expect(apply.mock.calls.map((c) => c[0])).toEqual([
+  expect(apply.mock.calls.map((c) => c[1])).toEqual([
     { type: "paint", paint: { colors: [{ key: 4, color: [255, 0, 0] }], brightness: 5 }, again: false },
   ]);
 });
@@ -554,7 +559,7 @@ test("спливна панель: типово лише заряд, вибір,
   fireEvent.click(within(buds().getByRole("group", { name: "Навушники: Кнопки" })).getByText(uk["popup.buttons.connect"]));
   await waitFor(async () => expect((await popup())[1]!.buttons).toEqual(["connect"]));
   fireEvent.click(buds().getByRole("button", { name: "Вище: Навушники" }));
-  await waitFor(async () => expect((await popup()).map((d) => d.kind)).toEqual(["buds", "mouse", "keyboard"]));
+  await waitFor(async () => expect((await popup()).map((d) => d.device)).toEqual([IDS.buds, IDS.mouse, IDS.keyboard]));
   fireEvent.click(screen.getByRole("switch", { name: "Показувати: Миша" }));
   await waitFor(async () => expect((await popup())[1]!.shown).toBe(false));
   fireEvent.click(screen.getByText(uk["popup.reset"]));

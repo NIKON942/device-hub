@@ -13,6 +13,7 @@ mod tests;
 
 pub use device::{Answered, Cable, Keyboard, Port, Radio, Usb};
 
+use hub_core::DeviceId;
 use hub_core::journal::Journal;
 use hub_core::sim::SimHandle;
 use std::path::Path;
@@ -37,5 +38,11 @@ pub fn keyboard(
         Some(handle) => (Box::new(sim::SimPort::new(handle)), device::Pace::NONE),
         None => (Box::new(hid::HidPort), device::Pace::REAL),
     };
-    Keyboard::new(port, journal, seen, copy::Copy::new(folder), pace)
+    Keyboard::new(
+        port,
+        journal,
+        seen,
+        copy::Copy::new(folder, DeviceId::S75),
+        pace,
+    )
 }

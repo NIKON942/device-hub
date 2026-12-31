@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyClick, Layer, Lighting, Paint, Snapshot, WriteKind } from "../api";
-import { ChangesContext, useChanges } from "../changes";
+import { useChanges } from "../changes";
 import { Colors, Note, Range, Row, Segments, Select, Switch, Unverified } from "../components/controls";
 import { KeyboardPicture } from "../components/KeyboardPicture";
 import { KeyCapture } from "../components/KeyCapture";
@@ -67,7 +67,7 @@ function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; known: 
   const { send } = useChanges();
   const unsure = (p.device.details as KeyboardDetails).unsure.includes(p.write);
   // Непрочитаного програма не перезаписує. Після обірваного запису втрачати вже нічого.
-  const ready = (p.known || unsure) && p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes.keyboard?.state !== "pending";
+  const ready = (p.known || unsure) && p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes[p.device.device]?.state !== "pending";
   const fresh = p.saved && !p.dirty && !unsure;
   return (
     <div className="foot">
@@ -346,7 +346,6 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
 /** Чернетки живуть тут, щоб перехід між вкладками їх не губив. `tab` - `null` на вкладці "Про пристрій". */
 export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapshot: Snapshot; tab: KeyboardTab | null }) {
   const { t } = useText();
-  const changes = useChanges();
   const [light, setLight] = useState<Lighting | null>(null);
   const [paint, setPaint] = useState<Paint | null>(null);
   const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
@@ -365,14 +364,13 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   if (d?.type !== "keyboard" || !tab) return null;
   const common = { device, snapshot, d };
   const why = blocked(device);
-  const consents = device.connection === "dongle" ? snapshot.settings.dongleConsents : changes.consents;
   return (
-    <ChangesContext value={{ ...changes, consents }}>
+    <>
       {why && <Note>{t(why)}</Note>}
       {d.elsewhere && tab !== "keys" && <Note>{t("keyboard.elsewhere")}</Note>}
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "keys" && <Keys {...common} drafts={layers} edit={setLayers} />}
-    </ChangesContext>
+    </>
   );
 }

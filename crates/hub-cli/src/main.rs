@@ -5,18 +5,18 @@ use hub_core::journal::{Access, Journal};
 use hub_core::settings::{Lang, Store, data_dir};
 use hub_core::sim::Mode;
 use hub_core::worker::{Device, read};
-use hub_core::{Cell, Details, DeviceKind, DeviceState, Link, Part, conflicts, unix_now};
+use hub_core::{Cell, Details, DeviceId, DeviceKind, DeviceState, Link, Part, conflicts, unix_now};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
     // `--only mouse,keyboard`: до решти пристроїв не звертаємося зовсім.
-    let mut kinds = DeviceKind::ALL.to_vec();
+    let mut devices = DeviceId::SUPPORTED.to_vec();
     if let Some(at) = args.iter().position(|a| *a == "--only") {
         let list: Vec<&str> = args.get(at + 1).map_or(vec![], |l| l.split(',').collect());
-        kinds.retain(|k| list.contains(&k.id()));
-        if list.is_empty() || kinds.len() != list.len() {
+        devices.retain(|d| list.contains(&d.kind.id()));
+        if list.is_empty() || devices.len() != list.len() {
             args.clear();
         } else {
             args.drain(at..at + 2);
@@ -44,7 +44,7 @@ fn main() -> ExitCode {
     } else {
         for c in conflicts::running()
             .iter()
-            .filter(|c| kinds.contains(&c.kind))
+            .filter(|c| devices.iter().any(|d| d.kind == c.kind))
         {
             println!("! {}", tf(lang, "conflict.text", &[("name", c.name)]));
         }
@@ -53,12 +53,12 @@ fn main() -> ExitCode {
     let (journal, mode) = (Journal::default(), &mode);
     // Пристрої незалежні, тому читаємо водночас: сонна миша не затримує навушники.
     let states: Vec<DeviceState> = std::thread::scope(|scope| {
-        let threads: Vec<_> = kinds
+        let threads: Vec<_> = devices
             .into_iter()
-            .map(|kind| {
-                let (journal, sim) = (journal.clone(), mode.sim(kind));
+            .map(|id| {
+                let (journal, sim) = (journal.clone(), mode.sim(id.kind));
                 scope.spawn(move || {
-                    let mut device: Box<dyn Device> = match kind {
+                    let mut device: Box<dyn Device> = match id.kind {
                         DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
                         DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
                         DeviceKind::Keyboard => {
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
                                 dev_aula::keyboard(
                                     journal,
                                     // Донгл питаємо, лише якщо програма вже впізнала клавіатуру.
-                                    Store::new(data_dir(mode)).load().keyboard_seen,
+                                    Store::new(data_dir(mode)).load().seen.contains(&id),
                                     // Лише щоб знати про обірваний запис.
                                     Some(&data_dir(mode)),
                                     sim,
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
                             )
                         }
                     };
-                    let mut state = DeviceState::new(kind);
+                    let mut state = DeviceState::new(id);
                     state.apply(read(device.as_mut()), unix_now());
                     state
                 })
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
                 Access::Write => "!",
                 Access::Reply => "<",
             };
-            println!("{sign} {:8} {}", e.device.id(), e.hex());
+            println!("{sign} {:8} {}", e.device.kind.id(), e.hex());
         }
         println!();
     }

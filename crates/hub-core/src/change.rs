@@ -190,7 +190,8 @@ impl Change {
         })
     }
 
-    pub fn device(&self) -> DeviceKind {
+    /// Якій родині пристроїв призначено зміну. Якому саме пристрою, каже адреса поруч із нею.
+    pub fn family(&self) -> DeviceKind {
         match self.write_kind() {
             Some(
                 WriteKind::MouseStages
@@ -353,9 +354,9 @@ mod tests {
         assert_eq!(change.write_kind(), Some(WriteKind::MouseStages));
         let key = json!({"type": "button", "button": "forward",
             "action": {"type": "key", "modifiers": 3, "usage": 16}});
-        assert_eq!(parse(key).device(), DeviceKind::Mouse);
+        assert_eq!(parse(key).family(), DeviceKind::Mouse);
         let noise = parse(json!({"type": "noise", "mode": "off"}));
-        assert_eq!(noise.device(), DeviceKind::Buds);
+        assert_eq!(noise.family(), DeviceKind::Buds);
         assert_eq!(parse(json!({"type": "connect"})).write_kind(), None);
         // Список для відновлення інтерфейс підсунути не може.
         let restore = parse(json!({"type": "restoreButtons", "saved": [1]}));

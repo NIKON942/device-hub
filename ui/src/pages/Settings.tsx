@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Api, Kind, Scenario, Snapshot } from "../api";
+import { type Api, type DeviceId, type Scenario, type Snapshot, kindOf } from "../api";
 import { Row, Segments, Select, Switch, Tabs, Value } from "../components/controls";
 import { type Key, useText } from "../i18n";
 import type { Draft } from "../theme";
@@ -116,13 +116,13 @@ function Main({ snapshot, api, run }: Props) {
             <h1>{t("settings.sim")}</h1>
             <span className="state">{t("app.sim")}</span>
           </div>
-          {(Object.keys(snapshot.sim) as Kind[]).map((kind, i) => (
-            <Row key={kind} label={t(`device.${kind}`)} first={i === 0}>
+          {(Object.entries(snapshot.sim) as [DeviceId, Scenario][]).map(([id, scenario], i) => (
+            <Row key={id} label={t(`device.${kindOf(id)}`)} first={i === 0}>
               <Select
-                label={t(`device.${kind}`)}
-                value={snapshot.sim![kind]}
-                options={SCENARIOS.filter((s) => s !== "bluetooth" || kind !== "buds").map((value) => ({ value, label: t(`sim.${value}`) }))}
-                onChange={(scenario) => run(api.setScenario(kind, scenario))}
+                label={t(`device.${kindOf(id)}`)}
+                value={scenario}
+                options={SCENARIOS.filter((s) => s !== "bluetooth" || kindOf(id) !== "buds").map((value) => ({ value, label: t(`sim.${value}`) }))}
+                onChange={(next) => run(api.setScenario(id, next))}
               />
             </Row>
           ))}

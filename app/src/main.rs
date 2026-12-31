@@ -8,8 +8,8 @@ mod window;
 
 use hub::{Event, Hub, Snapshot};
 use hub_core::sim::{Mode, Scenario};
-use hub_core::{Change, Connection, DeviceKind};
-use shell::Action;
+use hub_core::{Change, Connection, DeviceId};
+use shell::{Action, Page};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, RunEvent, State, WindowEvent};
@@ -47,16 +47,17 @@ fn set_autostart(hub: Hubs, on: bool) -> Result<(), &'static str> {
 #[tauri::command]
 fn apply_change(
     hub: Hubs,
+    device: DeviceId,
     change: Change,
     confirmed: bool,
     connection: Option<Connection>,
 ) -> Result<(), &'static str> {
-    hub.apply_over(change, confirmed, connection)
+    hub.apply_over(device, change, confirmed, connection)
 }
 
 #[tauri::command]
-fn set_scenario(hub: Hubs, kind: DeviceKind, scenario: Scenario) {
-    hub.set_scenario(kind, scenario);
+fn set_scenario(hub: Hubs, device: DeviceId, scenario: Scenario) {
+    hub.set_scenario(device, scenario);
 }
 
 /// Картка блока в PNG: у налаштуваннях видно саме те, що намалює програма.
@@ -119,7 +120,7 @@ fn main() -> ExitCode {
     let watcher =
         (!mode.is_sim()).then(|| dev_oppo::Watcher::start(move || watched.refresh()).ok());
     if !hidden {
-        open_window(app.handle(), &hub, "devices");
+        open_window(app.handle(), &hub, Page::Devices);
     }
     app.run(|_, event| {
         // Закрите вікно не завершує програму: блок і трей працюють далі.
@@ -160,7 +161,7 @@ fn start(app: &AppHandle, name: &str, hub: &Arc<Hub>) {
 }
 
 /// Окремий потік: створення вікна чекає на головний, а викликають це з потоку блока або до його циклу.
-fn open_window(app: &AppHandle, hub: &Arc<Hub>, page: &'static str) {
+fn open_window(app: &AppHandle, hub: &Arc<Hub>, page: Page) {
     let (app, hub) = (app.clone(), hub.clone());
     std::thread::spawn(move || {
         hub.check_conflicts();

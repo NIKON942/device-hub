@@ -19,7 +19,7 @@ type Tab = (typeof TABS)[keyof typeof TABS][number];
 /** Попередження про останню невдалу зміну: що пішло не так, а значення на сторінці - те, що є в пристрої. */
 export function WriteNote({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
   const { t } = useText();
-  const write = snapshot.writes[device.kind];
+  const write = snapshot.writes[device.device];
   // Та сама причина вже показана як стан пристрою.
   if (write?.state !== "failed" || write.error === device.error) return null;
   return <Note>{`${t("write.failed")}. ${t(errorKey(write.error ?? ""))}`}</Note>;

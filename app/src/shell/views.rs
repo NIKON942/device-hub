@@ -7,7 +7,7 @@ use crate::system::local_time;
 use hub_core::i18n::{t, tf};
 use hub_core::settings::{Lang, PopupButtons, PopupData, PopupDevice};
 use hub_core::{
-    Cell, Change, Connection, Details, DeviceKind, DeviceState, Glow, Link, NoiseMode, Part,
+    Cell, Change, Connection, Details, DeviceId, DeviceState, Glow, Link, NoiseMode, Part,
 };
 use tiny_skia::Color;
 
@@ -39,8 +39,8 @@ fn is_low(cell: &Cell, snapshot: &Snapshot) -> bool {
         .is_some_and(|t| cell.percent <= *t)
 }
 
-fn device(snapshot: &Snapshot, kind: DeviceKind) -> Option<&DeviceState> {
-    snapshot.devices.iter().find(|d| d.kind == kind)
+fn device(snapshot: &Snapshot, device: DeviceId) -> Option<&DeviceState> {
+    snapshot.devices.iter().find(|d| d.device == device)
 }
 
 /// Блок: навушники, потім миша. Пристрій без відомого заряду не показуємо.
@@ -49,12 +49,12 @@ pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) ->
     const ICON: f32 = 18.0;
     let lang = snapshot.settings.language;
     let items: Vec<(Icon, String, Color)> = [
-        (DeviceKind::Buds, Icon::Buds),
-        (DeviceKind::Mouse, Icon::Mouse),
+        (DeviceId::ENCO, Icon::Buds),
+        (DeviceId::DEATHADDER, Icon::Mouse),
     ]
     .into_iter()
-    .filter_map(|(kind, icon)| {
-        let state = device(snapshot, kind)?;
+    .filter_map(|(id, icon)| {
+        let state = device(snapshot, id)?;
         let cell = state.lowest()?;
         let color = match state.link {
             Link::Ready if is_low(&cell, snapshot) => palette.warn,
@@ -121,36 +121,54 @@ pub fn summary(snapshot: &Snapshot) -> String {
     }
 }
 
+/// Сторінка вікна.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Devices,
+    Settings,
+    Device(DeviceId),
+}
+
+impl Page {
+    /// Назва, за якою сторінку знаходить `App.tsx`.
+    pub fn name(self) -> String {
+        match self {
+            Page::Devices => "devices".into(),
+            Page::Settings => "settings".into(),
+            Page::Device(id) => id.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Відкрити вікно на сторінці.
-    Open(&'static str),
+    Open(Page),
     /// Зробити активним рівень DPI за його місцем.
-    Stage(usize),
-    Polling(u16),
-    Noise(NoiseMode),
-    Connect,
-    Disconnect,
+    Stage(DeviceId, usize),
+    Polling(DeviceId, u16),
+    Noise(DeviceId, NoiseMode),
+    Connect(DeviceId),
+    Disconnect(DeviceId),
     Refresh,
     Quit,
 }
 
 impl Action {
-    /// Зміна пристрою та сторінка, де про неї можна спитати. `None` - дія самої програми.
-    pub fn change(self, snapshot: &Snapshot) -> Option<(Change, &'static str)> {
-        let buds = DeviceKind::Buds.id();
+    /// Зміна та її пристрій: на його сторінці про неї можна спитати. `None` - дія самої програми.
+    pub fn change(self, snapshot: &Snapshot) -> Option<(DeviceId, Change)> {
         Some(match self {
-            Action::Stage(active) => {
-                let Some(Details::Mouse(m)) = &device(snapshot, DeviceKind::Mouse)?.details else {
+            Action::Stage(id, active) => {
+                let Some(Details::Mouse(m)) = &device(snapshot, id)?.details else {
                     return None;
                 };
                 let stages = m.stages.clone();
-                (Change::Stages { stages, active }, DeviceKind::Mouse.id())
+                (id, Change::Stages { stages, active })
             }
-            Action::Polling(hz) => (Change::Polling { hz }, DeviceKind::Mouse.id()),
-            Action::Noise(mode) => (Change::Noise { mode }, buds),
-            Action::Connect => (Change::Connect, buds),
-            Action::Disconnect => (Change::Disconnect, buds),
+            Action::Polling(id, hz) => (id, Change::Polling { hz }),
+            Action::Noise(id, mode) => (id, Change::Noise { mode }),
+            Action::Connect(id) => (id, Change::Connect),
+            Action::Disconnect(id) => (id, Change::Disconnect),
             Action::Open(_) | Action::Refresh | Action::Quit => return None,
         })
     }
@@ -176,7 +194,7 @@ enum Look {
     /// Пункт меню.
     Line(String),
     /// Рядок картки з назвою пристрою.
-    Device(DeviceKind),
+    Device(DeviceId),
     /// Клавіша; натиснута - вибране значення.
     Key { label: String, pressed: bool },
 }
@@ -188,9 +206,9 @@ pub struct Panel {
 }
 
 const MENU: [(&str, Action); 4] = [
-    ("action.open", Action::Open("devices")),
+    ("action.open", Action::Open(Page::Devices)),
     ("action.refresh", Action::Refresh),
-    ("action.settings", Action::Open("settings")),
+    ("action.settings", Action::Open(Page::Settings)),
     ("action.quit", Action::Quit),
 ];
 const MENU_ROW: f32 = 34.0;
@@ -229,7 +247,7 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
         }
         Popup::Card => {
             for (state, chosen) in shown(snapshot) {
-                let kind = state.kind;
+                let id = state.device;
                 let height = match detail(state, chosen, lang) {
                     Some(_) => CARD_ROW,
                     None => CARD_LINE,
@@ -237,8 +255,8 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
                 items.push(row(
                     top,
                     height,
-                    Action::Open(kind.id()),
-                    Look::Device(kind),
+                    Action::Open(Page::Device(id)),
+                    Look::Device(id),
                 ));
                 top += height;
                 for keys in card_keys(state, &chosen.buttons, lang) {
@@ -258,7 +276,7 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
             }
             if items.is_empty() {
                 let look = Look::Line(t(lang, "popup.empty"));
-                items.push(row(top, MENU_ROW, Action::Open("settings"), look));
+                items.push(row(top, MENU_ROW, Action::Open(Page::Settings), look));
                 top += MENU_ROW;
             }
         }
@@ -284,36 +302,43 @@ const RATES: [u16; 3] = [125, 500, 1000];
 /// Пристрої панелі у вибраному порядку.
 fn shown(snapshot: &Snapshot) -> impl Iterator<Item = (&DeviceState, &PopupDevice)> {
     let list = snapshot.settings.popup.iter().filter(|d| d.shown);
-    list.filter_map(|d| Some((device(snapshot, d.kind)?, d)))
+    list.filter_map(|d| Some((device(snapshot, d.device)?, d)))
 }
 
 /// Клавіші під рядком пристрою, по лініях.
 fn card_keys(state: &DeviceState, chosen: &[PopupButtons], lang: Lang) -> Vec<Vec<Key>> {
+    let id = state.device;
     let connect = |key, action| vec![vec![(t(lang, key), false, action)]];
     let lines = |buttons: &PopupButtons| match (buttons, &state.details, state.link) {
         (PopupButtons::Dpi, Some(Details::Mouse(m)), Link::Ready) if !m.stages.is_empty() => {
             let stage = |(i, s): (usize, &hub_core::Dpi)| {
-                (s.x.to_string(), m.active_stage == Some(i), Action::Stage(i))
+                (
+                    s.x.to_string(),
+                    m.active_stage == Some(i),
+                    Action::Stage(id, i),
+                )
             };
             vec![m.stages.iter().enumerate().map(stage).collect()]
         }
         (PopupButtons::Polling, Some(Details::Mouse(m)), Link::Ready) => {
             let rate = |hz: u16| {
                 let label = tf(lang, "mouse.hz", &[("hz", &hz.to_string())]);
-                (label, m.polling_hz == Some(hz), Action::Polling(hz))
+                (label, m.polling_hz == Some(hz), Action::Polling(id, hz))
             };
             vec![RATES.map(rate).to_vec()]
         }
         (PopupButtons::Noise, Some(Details::Buds(b)), Link::Ready) if b.noise.is_some() => {
             let key = |m: &NoiseMode| {
                 let label = t(lang, &format!("noise.{}", m.id()));
-                (label, b.noise == Some(*m), Action::Noise(*m))
+                (label, b.noise == Some(*m), Action::Noise(id, *m))
             };
             let pairs = OFFERED.chunks(2);
             pairs.map(|c| c.iter().map(key).collect()).collect()
         }
-        (PopupButtons::Connect, _, Link::Ready) => connect("buds.disconnect", Action::Disconnect),
-        (PopupButtons::Connect, _, Link::Absent) => connect("buds.connect", Action::Connect),
+        (PopupButtons::Connect, _, Link::Ready) => {
+            connect("buds.disconnect", Action::Disconnect(id))
+        }
+        (PopupButtons::Connect, _, Link::Absent) => connect("buds.connect", Action::Connect(id)),
         _ => vec![],
     };
     chosen.iter().flat_map(lines).collect()
@@ -423,7 +448,7 @@ fn card_row(
     height: f32,
 ) {
     let lang = snapshot.settings.language;
-    let Some((_, chosen)) = shown(snapshot).find(|(s, _)| s.kind == state.kind) else {
+    let Some((_, chosen)) = shown(snapshot).find(|(s, _)| s.device == state.device) else {
         return;
     };
     let (left, right) = (SHADOW + 16.0, SHADOW + CARD_WIDTH - 16.0);
@@ -440,7 +465,7 @@ fn card_row(
     };
     c.text(&name, left, top + 6.0, line, TITLE, palette.text);
     if let Some(detail) = &detail {
-        let (detail, color) = match snapshot.writes.get(&state.kind).map(|w| w.state) {
+        let (detail, color) = match snapshot.writes.get(&state.device).map(|w| w.state) {
             Some(WriteState::Failed) => (&t(lang, "write.failedShort"), palette.warn),
             Some(WriteState::Pending) => (&t(lang, "write.pending"), palette.muted),
             _ => (detail, palette.muted),
@@ -566,6 +591,7 @@ pub fn tray_icon(size: i32, palette: &Palette) -> Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::DeviceKind;
     use hub_core::settings::Settings;
     use hub_core::sim::Mode;
     use hub_core::worker::Device;
@@ -587,7 +613,7 @@ mod tests {
             )),
         ];
         let devices = all.iter_mut().map(|d| {
-            let mut state = DeviceState::new(d.kind());
+            let mut state = DeviceState::new(d.id());
             state.apply(d.read(), 1_800_000_000);
             state
         });
@@ -635,7 +661,7 @@ mod tests {
     /// Усе, що взагалі можна ввімкнути.
     fn full(mut s: Snapshot) -> Snapshot {
         for d in &mut s.settings.popup {
-            let (data, buttons) = PopupDevice::choices(d.kind);
+            let (data, buttons) = PopupDevice::choices(d.device.kind);
             (d.data, d.buttons) = (data.to_vec(), buttons.to_vec());
         }
         s
@@ -681,11 +707,17 @@ mod tests {
             .iter()
             .map(|i| i.action)
             .collect();
-        assert_eq!(actions, [Action::Open("keyboard"), Action::Open("mouse")]);
+        assert_eq!(
+            actions,
+            [
+                Action::Open(Page::Device(DeviceId::S75)),
+                Action::Open(Page::Device(DeviceId::DEATHADDER))
+            ]
+        );
         s.settings.popup.iter_mut().for_each(|d| d.shown = false);
         assert_eq!(
             panel(Popup::Card, &s).items[0].action,
-            Action::Open("settings")
+            Action::Open(Page::Settings)
         );
     }
 
@@ -761,23 +793,23 @@ mod tests {
         // Три рядки, п'ять рівнів, три частоти, три режими та "Відключити".
         assert_eq!(all.len(), 15);
         assert!(matches!(
-            Action::Polling(500).change(&s),
-            Some((Change::Polling { hz: 500 }, "mouse"))
+            Action::Polling(DeviceId::DEATHADDER, 500).change(&s),
+            Some((DeviceId::DEATHADDER, Change::Polling { hz: 500 }))
         ));
-        let stage = Action::Stage(1).change(&s).unwrap();
+        let stage = Action::Stage(DeviceId::DEATHADDER, 1).change(&s).unwrap();
         assert!(
-            matches!(stage, (Change::Stages { active: 1, stages }, "mouse") if stages.len() == 5)
+            matches!(stage, (DeviceId::DEATHADDER, Change::Stages { active: 1, stages }) if stages.len() == 5)
         );
-        assert!(all.contains(&Action::Noise(NoiseMode::Transparency)));
+        assert!(all.contains(&Action::Noise(DeviceId::ENCO, NoiseMode::Transparency)));
         // Сонну мишу не змінюємо, від'єднані навушники можна лише під'єднати.
         let s = full(snapshot("mouse:asleep,buds:absent", Lang::Uk));
         assert_eq!(
             actions(&s),
             [
-                Action::Open("mouse"),
-                Action::Open("buds"),
-                Action::Connect,
-                Action::Open("keyboard")
+                Action::Open(Page::Device(DeviceId::DEATHADDER)),
+                Action::Open(Page::Device(DeviceId::ENCO)),
+                Action::Connect(DeviceId::ENCO),
+                Action::Open(Page::Device(DeviceId::S75))
             ]
         );
     }

@@ -2,7 +2,7 @@
 //! щоб WebView2 не займав пам'ять постійно.
 
 use crate::hub::Hub;
-use crate::shell::{Palette, apps_are_light};
+use crate::shell::{Page, Palette, apps_are_light};
 use hub_core::settings::Settings;
 use hub_core::themes::SYSTEM;
 use std::path::PathBuf;
@@ -25,18 +25,18 @@ fn theme_of(settings: &Settings) -> Option<tauri::Theme> {
     })
 }
 
-pub fn open(app: &AppHandle, hub: &Hub, page: &'static str) -> tauri::Result<()> {
+pub fn open(app: &AppHandle, hub: &Hub, page: Page) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(LABEL) {
         window.unminimize()?;
         window.show()?;
         window.set_focus()?;
-        return app.emit("page", page);
+        return app.emit("page", page.name());
     }
     let settings = hub.settings();
     let back = Palette::from(settings.window_theme(apps_are_light()))
         .bg
         .to_color_u8();
-    let url = WebviewUrl::App(PathBuf::from(format!("index.html#{page}")));
+    let url = WebviewUrl::App(PathBuf::from(format!("index.html#{}", page.name())));
     let mut builder = WebviewWindowBuilder::new(app, LABEL, url)
         .title("Device Hub")
         .inner_size(1000.0, 700.0)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Kind, PopupButtons, PopupData, PopupDevice } from "../api";
+import { type DeviceId, type Kind, type PopupButtons, type PopupData, type PopupDevice, kindOf } from "../api";
 import { Switch, Toggles } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { useText } from "../i18n";
@@ -16,7 +16,7 @@ export function PopupSettings({ snapshot, api, run }: Props) {
   const { t } = useText();
   const list = snapshot.settings.popup;
   const save = (popup: PopupDevice[]) => run(api.changeSettings({ popup }));
-  const change = (kind: Kind, patch: Partial<PopupDevice>) => save(list.map((d) => (d.kind === kind ? { ...d, ...patch } : d)));
+  const change = (id: DeviceId, patch: Partial<PopupDevice>) => save(list.map((d) => (d.device === id ? { ...d, ...patch } : d)));
   const move = (from: number, to: number) => {
     const next = [...list];
     next.splice(to, 0, ...next.splice(from, 1));
@@ -27,12 +27,13 @@ export function PopupSettings({ snapshot, api, run }: Props) {
       <div className="popup-set">
         <div>
           {list.map((d, i) => {
-            const device = t(`device.${d.kind}`);
-            const { data, buttons } = CHOICES[d.kind];
+            const kind = kindOf(d.device);
+            const device = t(`device.${kind}`);
+            const { data, buttons } = CHOICES[kind];
             return (
-              <section key={d.kind} aria-label={device}>
+              <section key={d.device} aria-label={device}>
                 <div className="popup-head">
-                  <Icon name={d.kind} />
+                  <Icon name={kind} />
                   <h2>{device}</h2>
                   <button className="key square" aria-label={t("popup.up", { device })} disabled={i === 0} onClick={() => move(i, i - 1)}>
                     <Icon name="up" size={14} />
@@ -45,7 +46,7 @@ export function PopupSettings({ snapshot, api, run }: Props) {
                   >
                     <Icon name="down" size={14} />
                   </button>
-                  <Switch label={t("popup.show", { device })} on={d.shown} onChange={(shown) => change(d.kind, { shown })} />
+                  <Switch label={t("popup.show", { device })} on={d.shown} onChange={(shown) => change(d.device, { shown })} />
                 </div>
                 {d.shown && (
                   <dl>
@@ -55,7 +56,7 @@ export function PopupSettings({ snapshot, api, run }: Props) {
                         label={`${device}: ${t("popup.data")}`}
                         value={d.data}
                         options={data.map((value) => ({ value, label: t(`popup.data.${value}`) }))}
-                        onChange={(next) => change(d.kind, { data: next })}
+                        onChange={(next) => change(d.device, { data: next })}
                       />
                     </dd>
                     <dt>{t("popup.buttons")}</dt>
@@ -65,7 +66,7 @@ export function PopupSettings({ snapshot, api, run }: Props) {
                           label={`${device}: ${t("popup.buttons")}`}
                           value={d.buttons}
                           options={buttons.map((value) => ({ value, label: t(`popup.buttons.${value}`) }))}
-                          onChange={(next) => change(d.kind, { buttons: next })}
+                          onChange={(next) => change(d.device, { buttons: next })}
                         />
                       ) : (
                         <span className="muted">{t("popup.noButtons")}</span>

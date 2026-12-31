@@ -1,6 +1,6 @@
 //! Журнал обміну з пристроями: останні повідомлення в пам'яті, нікуди не надсилається.
 
-use crate::{DeviceKind, unix_now};
+use crate::{DeviceId, unix_now};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -19,7 +19,7 @@ pub enum Access {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub at: u64,
-    pub device: DeviceKind,
+    pub device: DeviceId,
     pub access: Access,
     pub bytes: Vec<u8>,
 }
@@ -55,7 +55,7 @@ impl Journal {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn add(&self, device: DeviceKind, access: Access, bytes: &[u8]) {
+    pub fn add(&self, device: DeviceId, access: Access, bytes: &[u8]) {
         let mut log = self.log();
         match access {
             Access::Read => log.reads += 1,
@@ -92,9 +92,9 @@ mod tests {
     fn keeps_the_last_entries_but_counts_all() {
         let j = Journal::default();
         for i in 0..LIMIT + 10 {
-            j.add(DeviceKind::Mouse, Access::Read, &[i as u8, 0, 0]);
+            j.add(DeviceId::DEATHADDER, Access::Read, &[i as u8, 0, 0]);
         }
-        j.add(DeviceKind::Mouse, Access::Write, &[1]);
+        j.add(DeviceId::DEATHADDER, Access::Write, &[1]);
         assert_eq!(j.entries().len(), LIMIT);
         assert_eq!(j.counts(), (LIMIT + 10, 1));
     }
@@ -104,7 +104,7 @@ mod tests {
         let bytes = [vec![0, 0x1F, 0], vec![0; 9], vec![7]].concat();
         let e = Entry {
             at: 0,
-            device: DeviceKind::Mouse,
+            device: DeviceId::DEATHADDER,
             access: Access::Read,
             bytes,
         };

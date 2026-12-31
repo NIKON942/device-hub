@@ -2,13 +2,16 @@
 
 use crate::sim::Mode;
 use crate::themes::{self, Theme};
-use crate::{DeviceKind, WriteKind};
+use crate::{Connection, DeviceId, DeviceKind, WriteKind};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA: u32 = 1;
+/// 2 - згоди й панель за ID пристрою, а не за родиною.
+pub const SCHEMA: u32 = 2;
 const MAX_THRESHOLDS: usize = 3;
 const FILE: &str = "settings.json";
 const BACKUP: &str = "settings.bak.json";
@@ -136,7 +139,7 @@ pub enum PopupButtons {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PopupDevice {
-    pub kind: DeviceKind,
+    pub device: DeviceId,
     pub shown: bool,
     pub data: Vec<PopupData>,
     pub buttons: Vec<PopupButtons>,
@@ -144,9 +147,9 @@ pub struct PopupDevice {
 
 impl PopupDevice {
     /// Лише заряд.
-    fn new(kind: DeviceKind) -> Self {
+    fn new(device: DeviceId) -> Self {
         Self {
-            kind,
+            device,
             shown: true,
             data: vec![PopupData::Battery],
             buttons: vec![],
@@ -173,14 +176,15 @@ impl PopupDevice {
     /// Кожен пристрій рівно один раз, без чужих даних і повторів.
     fn tidy(list: &mut Vec<PopupDevice>) {
         let mut seen = vec![];
-        list.retain(|d| !seen.contains(&d.kind) && (seen.push(d.kind), true).1);
-        for kind in DeviceKind::ALL {
-            if !seen.contains(&kind) {
-                list.push(PopupDevice::new(kind));
+        list.retain(|d| DeviceId::SUPPORTED.contains(&d.device));
+        list.retain(|d| !seen.contains(&d.device) && (seen.push(d.device), true).1);
+        for device in DeviceId::SUPPORTED {
+            if !seen.contains(&device) {
+                list.push(PopupDevice::new(device));
             }
         }
         for d in list {
-            let (data, buttons) = PopupDevice::choices(d.kind);
+            let (data, buttons) = PopupDevice::choices(d.device.kind);
             d.data = pick(data, &d.data);
             d.buttons = pick(buttons, &d.buttons);
         }
@@ -189,6 +193,40 @@ impl PopupDevice {
 
 fn pick<T: Copy + PartialEq>(all: &[T], chosen: &[T]) -> Vec<T> {
     all.iter().filter(|x| chosen.contains(x)).copied().collect()
+}
+
+/// Типи запису, на які власник погодився і які пристрій уже підтвердив.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Consents {
+    pub main: Vec<WriteKind>,
+    /// Клавіатура через донгл має інші команди, тому й згоди там окремі.
+    pub dongle: Vec<WriteKind>,
+}
+
+impl Consents {
+    pub fn over(&self, device: DeviceId, connection: Option<Connection>) -> &[WriteKind] {
+        if apart(device, connection) {
+            &self.dongle
+        } else {
+            &self.main
+        }
+    }
+
+    pub fn add(&mut self, device: DeviceId, connection: Option<Connection>, write: WriteKind) {
+        let list = if apart(device, connection) {
+            &mut self.dongle
+        } else {
+            &mut self.main
+        };
+        if !list.contains(&write) {
+            list.push(write);
+        }
+    }
+}
+
+fn apart(device: DeviceId, connection: Option<Connection>) -> bool {
+    (device.kind, connection) == (DeviceKind::Keyboard, Some(Connection::Dongle))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,12 +249,9 @@ pub struct Settings {
     pub block_offset: Option<i32>,
     pub low_battery: bool,
     pub low_thresholds: Vec<u8>,
-    /// Клавіатуру вже бачили через кабель, тож донгл можна вважати її донглом.
-    pub keyboard_seen: bool,
-    /// Типи запису, на які власник погодився і які пристрій уже підтвердив.
-    pub consents: Vec<WriteKind>,
-    /// Те саме для запису в клавіатуру через донгл: там інші команди.
-    pub dongle_consents: Vec<WriteKind>,
+    /// Клавіатури, які вже бачили через кабель: донгл можна вважати їхнім.
+    pub seen: Vec<DeviceId>,
+    pub consents: BTreeMap<DeviceId, Consents>,
     pub hotkeys: Hotkeys,
     pub wheel: Wheel,
     pub popup: Vec<PopupDevice>,
@@ -236,12 +271,11 @@ impl Default for Settings {
             block_offset: None,
             low_battery: true,
             low_thresholds: vec![20, 10],
-            keyboard_seen: false,
-            consents: vec![],
-            dongle_consents: vec![],
+            seen: vec![],
+            consents: BTreeMap::new(),
             hotkeys: Hotkeys::default(),
             wheel: Wheel::default(),
-            popup: DeviceKind::ALL.map(PopupDevice::new).to_vec(),
+            popup: DeviceId::SUPPORTED.map(PopupDevice::new).to_vec(),
         }
     }
 }
@@ -297,6 +331,7 @@ impl Store {
     /// Файл новішої версії теж відкладаємо, щоб не перезаписати.
     pub fn load(&self) -> Settings {
         let main = self.folder.join(FILE);
+        self.keep_older(&main);
         match read(&main) {
             Read::Good(s) => return *s,
             Read::Missing => {}
@@ -309,6 +344,21 @@ impl Store {
         match read(&self.folder.join(BACKUP)) {
             Read::Good(s) => *s,
             _ => Settings::default(),
+        }
+    }
+
+    /// Файл попередньої схеми лишається поруч як `settings.v1.json`: перший же запис замінить його новим.
+    fn keep_older(&self, main: &Path) {
+        let Ok(bytes) = fs::read(main) else { return };
+        let old = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v["schema"].as_u64())
+            .filter(|v| *v < u64::from(SCHEMA));
+        if let Some(v) = old {
+            let copy = self.folder.join(format!("settings.v{v}.json"));
+            if !copy.exists() {
+                let _ = fs::write(copy, bytes);
+            }
         }
     }
 
@@ -335,14 +385,66 @@ fn read(path: &Path) -> Read {
     let Ok(bytes) = fs::read(path) else {
         return Read::Missing;
     };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
         return Read::Broken;
     };
     match value["schema"].as_u64() {
         Some(v) if v > SCHEMA as u64 => Read::Newer(v as u32),
-        Some(_) => serde_json::from_value(value).map_or(Read::Broken, Read::Good),
+        Some(v) => {
+            if v < 2 {
+                upgrade(&mut value);
+            }
+            serde_json::from_value(value).map_or(Read::Broken, Read::Good)
+        }
         None => Read::Broken,
     }
+}
+
+/// Схема 1 знала лише родини, і в кожній був рівно один пристрій. Усе, що їм належало, переходить до
+/// цих самих трьох пристроїв.
+fn upgrade(value: &mut Value) {
+    let Some(all) = value.as_object_mut() else {
+        return;
+    };
+    let mut consents = BTreeMap::<DeviceId, Value>::new();
+    for (old, new) in [("consents", "main"), ("dongleConsents", "dongle")] {
+        let Some(Value::Array(list)) = all.remove(old) else {
+            continue;
+        };
+        for write in list {
+            // Назва типу запису починається з родини: `mousePolling`.
+            let owner = DeviceId::SUPPORTED
+                .into_iter()
+                .find(|d| write.as_str().is_some_and(|w| w.starts_with(d.kind.id())));
+            if let Some(owner) = owner {
+                let known = consents.entry(owner).or_insert_with(|| json!({}));
+                match known[new].as_array_mut() {
+                    Some(list) => list.push(write),
+                    None => known[new] = json!([write]),
+                }
+            }
+        }
+    }
+    all.insert("consents".into(), json!(consents));
+    if all.remove("keyboardSeen") == Some(Value::Bool(true)) {
+        all.insert("seen".into(), json!([DeviceId::S75]));
+    }
+    for d in all
+        .get_mut("popup")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let kind = d["kind"].as_str().and_then(DeviceKind::from_id);
+        let owner = DeviceId::SUPPORTED
+            .into_iter()
+            .find(|id| Some(id.kind) == kind);
+        if let (Some(owner), Some(d)) = (owner, d.as_object_mut()) {
+            d.remove("kind");
+            d.insert("device".into(), json!(owner));
+        }
+    }
+    all.insert("schema".into(), json!(SCHEMA));
 }
 
 #[cfg(test)]
@@ -417,6 +519,108 @@ mod tests {
         assert!(s.folder.join("settings.v9.json").exists());
     }
 
+    /// Файл такої самої форми, як писала програма до схеми 2. Значення вигадані.
+    #[test]
+    fn an_older_file_moves_to_the_same_devices_and_stays_beside() {
+        let old = r##"{
+            "schema": 1, "theme": "dark", "lightTheme": "ice", "darkTheme": "night",
+            "themes": [], "language": "en", "sideWidth": 222, "block": false, "blockOffset": 7,
+            "lowBattery": false, "lowThresholds": [30, 15], "keyboardSeen": true,
+            "consents": ["mousePolling", "budsNoise", "keyboardFn", "mouseButton"],
+            "dongleConsents": ["keyboardLight"],
+            "hotkeys": {"connect": {"modifiers": 5, "usage": 5}, "noise": null},
+            "wheel": {"on": true, "turn": "volume", "press": "mute", "altTurn": "arrows",
+                "ctrlTurn": "tracks", "shiftTurn": "nothing", "ctrlAltTurn": "nothing",
+                "pauseFullscreen": false},
+            "popup": [
+                {"kind": "keyboard", "shown": false, "data": ["battery", "lighting"], "buttons": []},
+                {"kind": "buds", "shown": true, "data": ["battery"], "buttons": ["connect"]},
+                {"kind": "mouse", "shown": true, "data": ["dpi"], "buttons": ["polling"]}]
+        }"##;
+        let s = store("upgrade");
+        fs::create_dir_all(&s.folder).unwrap();
+        fs::write(s.folder.join(FILE), old).unwrap();
+        let popup = |device, shown, data: &[PopupData], buttons: &[PopupButtons]| PopupDevice {
+            device,
+            shown,
+            data: data.to_vec(),
+            buttons: buttons.to_vec(),
+        };
+        let consents = |main: &[WriteKind], dongle: &[WriteKind]| Consents {
+            main: main.to_vec(),
+            dongle: dongle.to_vec(),
+        };
+        use WriteKind::*;
+        let expect = Settings {
+            schema: SCHEMA,
+            theme: "dark".into(),
+            light_theme: "ice".into(),
+            dark_theme: "night".into(),
+            themes: vec![],
+            language: Lang::En,
+            side_width: 222,
+            block: false,
+            block_offset: Some(7),
+            low_battery: false,
+            low_thresholds: vec![30, 15],
+            seen: vec![DeviceId::S75],
+            consents: BTreeMap::from([
+                (
+                    DeviceId::DEATHADDER,
+                    consents(&[MousePolling, MouseButton], &[]),
+                ),
+                (DeviceId::ENCO, consents(&[BudsNoise], &[])),
+                (DeviceId::S75, consents(&[KeyboardFn], &[KeyboardLight])),
+            ]),
+            hotkeys: Hotkeys {
+                connect: Some(Hotkey {
+                    modifiers: 5,
+                    usage: 5,
+                }),
+                noise: None,
+            },
+            wheel: Wheel {
+                on: true,
+                turn: TurnAction::Volume,
+                press: PressAction::Mute,
+                alt_turn: TurnAction::Arrows,
+                ctrl_turn: TurnAction::Tracks,
+                shift_turn: TurnAction::Nothing,
+                ctrl_alt_turn: TurnAction::Nothing,
+                pause_fullscreen: false,
+            },
+            popup: vec![
+                popup(
+                    DeviceId::S75,
+                    false,
+                    &[PopupData::Battery, PopupData::Lighting],
+                    &[],
+                ),
+                popup(
+                    DeviceId::ENCO,
+                    true,
+                    &[PopupData::Battery],
+                    &[PopupButtons::Connect],
+                ),
+                popup(
+                    DeviceId::DEATHADDER,
+                    true,
+                    &[PopupData::Dpi],
+                    &[PopupButtons::Polling],
+                ),
+            ],
+        };
+        assert_eq!(s.load(), expect);
+        let kept = || fs::read_to_string(s.folder.join("settings.v1.json")).unwrap();
+        assert_eq!(kept(), old);
+        // Після запису в новому вигляді стара копія лишається недоторканою, і програма її не бере.
+        s.save(&expect).unwrap();
+        assert_eq!((s.load(), kept()), (expect, old.to_owned()));
+        // Резервна копія старої схеми теж читається.
+        fs::write(s.folder.join(FILE), "{ oops").unwrap();
+        assert_eq!(s.load().side_width, 222);
+    }
+
     #[test]
     fn unknown_and_missing_fields_are_fine() {
         let s = store("fields");
@@ -441,18 +645,15 @@ mod tests {
                 .all(|d| d.shown && d.data == [PopupData::Battery] && d.buttons.is_empty())
         );
         let keyboard = PopupDevice {
-            kind: DeviceKind::Keyboard,
+            device: DeviceId::S75,
             shown: false,
             data: vec![PopupData::Dpi, PopupData::Lighting, PopupData::Battery],
             buttons: vec![PopupButtons::Noise],
         };
         s.popup = vec![keyboard.clone(), keyboard];
         s.tidy();
-        let kinds: Vec<_> = s.popup.iter().map(|d| d.kind).collect();
-        assert_eq!(
-            kinds,
-            [DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Buds]
-        );
+        let order: Vec<_> = s.popup.iter().map(|d| d.device).collect();
+        assert_eq!(order, [DeviceId::S75, DeviceId::DEATHADDER, DeviceId::ENCO]);
         assert_eq!(s.popup[0].data, [PopupData::Battery, PopupData::Lighting]);
         assert!(!s.popup[0].shown && s.popup[0].buttons.is_empty());
     }

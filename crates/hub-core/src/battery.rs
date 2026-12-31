@@ -1,6 +1,6 @@
 //! Коли сповіщати про низький заряд: один раз на кожен поріг.
 
-use crate::{DeviceKind, DeviceState, Link};
+use crate::{DeviceId, DeviceState, Link};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,13 +10,13 @@ const REARM: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct LowBattery {
-    pub kind: DeviceKind,
+    pub device: DeviceId,
     pub percent: u8,
 }
 
 #[derive(Default)]
 pub struct LowBatteryWatch {
-    fired: BTreeMap<DeviceKind, BTreeSet<u8>>,
+    fired: BTreeMap<DeviceId, BTreeSet<u8>>,
 }
 
 impl LowBatteryWatch {
@@ -27,7 +27,7 @@ impl LowBatteryWatch {
             return None;
         }
         let cell = state.lowest()?;
-        let fired = self.fired.entry(state.kind).or_default();
+        let fired = self.fired.entry(state.device).or_default();
         fired.retain(|t| cell.percent < t.saturating_add(REARM));
         if cell.charging == Some(true) {
             return None;
@@ -37,7 +37,7 @@ impl LowBatteryWatch {
             news |= fired.insert(*t);
         }
         news.then_some(LowBattery {
-            kind: state.kind,
+            device: state.device,
             percent: cell.percent,
         })
     }
@@ -49,7 +49,7 @@ mod tests {
     use crate::{Cell, Part};
 
     fn state(percent: u8, charging: Option<bool>) -> DeviceState {
-        let mut s = DeviceState::new(DeviceKind::Mouse);
+        let mut s = DeviceState::new(DeviceId::DEATHADDER);
         s.link = Link::Ready;
         s.battery = vec![Cell {
             part: Part::Single,

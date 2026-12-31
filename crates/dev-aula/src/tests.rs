@@ -11,8 +11,8 @@ use hub_core::journal::{Access, Journal};
 use hub_core::sim::{Scenario, SimHandle};
 use hub_core::worker::Device;
 use hub_core::{
-    Change, Connection, Details, ErrorCode, Glow, KeyAction, KeyBind, KeyColor, KeyboardDetails,
-    Layer, Lighting, Paint, Reading, WriteKind,
+    Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
+    KeyboardDetails, Layer, Lighting, Paint, Reading, WriteKind,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,7 @@ fn bench(name: &str) -> Bench {
     let handle = SimHandle::new(Scenario::Ready);
     let port = SimPort::new(handle.clone());
     let (memory, journal) = (port.memory(), Journal::default());
-    let copy = Copy::new(Some(&folder));
+    let copy = Copy::new(Some(&folder), DeviceId::S75);
     let keyboard = Keyboard::new(Box::new(port), journal.clone(), false, copy, Pace::NONE);
     Bench {
         keyboard,
@@ -156,7 +156,7 @@ fn the_copy_survives_a_restart() {
     b.keyboard.write(&keymap(Layer::Fn, 0x2C)).unwrap();
     b.keyboard.write(&painted(5)).unwrap();
     b.keyboard.write(&effect(3, false)).unwrap();
-    let copy = Copy::new(Some(&b.folder)).now;
+    let copy = Copy::new(Some(&b.folder), DeviceId::S75).now;
     assert_eq!(copy.glow, Some(Glow::Effect));
     assert_eq!(copy.fn_layer.as_ref().map(Vec::len), Some(1));
     // Власні кольори не губляться, коли вибрано ефект.
@@ -199,7 +199,7 @@ fn colors_are_not_read_after_a_broken_write() {
     b.handle.set(Scenario::Ready);
     assert!(b.details().shown.is_empty());
     let port = SimPort::new(b.handle.clone());
-    let copy = Copy::new(Some(&b.folder));
+    let copy = Copy::new(Some(&b.folder), DeviceId::S75);
     let journal = b.journal.clone();
     let mut again = Keyboard::new(Box::new(port), journal, true, copy, Pace::NONE);
     assert!(details(&again.read().unwrap()).shown.is_empty());
@@ -406,7 +406,13 @@ fn bluetooth_gives_only_the_battery() {
 fn nothing_is_written_without_a_place_for_the_copy() {
     let port = SimPort::new(SimHandle::new(Scenario::Ready));
     let (memory, journal) = (port.memory(), Journal::default());
-    let mut k = Keyboard::new(Box::new(port), journal, true, Copy::new(None), Pace::NONE);
+    let mut k = Keyboard::new(
+        Box::new(port),
+        journal,
+        true,
+        Copy::new(None, DeviceId::S75),
+        Pace::NONE,
+    );
     assert_eq!(k.write(&effect(1, false)), Err(ErrorCode::CopyFailed));
     assert_eq!(k.write(&keymap(Layer::Fn, FN_KEY)), Err(ErrorCode::Invalid));
     assert_eq!(lock(&memory).writes, 0);
@@ -449,7 +455,7 @@ fn fake(ids: &[(u16, u16)], seen: bool, taken: bool) -> Keyboard {
         Box::new(Fake { all, taken }),
         Journal::default(),
         seen,
-        Copy::new(Some(&folder)),
+        Copy::new(Some(&folder), DeviceId::S75),
         Pace::NONE,
     )
 }

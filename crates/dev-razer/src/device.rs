@@ -6,7 +6,7 @@ use hub_core::change::keeps_left_click;
 use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
-    ButtonState, Cell, Change, Connection, Details, DeviceKind, Dpi, ErrorCode, MouseButton,
+    ButtonState, Cell, Change, Connection, Details, DeviceId, Dpi, ErrorCode, MouseButton,
     MouseDetails, Part, Reading,
 };
 use std::time::{Duration, Instant};
@@ -81,7 +81,7 @@ impl Mouse {
         access: Access,
         request: &Report,
     ) -> Result<Arguments, ErrorCode> {
-        self.journal.add(DeviceKind::Mouse, access, request);
+        self.journal.add(DeviceId::DEATHADDER, access, request);
         link.send(request)?;
         let start = Instant::now();
         let mut pause = self.reply_delay;
@@ -92,7 +92,8 @@ impl Mouse {
             let reply = link.receive()?;
             let answer = decode(request, &reply);
             if answer != Answer::Pending {
-                self.journal.add(DeviceKind::Mouse, Access::Reply, &reply);
+                self.journal
+                    .add(DeviceId::DEATHADDER, Access::Reply, &reply);
             }
             match answer {
                 Answer::Pending => {}
@@ -273,8 +274,8 @@ impl Mouse {
 const LEFT_CLICK: [u8; 7] = [1, 1, 1, 0, 0, 0, 0];
 
 impl Device for Mouse {
-    fn kind(&self) -> DeviceKind {
-        DeviceKind::Mouse
+    fn id(&self) -> DeviceId {
+        DeviceId::DEATHADDER
     }
 
     fn read(&mut self) -> Result<Reading, ErrorCode> {

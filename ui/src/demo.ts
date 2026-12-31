@@ -1,4 +1,4 @@
-import { type Api, type ButtonState, type Change, type Details, type Device, type Gesture, type Kind, type PopupDevice, type Scenario, type Snapshot, writeKind } from "./api";
+import { type Api, type ButtonState, type Change, type Details, type Device, type DeviceId, type Gesture, type Kind, type PopupDevice, type Scenario, type Snapshot, kindOf, writeKind } from "./api";
 
 const BUTTONS: ButtonState[] = [
   { button: "left", action: { type: "click", button: "left" }, raw: [1, 1, 1, 0, 0, 0, 0] },
@@ -16,11 +16,17 @@ const GESTURES = (["left", "right"] as const).flatMap((side): Gesture[] => [
   { side, tap: "longHold", action: "none", rows: [[1, 0]], options: ["none", "volumeUp", "volumeDown", "switchDevice"] },
 ]);
 
-const POPUP: PopupDevice[] = (["mouse", "buds", "keyboard"] as const).map((kind) => ({ kind, shown: true, data: ["battery"], buttons: [] }));
+export const IDS = { mouse: "mouse/1532:009C", buds: "buds/063810", keyboard: "keyboard/0C45:800A" } as const satisfies Record<Kind, DeviceId>;
+const KINDS: Kind[] = ["mouse", "buds", "keyboard"];
+/** Сценарій кожного пристрою. */
+export const scenarios = (of: Partial<Record<Kind, Scenario>> = {}) =>
+  Object.fromEntries(KINDS.map((k) => [IDS[k], of[k] ?? "ready"])) as Record<DeviceId, Scenario>;
+
+const POPUP: PopupDevice[] = KINDS.map((kind) => ({ device: IDS[kind], shown: true, data: ["battery"], buttons: [] }));
 
 const now = () => Math.floor(Date.now() / 1000);
 
-const READY: Record<Kind, Omit<Device, "kind" | "link" | "error" | "readAt">> = {
+const READY: Record<Kind, Omit<Device, "device" | "kind" | "link" | "error" | "readAt">> = {
   mouse: {
     connection: "dongle",
     model: "DeathAdder V2 X HyperSpeed",
@@ -83,7 +89,7 @@ const READY: Record<Kind, Omit<Device, "kind" | "link" | "error" | "readAt">> = 
 };
 
 export function device(kind: Kind, scenario: Scenario): Device {
-  const ready: Device = { ...READY[kind], kind, link: "ready", error: null, readAt: now() };
+  const ready: Device = { ...READY[kind], device: IDS[kind], kind, link: "ready", error: null, readAt: now() };
   switch (scenario) {
     case "ready":
     case "refusing":
@@ -157,7 +163,7 @@ function changed(details: Details, change: Change): Details {
 }
 
 export function demo(start: Partial<Snapshot> = {}): Api {
-  const sim: Record<Kind, Scenario> = start.sim ?? { mouse: "ready", buds: "ready", keyboard: "ready" };
+  const sim = start.sim ?? scenarios();
   let state: Snapshot = {
     devices: [],
     settings: {
@@ -171,11 +177,10 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       blockOffset: null,
       lowBattery: true,
       lowThresholds: [20, 10],
-      consents: [],
-      dongleConsents: [],
+      consents: {},
       hotkeys: { connect: null, noise: null },
       wheel: { on: false, turn: "volume", press: "screenshot", altTurn: "tracks", ctrlTurn: "arrows", shiftTurn: "scroll", ctrlAltTurn: "desktops", pauseFullscreen: true },
-        popup: POPUP,
+      popup: POPUP,
     },
     autostart: false,
     conflicts: [],
@@ -195,40 +200,40 @@ export function demo(start: Partial<Snapshot> = {}): Api {
   };
   return {
     snapshot: async () => {
-      const kinds: Kind[] = ["mouse", "buds", "keyboard"];
       const now = (k: Kind) => {
-        const d = device(k, state.sim![k]);
+        const d = device(k, state.sim![IDS[k]]!);
         return { ...d, details: d.details && memory[k] };
       };
-      return { ...state, devices: kinds.map(now) };
+      return { ...state, devices: KINDS.map(now) };
     },
     refresh: () => change({}),
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
     popupPicture: async () => null,
     setAutostart: (autostart) => change({ autostart }),
-    apply: async (asked, confirmed, connection) => {
+    apply: async (id, asked, confirmed, connection) => {
+      const kind = kindOf(id);
       if (asked.type === "connect" || asked.type === "disconnect") {
-        return change({ sim: { ...state.sim!, buds: asked.type === "connect" ? "ready" : "absent" } });
+        return change({ sim: { ...state.sim!, [id]: asked.type === "connect" ? "ready" : "absent" } });
       }
-      const kind = (["mouse", "keyboard"] as const).find((k) => memory[k] !== changed(memory[k]!, asked)) ?? "buds";
       const write = writeKind(asked);
-      const list = kind === "keyboard" && connection === "dongle" ? "dongleConsents" : "consents";
-      const consents = state.settings[list];
+      const list = kind === "keyboard" && connection === "dongle" ? "dongle" : "main";
+      const all = state.settings.consents[id] ?? { main: [], dongle: [] };
+      const consents = all[list];
       const ask = asked.type === "find" ? asked.on : write && !consents.includes(write);
-      if (write && device(kind, state.sim![kind]).connection !== connection) throw "moved";
+      if (write && device(kind, state.sim![id]!).connection !== connection) throw "moved";
       if (ask && !confirmed) throw "consent";
-      if (state.sim![kind] === "refusing") {
-        return change({ writes: { ...state.writes, [kind]: { state: "failed", error: { mouse: "notSupported", buds: "notWorn", keyboard: "refused" }[kind] } } });
+      if (state.sim![id] === "refusing") {
+        return change({ writes: { ...state.writes, [id]: { state: "failed", error: { mouse: "notSupported", buds: "notWorn", keyboard: "refused" }[kind] } } });
       }
       if (asked.type === "find") state = { ...state, ringing: asked.on };
       memory[kind] = changed(memory[kind]!, asked);
       const known = write && !consents.includes(write) ? [...consents, write] : consents;
       await change({
-        settings: { ...state.settings, [list]: known },
-        writes: { ...state.writes, [kind]: { state: "applied", error: null } },
+        settings: { ...state.settings, consents: { ...state.settings.consents, [id]: { ...all, [list]: known } } },
+        writes: { ...state.writes, [id]: { state: "applied", error: null } },
       });
     },
-    setScenario: (kind, scenario) => change({ sim: { ...state.sim!, [kind]: scenario } }),
+    setScenario: (id, scenario) => change({ sim: { ...state.sim!, [id]: scenario } }),
     onChange: (call) => {
       calls.add(call);
       return () => calls.delete(call);

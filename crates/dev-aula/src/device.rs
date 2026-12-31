@@ -9,7 +9,7 @@ use hub_core::bluetooth::Nearby;
 use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
-    Cell, Change, Connection, Details, DeviceKind, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
+    Cell, Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
     KeyboardDetails, Layer, Paint, Part, Reading, WriteKind,
 };
 use std::thread::sleep;
@@ -157,7 +157,7 @@ impl Keyboard {
     }
 
     fn log(&self, access: Access, bytes: &[u8]) {
-        self.journal.add(DeviceKind::Keyboard, access, bytes);
+        self.journal.add(DeviceId::S75, access, bytes);
     }
 
     fn details(&self) -> Details {
@@ -635,8 +635,8 @@ fn firmware(release: u16) -> String {
 }
 
 impl Device for Keyboard {
-    fn kind(&self) -> DeviceKind {
-        DeviceKind::Keyboard
+    fn id(&self) -> DeviceId {
+        DeviceId::S75
     }
 
     fn read(&mut self) -> Result<Reading, ErrorCode> {

@@ -3,9 +3,7 @@ use buds_core::msg::{self, Bitmap, Inbound};
 use buds_core::wire::{Message, Reassembler};
 use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
-use hub_core::{
-    BudsDetails, Change, Connection, Details, DeviceKind, ErrorCode, NoiseMode, Reading,
-};
+use hub_core::{BudsDetails, Change, Connection, Details, DeviceId, ErrorCode, NoiseMode, Reading};
 use std::time::{Duration, Instant};
 
 /// Відкритий канал. Закривається, коли значення зникає.
@@ -115,7 +113,7 @@ impl Talk<'_> {
 
     fn exchange(&mut self, access: Access, message: &Message) -> Result<Inbound, ErrorCode> {
         let bytes = protocol::encode(message);
-        self.journal.add(DeviceKind::Buds, access, &bytes);
+        self.journal.add(DeviceId::ENCO, access, &bytes);
         self.link.send(&bytes)?;
         let start = Instant::now();
         while start.elapsed() < self.reply_time {
@@ -123,7 +121,7 @@ impl Talk<'_> {
             if bytes.is_empty() {
                 continue;
             }
-            self.journal.add(DeviceKind::Buds, Access::Reply, &bytes);
+            self.journal.add(DeviceId::ENCO, Access::Reply, &bytes);
             let mut answer = None;
             for reply in self.frames.push(&bytes) {
                 // Решта - події, які навушники шлють самі. Відповідати на них означало б писати.
@@ -329,8 +327,8 @@ fn before(change: &Change, error: ErrorCode) -> ErrorCode {
 }
 
 impl Device for Buds {
-    fn kind(&self) -> DeviceKind {
-        DeviceKind::Buds
+    fn id(&self) -> DeviceId {
+        DeviceId::ENCO
     }
 
     /// Канал тримаємо лише на час читання, щоб він не заважав HeyMelody на телефоні.
