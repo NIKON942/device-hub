@@ -176,6 +176,16 @@ export interface Device {
   readAt: number | null;
 }
 
+export type PopupData = "battery" | "connection" | "dpi" | "polling" | "noise" | "equalizer" | "lighting";
+export type PopupButtons = "dpi" | "polling" | "noise" | "connect";
+/** Що показує спливна панель. Порядок у списку - порядок на панелі. */
+export interface PopupDevice {
+  kind: Kind;
+  shown: boolean;
+  data: PopupData[];
+  buttons: PopupButtons[];
+}
+
 export interface Settings {
   theme: Theme;
   language: Lang;
@@ -186,6 +196,8 @@ export interface Settings {
   /** Типи запису, які пристрій власника вже підтвердив. */
   consents: WriteKind[];
   hotkeys: { connect: Combo | null; noise: Combo | null };
+  /** Порожній список програма замінює типовим. */
+  popup: PopupDevice[];
 }
 
 export interface Snapshot {
@@ -210,6 +222,8 @@ export interface Api {
   /** Помилка - до пристрою нічого не пішло. Код `consent` - спершу спитати власника. */
   apply(change: Change, confirmed: boolean): Promise<void>;
   setScenario(kind: Kind, scenario: Scenario): Promise<void>;
+  /** Спливна панель картинкою PNG, намальована самою програмою. `null` у браузері. */
+  popupPicture(scale: number): Promise<ArrayBuffer | null>;
   onChange(call: () => void): () => void;
   onPage(call: (page: string) => void): () => void;
 }
@@ -227,6 +241,7 @@ const tauri: Api = {
   setAutostart: (on) => invoke("set_autostart", { on }),
   apply: (change, confirmed) => invoke("apply_change", { change, confirmed }),
   setScenario: (kind, scenario) => invoke("set_scenario", { kind, scenario }),
+  popupPicture: (scale) => invoke("popup_picture", { scale }),
   onChange: (call) => subscribe("changed", call),
   onPage: (call) => subscribe("page", call),
 };

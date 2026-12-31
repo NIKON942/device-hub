@@ -57,6 +57,32 @@ export function Segments<T extends string>(p: { label: string; value: T | null; 
   );
 }
 
+/** Кілька незалежних виборів. Порядок значень - як у `options`. */
+export function Toggles<T extends string>(p: { label: string; value: T[]; options: Choice<T>[]; onChange(v: T[]): void }) {
+  const flip = (v: T) => p.options.map((o) => o.value).filter((x) => p.value.includes(x) !== (x === v));
+  return (
+    <div className="seg flex-wrap" role="group" aria-label={p.label}>
+      {p.options.map((o) => (
+        <button key={o.value} className="key small" aria-pressed={p.value.includes(o.value)} onClick={() => p.onChange(flip(o.value))}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Tabs<T extends string>(p: { value: T; options: Choice<T>[]; onChange(v: T): void }) {
+  return (
+    <div className="tabs" role="tablist">
+      {p.options.map((o) => (
+        <button key={o.value} role="tab" aria-selected={o.value === p.value} onClick={() => p.onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Select<T extends string>(p: { label: string; value: T; options: Choice<T>[]; onChange(v: T): void }) {
   return (
     <select className="key" aria-label={p.label} value={p.value} onChange={(e) => p.onChange(e.target.value as T)}>

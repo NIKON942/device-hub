@@ -11,11 +11,11 @@ pub use palette::Palette;
 pub use taskbar::apps_are_light;
 pub use views::Action;
 
-use crate::hub::{HotkeyAction, Hub};
+use crate::hub::{HotkeyAction, Hub, Snapshot};
 use canvas::Canvas;
 use hub_core::battery::LowBattery;
 use hub_core::i18n::{t, tf};
-use hub_core::settings::{Hotkeys, Theme};
+use hub_core::settings::{Hotkeys, Settings, Theme};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -121,6 +121,22 @@ struct Drag {
 struct Open {
     kind: Popup,
     hover: Option<usize>,
+}
+
+/// Чи світла тема вікна. Її ж мають картка й меню.
+pub fn window_is_light(settings: &Settings) -> bool {
+    match settings.theme {
+        Theme::Light => true,
+        Theme::Dark => false,
+        Theme::System => taskbar::apps_are_light(),
+    }
+}
+
+/// Картка такою, якою її намалює блок, у PNG.
+pub fn preview(snapshot: &Snapshot, scale: f32) -> Vec<u8> {
+    let light = window_is_light(&snapshot.settings);
+    let canvas = views::popup(Popup::Card, snapshot, scale.clamp(1.0, 4.0), light, None);
+    canvas.pixels.encode_png().unwrap_or_default()
 }
 
 struct Shell {
@@ -483,14 +499,6 @@ impl Shell {
         unsafe { SetTimer(Some(self.block), timer, pause, None) };
     }
 
-    fn popup_light(&self) -> bool {
-        match self.hub.settings().theme {
-            Theme::Light => true,
-            Theme::Dark => false,
-            Theme::System => taskbar::apps_are_light(),
-        }
-    }
-
     fn show_popup(&self, kind: Popup, at: POINT) {
         *self.open.borrow_mut() = Some(Open { kind, hover: None });
         self.paint_popup(Some(at));
@@ -510,7 +518,7 @@ impl Shell {
             kind,
             &self.hub.snapshot(),
             self.scale.get(),
-            self.popup_light(),
+            window_is_light(&self.hub.settings()),
             hover,
         );
         let size = SIZE {

@@ -1,19 +1,39 @@
+import { useState } from "react";
 import type { Api, Kind, Scenario, Snapshot, Theme } from "../api";
-import { Row, Segments, Select, Switch } from "../components/controls";
-import { useText } from "../i18n";
+import { Row, Segments, Select, Switch, Tabs } from "../components/controls";
+import { type Key, useText } from "../i18n";
+import { PopupSettings } from "./PopupSettings";
 
 const THEMES: Theme[] = ["system", "light", "dark"];
 const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy", "refusing"];
 const THRESHOLDS = ["30,15", "20,10", "15,5", "20", "10"];
 
-interface Props {
+export interface Props {
   snapshot: Snapshot;
   api: Api;
   /** Виконує команду й показує помилку, якщо вона не вдалася. */
   run(command: Promise<void>): void;
 }
 
-export function SettingsPage({ snapshot, api, run }: Props) {
+const TABS = { main: "settings.tab.main", popup: "settings.tab.popup" } as const satisfies Record<string, Key>;
+type Tab = keyof typeof TABS;
+
+export function SettingsPage(props: Props) {
+  const { t } = useText();
+  const [tab, setTab] = useState<Tab>("main");
+  return (
+    <>
+      <div className="head">
+        <h1>{t("settings.title")}</h1>
+      </div>
+      <Tabs value={tab} options={(Object.keys(TABS) as Tab[]).map((value) => ({ value, label: t(TABS[value]) }))} onChange={(v) => setTab(v)} />
+      {tab === "main" && <Main {...props} />}
+      {tab === "popup" && <PopupSettings {...props} />}
+    </>
+  );
+}
+
+function Main({ snapshot, api, run }: Props) {
   const { t } = useText();
   const s = snapshot.settings;
   const set = (patch: Parameters<Api["changeSettings"]>[0]) => run(api.changeSettings(patch));
@@ -21,9 +41,6 @@ export function SettingsPage({ snapshot, api, run }: Props) {
   const choices = THRESHOLDS.includes(thresholds) ? THRESHOLDS : [thresholds, ...THRESHOLDS];
   return (
     <>
-      <div className="head">
-        <h1>{t("settings.title")}</h1>
-      </div>
       <div>
         <Row label={t("settings.theme")} first>
           <Segments

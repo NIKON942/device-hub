@@ -54,6 +54,12 @@ fn set_scenario(hub: Hubs, kind: DeviceKind, scenario: Scenario) {
     hub.set_scenario(kind, scenario);
 }
 
+/// Картка блока в PNG: у налаштуваннях видно саме те, що намалює програма.
+#[tauri::command]
+fn popup_picture(hub: Hubs, scale: f32) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(shell::preview(&hub.snapshot(), scale))
+}
+
 fn main() -> ExitCode {
     let mode = match Mode::from_env() {
         Ok(mode) => mode,
@@ -84,7 +90,8 @@ fn main() -> ExitCode {
             change_settings,
             set_autostart,
             apply_change,
-            set_scenario
+            set_scenario,
+            popup_picture
         ])
         .on_window_event({
             let hub = hub.clone();

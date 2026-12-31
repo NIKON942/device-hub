@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Device, Snapshot } from "../api";
 import { useChanges } from "../changes";
-import { Battery, DeviceState, Note, Value } from "../components/controls";
+import { Battery, DeviceState, Note, Tabs, Value } from "../components/controls";
 import { KeyboardPicture } from "../components/KeyboardPicture";
 import { errorKey, type Key, useText } from "../i18n";
 import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
@@ -80,13 +80,7 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
           <Battery device={device} low={low} />
         </span>
       </div>
-      <div className="tabs" role="tablist">
-        {tabs.map((x) => (
-          <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)}>
-            {t(`tab.${x}`)}
-          </button>
-        ))}
-      </div>
+      <Tabs value={tab} options={tabs.map((value) => ({ value, label: t(`tab.${value}`) }))} onChange={(v) => setTab(v)} />
       {snapshot.conflicts
         .filter((c) => c.kind === device.kind)
         .map((c) => (

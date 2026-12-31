@@ -4,7 +4,7 @@ use crate::system;
 use hub_core::battery::{LowBattery, LowBatteryWatch};
 use hub_core::conflicts::{self, Conflict};
 use hub_core::journal::Journal;
-use hub_core::settings::{Hotkey, Settings, Store};
+use hub_core::settings::{Settings, Store};
 use hub_core::sim::{Mode, Scenario};
 use hub_core::worker::{Device, Pace, Worker};
 use hub_core::{
@@ -18,7 +18,6 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-const MAX_THRESHOLDS: usize = 3;
 /// Гучний звук пошуку не має лишитися ввімкненим, якщо про нього забули.
 const FIND_TIME: Duration = Duration::from_secs(20);
 /// Скільки разів програма сама вимикає звук: перша спроба й два повтори (CLAUDE.md, правило 5).
@@ -121,12 +120,14 @@ pub struct Hub {
 impl Hub {
     pub fn new(mode: Mode, folder: PathBuf) -> Self {
         let store = Store::new(folder);
+        let mut settings = store.load();
+        settings.tidy();
         let inner = Inner {
             devices: DeviceKind::ALL
                 .into_iter()
                 .map(|k| (k, DeviceState::new(k)))
                 .collect(),
-            settings: store.load(),
+            settings,
             conflicts: Vec::new(),
             low: LowBatteryWatch::default(),
             sim_autostart: false,
@@ -267,10 +268,7 @@ impl Hub {
             let mut inner = self.inner();
             let mut next = inner.settings.clone();
             edit(&mut next);
-            tidy(&mut next.low_thresholds);
-            for key in [&mut next.hotkeys.connect, &mut next.hotkeys.noise] {
-                *key = key.filter(|k: &Hotkey| k.virtual_key().is_some());
-            }
+            next.tidy();
             if next == inner.settings {
                 return Ok(());
             }
@@ -666,14 +664,6 @@ fn next_noise(now: Option<NoiseMode>, cycle: Option<&[NoiseMode]>) -> NoiseMode 
     }
     let at = modes.iter().position(|m| Some(*m) == now);
     modes[at.map_or(0, |i| (i + 1) % modes.len())]
-}
-
-/// Пороги: від більшого до меншого, без повторів і крайніх значень.
-fn tidy(thresholds: &mut Vec<u8>) {
-    thresholds.retain(|t| (1..=90).contains(t));
-    thresholds.sort_unstable_by(|a, b| b.cmp(a));
-    thresholds.dedup();
-    thresholds.truncate(MAX_THRESHOLDS);
 }
 
 #[cfg(test)]

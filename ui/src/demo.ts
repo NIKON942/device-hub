@@ -1,4 +1,4 @@
-import { type Api, type ButtonState, type Change, type Details, type Device, type Gesture, type Kind, type Scenario, type Snapshot, writeKind } from "./api";
+import { type Api, type ButtonState, type Change, type Details, type Device, type Gesture, type Kind, type PopupDevice, type Scenario, type Snapshot, writeKind } from "./api";
 
 const BUTTONS: ButtonState[] = [
   { button: "left", action: { type: "click", button: "left" }, raw: [1, 1, 1, 0, 0, 0, 0] },
@@ -15,6 +15,8 @@ const GESTURES = (["left", "right"] as const).flatMap((side): Gesture[] => [
   { side, tap: "triple", action: "none", rows: [[1, 0]], options: ["none", "assistant", "gameMode"] },
   { side, tap: "longHold", action: "none", rows: [[1, 0]], options: ["none", "volumeUp", "volumeDown", "switchDevice"] },
 ]);
+
+const POPUP: PopupDevice[] = (["mouse", "buds", "keyboard"] as const).map((kind) => ({ kind, shown: true, data: ["battery"], buttons: [] }));
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -153,6 +155,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       lowThresholds: [20, 10],
       consents: [],
       hotkeys: { connect: null, noise: null },
+        popup: POPUP,
     },
     autostart: false,
     conflicts: [],
@@ -178,7 +181,8 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       return { ...state, devices: kinds.map(now) };
     },
     refresh: () => change({}),
-    changeSettings: (patch) => change({ settings: { ...state.settings, ...patch } }),
+    changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
+    popupPicture: async () => null,
     setAutostart: (autostart) => change({ autostart }),
     apply: async (asked, confirmed) => {
       if (asked.type === "connect" || asked.type === "disconnect") {

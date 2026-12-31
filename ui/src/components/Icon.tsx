@@ -34,6 +34,8 @@ const PATHS = {
       <path d="M10 6v4l2.5 2" />
     </>
   ),
+  up: <path d="M4 12.5l6-6 6 6" />,
+  down: <path d="M4 7.5l6 6 6-6" />,
   off: <path d="M5 5l10 10M15 5L5 15" />,
 } satisfies Record<string, ReactNode>;
 

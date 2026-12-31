@@ -258,7 +258,7 @@ async function keyboard(consents: Snapshot["settings"]["consents"] = []) {
 
 test("підсвітка: зміни лишаються переглядом, доки не натиснуто «Застосувати»", async () => {
   const apply = await keyboard(["keyboardLight"]);
-  fireEvent.click(screen.getByText(uk["effect.breath"]));
+  fireEvent.click(screen.getByText(uk["effect.7"]));
   for (const value of ["4", "3", "2"]) fireEvent.change(screen.getByLabelText(uk["light.brightness"]), { target: { value } });
   // Перехід між вкладками чернетку не губить і нічого не пише.
   tab(uk["tab.keys"]);
@@ -300,6 +300,26 @@ test("кольори клавіш: пензель, гумка й лише оди
   expect(apply.mock.calls.map((c) => c[0])).toEqual([
     { type: "paint", paint: { colors: [{ key: 4, color: [255, 0, 0] }], brightness: 5 }, again: false },
   ]);
+});
+
+test("спливна панель: типово лише заряд, вибір, порядок і скидання", async () => {
+  const api = await start();
+  const popup = async () => (await api.snapshot()).settings.popup;
+  const standard = await popup();
+  expect(standard.every((d) => d.shown && d.data.join() === "battery" && d.buttons.length === 0)).toBe(true);
+  go(uk["nav.settings"]);
+  tab(uk["settings.tab.popup"]);
+  const buds = () => within(screen.getByRole("region", { name: uk["device.buds"] }));
+  fireEvent.click(within(buds().getByRole("group", { name: "Навушники: Дані" })).getByText(uk["popup.data.noise"]));
+  await waitFor(async () => expect((await popup())[1]!.data).toEqual(["battery", "noise"]));
+  fireEvent.click(within(buds().getByRole("group", { name: "Навушники: Кнопки" })).getByText(uk["popup.buttons.connect"]));
+  await waitFor(async () => expect((await popup())[1]!.buttons).toEqual(["connect"]));
+  fireEvent.click(buds().getByRole("button", { name: "Вище: Навушники" }));
+  await waitFor(async () => expect((await popup()).map((d) => d.kind)).toEqual(["buds", "mouse", "keyboard"]));
+  fireEvent.click(screen.getByRole("switch", { name: "Показувати: Миша" }));
+  await waitFor(async () => expect((await popup())[1]!.shown).toBe(false));
+  fireEvent.click(screen.getByText(uk["popup.reset"]));
+  await waitFor(async () => expect(await popup()).toEqual(standard));
 });
 
 test("кадр будь-якого ефекту має колір або темряву для кожної клавіші", () => {

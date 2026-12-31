@@ -5,8 +5,10 @@ use super::palette::Palette;
 use crate::hub::{Snapshot, WriteState};
 use crate::system::local_time;
 use hub_core::i18n::{t, tf};
-use hub_core::settings::Lang;
-use hub_core::{Cell, Change, Connection, Details, DeviceKind, DeviceState, Link, NoiseMode, Part};
+use hub_core::settings::{Lang, PopupButtons, PopupData, PopupDevice};
+use hub_core::{
+    Cell, Change, Connection, Details, DeviceKind, DeviceState, Glow, Link, NoiseMode, Part,
+};
 use tiny_skia::Color;
 
 pub const BLOCK_HEIGHT: f32 = 40.0;
@@ -125,6 +127,7 @@ pub enum Action {
     Open(&'static str),
     /// Зробити активним рівень DPI за його місцем.
     Stage(usize),
+    Polling(u16),
     Noise(NoiseMode),
     Connect,
     Disconnect,
@@ -144,6 +147,7 @@ impl Action {
                 let stages = m.stages.clone();
                 (Change::Stages { stages, active }, DeviceKind::Mouse.id())
             }
+            Action::Polling(hz) => (Change::Polling { hz }, DeviceKind::Mouse.id()),
             Action::Noise(mode) => (Change::Noise { mode }, buds),
             Action::Connect => (Change::Connect, buds),
             Action::Disconnect => (Change::Disconnect, buds),
@@ -191,6 +195,8 @@ const MENU: [(&str, Action); 4] = [
 ];
 const MENU_ROW: f32 = 34.0;
 const CARD_ROW: f32 = 48.0;
+/// Рядок без другого рядка тексту.
+const CARD_LINE: f32 = 34.0;
 const CARD_PADDING: f32 = 8.0;
 const MENU_PADDING: f32 = 5.0;
 
@@ -222,15 +228,20 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
             }
         }
         Popup::Card => {
-            for kind in DeviceKind::ALL {
+            for (state, chosen) in shown(snapshot) {
+                let kind = state.kind;
+                let height = match detail(state, chosen, lang) {
+                    Some(_) => CARD_ROW,
+                    None => CARD_LINE,
+                };
                 items.push(row(
                     top,
-                    CARD_ROW,
+                    height,
                     Action::Open(kind.id()),
                     Look::Device(kind),
                 ));
-                top += CARD_ROW;
-                for keys in device(snapshot, kind).map_or(vec![], |d| card_keys(d, lang)) {
+                top += height;
+                for keys in card_keys(state, &chosen.buttons, lang) {
                     let step = (width - 32.0 + KEY_GAP) / keys.len() as f32;
                     for (i, (label, pressed, action)) in keys.into_iter().enumerate() {
                         items.push(Item {
@@ -244,6 +255,11 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
                     }
                     top += KEY_LINE;
                 }
+            }
+            if items.is_empty() {
+                let look = Look::Line(t(lang, "popup.empty"));
+                items.push(row(top, MENU_ROW, Action::Open("settings"), look));
+                top += MENU_ROW;
             }
         }
     }
@@ -263,33 +279,44 @@ const OFFERED: [NoiseMode; 3] = [
     NoiseMode::Transparency,
 ];
 
+const RATES: [u16; 3] = [125, 500, 1000];
+
+/// Пристрої панелі у вибраному порядку.
+fn shown(snapshot: &Snapshot) -> impl Iterator<Item = (&DeviceState, &PopupDevice)> {
+    let list = snapshot.settings.popup.iter().filter(|d| d.shown);
+    list.filter_map(|d| Some((device(snapshot, d.kind)?, d)))
+}
+
 /// Клавіші під рядком пристрою, по лініях.
-fn card_keys(state: &DeviceState, lang: Lang) -> Vec<Vec<Key>> {
-    let connect = |key, action| vec![(t(lang, key), false, action)];
-    match (&state.details, state.link) {
-        (Some(Details::Mouse(m)), Link::Ready) if !m.stages.is_empty() => {
+fn card_keys(state: &DeviceState, chosen: &[PopupButtons], lang: Lang) -> Vec<Vec<Key>> {
+    let connect = |key, action| vec![vec![(t(lang, key), false, action)]];
+    let lines = |buttons: &PopupButtons| match (buttons, &state.details, state.link) {
+        (PopupButtons::Dpi, Some(Details::Mouse(m)), Link::Ready) if !m.stages.is_empty() => {
             let stage = |(i, s): (usize, &hub_core::Dpi)| {
                 (s.x.to_string(), m.active_stage == Some(i), Action::Stage(i))
             };
             vec![m.stages.iter().enumerate().map(stage).collect()]
         }
-        (Some(Details::Buds(b)), Link::Ready) => {
-            let mut lines = Vec::new();
-            if b.noise.is_some() {
-                let key = |m: &NoiseMode| {
-                    let label = t(lang, &format!("noise.{}", m.id()));
-                    (label, b.noise == Some(*m), Action::Noise(*m))
-                };
-                lines.extend(OFFERED.chunks(2).map(|c| c.iter().map(key).collect()));
-            }
-            lines.push(connect("buds.disconnect", Action::Disconnect));
-            lines
+        (PopupButtons::Polling, Some(Details::Mouse(m)), Link::Ready) => {
+            let rate = |hz: u16| {
+                let label = tf(lang, "mouse.hz", &[("hz", &hz.to_string())]);
+                (label, m.polling_hz == Some(hz), Action::Polling(hz))
+            };
+            vec![RATES.map(rate).to_vec()]
         }
-        (_, Link::Absent) if state.kind == DeviceKind::Buds => {
-            vec![connect("buds.connect", Action::Connect)]
+        (PopupButtons::Noise, Some(Details::Buds(b)), Link::Ready) if b.noise.is_some() => {
+            let key = |m: &NoiseMode| {
+                let label = t(lang, &format!("noise.{}", m.id()));
+                (label, b.noise == Some(*m), Action::Noise(*m))
+            };
+            let pairs = OFFERED.chunks(2);
+            pairs.map(|c| c.iter().map(key).collect()).collect()
         }
+        (PopupButtons::Connect, _, Link::Ready) => connect("buds.disconnect", Action::Disconnect),
+        (PopupButtons::Connect, _, Link::Absent) => connect("buds.connect", Action::Connect),
         _ => vec![],
-    }
+    };
+    chosen.iter().flat_map(lines).collect()
 }
 
 impl Panel {
@@ -349,7 +376,7 @@ pub fn popup(
             Look::Line(text) => c.text(text, SHADOW + 15.0, top, h, BODY, palette.text),
             Look::Device(kind) => {
                 if let Some(state) = device(snapshot, *kind) {
-                    card_row(&mut c, state, snapshot, &palette, top);
+                    card_row(&mut c, state, snapshot, &palette, top, h);
                 }
             }
             Look::Key { label, pressed } => {
@@ -387,32 +414,87 @@ pub fn popup(
     c
 }
 
-fn card_row(c: &mut Canvas, state: &DeviceState, snapshot: &Snapshot, palette: &Palette, top: f32) {
+fn card_row(
+    c: &mut Canvas,
+    state: &DeviceState,
+    snapshot: &Snapshot,
+    palette: &Palette,
+    top: f32,
+    height: f32,
+) {
     let lang = snapshot.settings.language;
+    let Some((_, chosen)) = shown(snapshot).find(|(s, _)| s.kind == state.kind) else {
+        return;
+    };
     let (left, right) = (SHADOW + 16.0, SHADOW + CARD_WIDTH - 16.0);
     let name = state
         .model
         .clone()
         .unwrap_or_else(|| t(lang, &format!("device.{}", state.kind.id())));
-    c.text(&name, left, top + 6.0, 18.0, TITLE, palette.text);
-    let (detail, color) = match snapshot.writes.get(&state.kind).map(|w| w.state) {
-        Some(WriteState::Failed) => (t(lang, "write.failedShort"), palette.warn),
-        Some(WriteState::Pending) => (t(lang, "write.pending"), palette.muted),
-        _ => (card_detail(state, lang), palette.muted),
+    let detail = detail(state, chosen, lang);
+    // Без другого рядка назва стоїть посередині.
+    let line = if detail.is_some() {
+        18.0
+    } else {
+        height - 12.0
     };
-    c.text(&detail, left, top + 25.0, 16.0, SMALL, color);
+    c.text(&name, left, top + 6.0, line, TITLE, palette.text);
+    if let Some(detail) = &detail {
+        let (detail, color) = match snapshot.writes.get(&state.kind).map(|w| w.state) {
+            Some(WriteState::Failed) => (&t(lang, "write.failedShort"), palette.warn),
+            Some(WriteState::Pending) => (&t(lang, "write.pending"), palette.muted),
+            _ => (detail, palette.muted),
+        };
+        c.text(detail, left, top + 25.0, 16.0, SMALL, color);
+    }
+    let (level, known) = card_level(state, chosen, detail.is_some(), lang);
     let color = match state.lowest() {
+        _ if !known => palette.muted,
         Some(cell) if is_low(&cell, snapshot) => palette.warn,
         _ => palette.text,
     };
-    c.text_right(
-        &card_battery(state, lang),
-        right,
-        top + 6.0,
-        18.0,
-        BODY,
-        color,
-    );
+    c.text_right(&level, right, top + 6.0, line, BODY, color);
+}
+
+/// Заряд праворуч і чи це справді число. Пристрій, якого не видно, а сказати про це більше ніде,
+/// каже свій стан замість заряду.
+fn card_level(
+    state: &DeviceState,
+    chosen: &PopupDevice,
+    has_detail: bool,
+    lang: Lang,
+) -> (String, bool) {
+    let short = match state.link {
+        Link::Failed => "link.failedShort",
+        other => link_key(other),
+    };
+    if !has_detail && !matches!(state.link, Link::Ready | Link::Asleep) {
+        return (t(lang, short), false);
+    }
+    if !chosen.data.contains(&PopupData::Battery) {
+        return (String::new(), false);
+    }
+    if !state.battery.is_empty() {
+        return (card_battery(state, lang), true);
+    }
+    let why = match (state.link, state.connection) {
+        (Link::Ready, Some(Connection::Cable)) => "battery.cable",
+        (Link::Ready, _) => "battery.none",
+        // Чому заряду немає, каже другий рядок.
+        _ if has_detail => return (String::new(), false),
+        _ => short,
+    };
+    (t(lang, why), false)
+}
+
+fn link_key(link: Link) -> &'static str {
+    match link {
+        Link::Unknown => "link.unknown",
+        Link::Absent => "link.absent",
+        Link::Failed => "link.failed",
+        Link::Asleep => "link.asleep",
+        Link::Ready => "link.ready",
+    }
 }
 
 fn card_battery(state: &DeviceState, lang: Lang) -> String {
@@ -428,35 +510,50 @@ fn card_battery(state: &DeviceState, lang: Lang) -> String {
     cells.collect::<Vec<_>>().join(", ")
 }
 
-fn card_detail(state: &DeviceState, lang: Lang) -> String {
-    let link = match state.link {
-        Link::Unknown => "link.unknown",
-        Link::Absent => "link.absent",
-        Link::Failed => "link.failed",
-        Link::Asleep => "link.asleep",
-        Link::Ready => return ready_detail(state, lang),
-    };
-    let link = t(lang, link);
-    match state.read_at.and_then(local_time) {
-        Some(time) => format!("{link}. {}", tf(lang, "read.old", &[("time", &time)])),
-        None => link,
+/// Другий рядок: вибрані дані, а коли пристрою не видно - його стан. Під кнопками рядок є завжди:
+/// у ньому видно, чим закінчився запис.
+fn detail(state: &DeviceState, chosen: &PopupDevice, lang: Lang) -> Option<String> {
+    if chosen.data.iter().all(|d| *d == PopupData::Battery) && chosen.buttons.is_empty() {
+        return None;
     }
-}
-
-fn ready_detail(state: &DeviceState, lang: Lang) -> String {
-    let connection = state.connection.map(|c| match c {
-        Connection::Dongle => t(lang, "connection.dongle"),
-        Connection::Cable => t(lang, "connection.cable"),
-        Connection::Bluetooth => t(lang, "connection.bluetooth"),
-    });
-    let value = match &state.details {
-        Some(Details::Mouse(m)) => m.dpi.map(|d| format!("{} {}", t(lang, "mouse.dpi"), d.x)),
-        Some(Details::Buds(b)) => b.noise.map(|n| t(lang, &format!("noise.{}", n.id()))),
-        Some(Details::Keyboard(_)) | None => None,
+    let link = t(lang, link_key(state.link));
+    if state.link != Link::Ready {
+        return Some(match state.read_at.and_then(local_time) {
+            Some(time) => format!("{link}. {}", tf(lang, "read.old", &[("time", &time)])),
+            None => link,
+        });
+    }
+    let value = |data: &PopupData| match (data, &state.details) {
+        (PopupData::Connection, _) => state.connection.map(|c| match c {
+            Connection::Dongle => t(lang, "connection.dongle"),
+            Connection::Cable => t(lang, "connection.cable"),
+            Connection::Bluetooth => t(lang, "connection.bluetooth"),
+        }),
+        (PopupData::Dpi, Some(Details::Mouse(m))) => {
+            m.dpi.map(|d| format!("{} {}", t(lang, "mouse.dpi"), d.x))
+        }
+        (PopupData::Polling, Some(Details::Mouse(m))) => m
+            .polling_hz
+            .map(|hz| tf(lang, "mouse.hz", &[("hz", &hz.to_string())])),
+        (PopupData::Noise, Some(Details::Buds(b))) => {
+            b.noise.map(|n| t(lang, &format!("noise.{}", n.id())))
+        }
+        (PopupData::Equalizer, Some(Details::Buds(b))) => b
+            .equalizer
+            .map(|e| t(lang, &format!("equalizer.{}", e.id()))),
+        (PopupData::Lighting, Some(Details::Keyboard(k))) => match (k.glow, &k.effect) {
+            (Some(Glow::Paint), _) => Some(t(lang, "light.own")),
+            (Some(Glow::Effect), Some(e)) => Some(t(lang, &format!("effect.{}", e.mode))),
+            _ => None,
+        },
+        _ => None,
     };
-    let kind = || t(lang, &format!("device.{}", state.kind.id()));
-    let parts = [value.or_else(|| Some(kind())), connection];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    let parts: Vec<_> = chosen.data.iter().filter_map(value).collect();
+    Some(if parts.is_empty() {
+        link
+    } else {
+        parts.join(", ")
+    })
 }
 
 /// Значок трею: лінії кольору тексту, щоб його було видно на панелі будь-якої теми.
@@ -529,56 +626,108 @@ mod tests {
         assert_eq!(summary(&snapshot("none", Lang::En)), "Device Hub");
     }
 
+    /// Усе, що взагалі можна ввімкнути.
+    fn full(mut s: Snapshot) -> Snapshot {
+        for d in &mut s.settings.popup {
+            let (data, buttons) = PopupDevice::choices(d.kind);
+            (d.data, d.buttons) = (data.to_vec(), buttons.to_vec());
+        }
+        s
+    }
+
+    fn details(s: &Snapshot) -> Vec<Option<String>> {
+        let lang = s.settings.language;
+        shown(s)
+            .map(|(d, chosen)| detail(d, chosen, lang))
+            .collect()
+    }
+
     #[test]
-    fn card_texts() {
+    fn only_the_battery_by_default() {
         let s = snapshot("mouse,buds,keyboard:absent", Lang::Uk);
-        let detail: Vec<_> = s.devices.iter().map(|d| card_detail(d, Lang::Uk)).collect();
+        assert_eq!(details(&s), [None, None, None]);
+        let levels: Vec<_> = shown(&s)
+            .map(|(d, chosen)| card_level(d, chosen, false, Lang::Uk).0)
+            .collect();
+        assert_eq!(levels, ["64%", "Л 80%, П 75%, Кейс 60%", "Не під'єднано"]);
+        let all = panel(Popup::Card, &s).items;
+        assert!(all.iter().all(|i| matches!(i.look, Look::Device(_))));
+        assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn chosen_data_order_and_devices() {
+        let mut s = full(snapshot("mouse,buds,keyboard:absent", Lang::Uk));
+        let line = |text: &str| Some(text.to_owned());
         assert_eq!(
-            detail,
+            details(&s),
             [
-                "DPI 1600, донгл 2.4 ГГц",
-                "Шумозаглушення, Bluetooth",
-                "Не під'єднано"
+                line("DPI 1600, 1000 Гц, донгл 2.4 ГГц"),
+                line("Шумозаглушення, Природний баланс, Bluetooth"),
+                line("Не під'єднано")
             ]
         );
+        s.settings.popup.reverse();
+        s.settings.popup[1].shown = false;
+        s.settings.popup[2].buttons.clear();
+        let actions: Vec<_> = panel(Popup::Card, &s)
+            .items
+            .iter()
+            .map(|i| i.action)
+            .collect();
+        assert_eq!(actions, [Action::Open("keyboard"), Action::Open("mouse")]);
+        s.settings.popup.iter_mut().for_each(|d| d.shown = false);
         assert_eq!(
-            card_battery(&s.devices[1], Lang::Uk),
-            "Л 80%, П 75%, Кейс 60%"
+            panel(Popup::Card, &s).items[0].action,
+            Action::Open("settings")
         );
     }
 
     /// Найдовші можливі рядки картки не наїжджають один на одного й не виходять за край.
     #[test]
     fn card_texts_fit() {
+        let room = CARD_WIDTH - 32.0;
         for lang in [Lang::Uk, Lang::En] {
-            for mut state in snapshot("mouse,buds,keyboard", lang).devices {
+            let mut s = full(snapshot("mouse,buds,keyboard", lang));
+            for state in &mut s.devices {
                 state.battery.iter_mut().for_each(|c| c.percent = 100);
-                let title = text_width(state.model.as_deref().unwrap(), TITLE);
-                let room = CARD_WIDTH - 32.0;
-                assert!(
-                    title + 8.0 + text_width(&card_battery(&state, lang), BODY) <= room,
-                    "{state:?}"
-                );
-                for link in [Link::Ready, Link::Asleep, Link::Failed] {
-                    state.link = link;
-                    assert!(
-                        text_width(&card_detail(&state, lang), SMALL) <= room,
-                        "{state:?}"
-                    );
+                match &mut state.details {
+                    Some(Details::Mouse(m)) => {
+                        m.stages.iter_mut().for_each(|s| s.x = 14000);
+                        m.dpi = Some(hub_core::Dpi { x: 14000, y: 14000 });
+                    }
+                    Some(Details::Buds(b)) => b.noise = Some(NoiseMode::TransparencyVoice),
+                    Some(Details::Keyboard(k)) => k.glow = Some(Glow::Paint),
+                    None => {}
                 }
             }
-            let mut s = snapshot("mouse,buds,keyboard", lang);
-            if let Some(Details::Mouse(m)) = &mut s.devices[0].details {
-                m.stages.iter_mut().for_each(|s| s.x = 14000);
-            }
-            for item in panel(Popup::Card, &s).items {
-                if let Look::Key { label, .. } = &item.look {
-                    assert!(text_width(label, BODY) + 8.0 <= item.width, "{label}");
+            for link in [
+                Link::Ready,
+                Link::Asleep,
+                Link::Failed,
+                Link::Absent,
+                Link::Unknown,
+            ] {
+                s.devices.iter_mut().for_each(|d| d.link = link);
+                for (state, chosen) in shown(&s) {
+                    let title = text_width(state.model.as_deref().unwrap(), TITLE);
+                    for has_detail in [true, false] {
+                        let level = card_level(state, chosen, has_detail, lang).0;
+                        assert!(title + 8.0 + text_width(&level, BODY) <= room, "{state:?}");
+                    }
+                    let detail = detail(state, chosen, lang).unwrap();
+                    assert!(text_width(&detail, SMALL) <= room, "{detail}");
+                }
+                for item in panel(Popup::Card, &s).items {
+                    if let Look::Key { label, .. } = &item.look {
+                        assert!(text_width(label, BODY) + 8.0 <= item.width, "{label}");
+                    }
                 }
             }
             for key in ["write.failedShort", "write.pending"] {
-                assert!(text_width(&t(lang, key), SMALL) <= CARD_WIDTH - 32.0);
+                assert!(text_width(&t(lang, key), SMALL) <= room);
             }
+            assert!(text_width(&t(lang, "popup.empty"), BODY) <= room);
             for (key, _) in MENU {
                 assert!(text_width(&t(lang, key), BODY) <= MENU_WIDTH - 30.0);
             }
@@ -601,17 +750,21 @@ mod tests {
             let all = panel(Popup::Card, s).items;
             all.into_iter().map(|i| i.action).collect()
         };
-        let s = snapshot("mouse,buds,keyboard", Lang::Uk);
+        let s = full(snapshot("mouse,buds,keyboard", Lang::Uk));
         let all = actions(&s);
-        // Три рядки, п'ять рівнів, три режими та "Відключити".
-        assert_eq!(all.len(), 12);
+        // Три рядки, п'ять рівнів, три частоти, три режими та "Відключити".
+        assert_eq!(all.len(), 15);
+        assert!(matches!(
+            Action::Polling(500).change(&s),
+            Some((Change::Polling { hz: 500 }, "mouse"))
+        ));
         let stage = Action::Stage(1).change(&s).unwrap();
         assert!(
             matches!(stage, (Change::Stages { active: 1, stages }, "mouse") if stages.len() == 5)
         );
         assert!(all.contains(&Action::Noise(NoiseMode::Transparency)));
         // Сонну мишу не змінюємо, від'єднані навушники можна лише під'єднати.
-        let s = snapshot("mouse:asleep,buds:absent", Lang::Uk);
+        let s = full(snapshot("mouse:asleep,buds:absent", Lang::Uk));
         assert_eq!(
             actions(&s),
             [
@@ -655,6 +808,10 @@ mod tests {
             };
             save("block", block(&s, 2.0, light, true));
             save("card", popup(Popup::Card, &s, 2.0, light, Some(1)));
+            save(
+                "card-full",
+                popup(Popup::Card, &full(s.clone()), 2.0, light, Some(1)),
+            );
             save("menu", popup(Popup::Menu, &s, 2.0, light, Some(0)));
             save("tray", tray_icon(32, light));
         }

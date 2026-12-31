@@ -1,13 +1,14 @@
 //! Налаштування програми: один JSON із номером версії схеми та резервною копією.
 
-use crate::WriteKind;
 use crate::sim::Mode;
+use crate::{DeviceKind, WriteKind};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: u32 = 1;
+const MAX_THRESHOLDS: usize = 3;
 const FILE: &str = "settings.json";
 const BACKUP: &str = "settings.bak.json";
 
@@ -62,6 +63,88 @@ pub struct Hotkeys {
     pub noise: Option<Hotkey>,
 }
 
+/// Що показувати про пристрій у спливній панелі.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupData {
+    Battery,
+    Connection,
+    Dpi,
+    Polling,
+    Noise,
+    Equalizer,
+    Lighting,
+}
+
+/// Ряди клавіш під назвою пристрою.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupButtons {
+    Dpi,
+    Polling,
+    Noise,
+    Connect,
+}
+
+/// Пристрій у спливній панелі. Порядок у списку - порядок на панелі.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopupDevice {
+    pub kind: DeviceKind,
+    pub shown: bool,
+    pub data: Vec<PopupData>,
+    pub buttons: Vec<PopupButtons>,
+}
+
+impl PopupDevice {
+    /// Лише заряд.
+    fn new(kind: DeviceKind) -> Self {
+        Self {
+            kind,
+            shown: true,
+            data: vec![PopupData::Battery],
+            buttons: vec![],
+        }
+    }
+
+    /// Дані й кнопки, які має цей пристрій, у тому порядку, у якому їх видно. Клавіатура кнопок не
+    /// має: кожен запис у неї зношує пам'ять, тому його роблять лише у вікні.
+    pub fn choices(kind: DeviceKind) -> (&'static [PopupData], &'static [PopupButtons]) {
+        use PopupData::*;
+        match kind {
+            DeviceKind::Mouse => (
+                &[Battery, Dpi, Polling, Connection],
+                &[PopupButtons::Dpi, PopupButtons::Polling],
+            ),
+            DeviceKind::Buds => (
+                &[Battery, Noise, Equalizer, Connection],
+                &[PopupButtons::Noise, PopupButtons::Connect],
+            ),
+            DeviceKind::Keyboard => (&[Battery, Lighting, Connection], &[]),
+        }
+    }
+
+    /// Кожен пристрій рівно один раз, без чужих даних і повторів.
+    fn tidy(list: &mut Vec<PopupDevice>) {
+        let mut seen = vec![];
+        list.retain(|d| !seen.contains(&d.kind) && (seen.push(d.kind), true).1);
+        for kind in DeviceKind::ALL {
+            if !seen.contains(&kind) {
+                list.push(PopupDevice::new(kind));
+            }
+        }
+        for d in list {
+            let (data, buttons) = PopupDevice::choices(d.kind);
+            d.data = pick(data, &d.data);
+            d.buttons = pick(buttons, &d.buttons);
+        }
+    }
+}
+
+fn pick<T: Copy + PartialEq>(all: &[T], chosen: &[T]) -> Vec<T> {
+    all.iter().filter(|x| chosen.contains(x)).copied().collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -79,6 +162,7 @@ pub struct Settings {
     /// Типи запису, на які власник погодився і які пристрій уже підтвердив.
     pub consents: Vec<WriteKind>,
     pub hotkeys: Hotkeys,
+    pub popup: Vec<PopupDevice>,
 }
 
 impl Default for Settings {
@@ -94,7 +178,22 @@ impl Default for Settings {
             keyboard_seen: false,
             consents: vec![],
             hotkeys: Hotkeys::default(),
+            popup: DeviceKind::ALL.map(PopupDevice::new).to_vec(),
         }
+    }
+}
+
+impl Settings {
+    /// Прибирає з налаштувань те, чого програма не вміє показати чи виконати.
+    pub fn tidy(&mut self) {
+        self.low_thresholds.retain(|t| (1..=90).contains(t));
+        self.low_thresholds.sort_unstable_by(|a, b| b.cmp(a));
+        self.low_thresholds.dedup();
+        self.low_thresholds.truncate(MAX_THRESHOLDS);
+        for key in [&mut self.hotkeys.connect, &mut self.hotkeys.noise] {
+            *key = key.filter(|k| k.virtual_key().is_some());
+        }
+        PopupDevice::tidy(&mut self.popup);
     }
 }
 
@@ -262,5 +361,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.load(), dark());
+    }
+
+    #[test]
+    fn the_popup_has_each_device_once_and_only_what_it_can_show() {
+        let mut s = Settings::default();
+        s.popup.clear();
+        s.tidy();
+        assert_eq!(s, Settings::default());
+        assert!(
+            s.popup
+                .iter()
+                .all(|d| d.shown && d.data == [PopupData::Battery] && d.buttons.is_empty())
+        );
+        let keyboard = PopupDevice {
+            kind: DeviceKind::Keyboard,
+            shown: false,
+            data: vec![PopupData::Dpi, PopupData::Lighting, PopupData::Battery],
+            buttons: vec![PopupButtons::Noise],
+        };
+        s.popup = vec![keyboard.clone(), keyboard];
+        s.tidy();
+        let kinds: Vec<_> = s.popup.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Buds]
+        );
+        assert_eq!(s.popup[0].data, [PopupData::Battery, PopupData::Lighting]);
+        assert!(!s.popup[0].shown && s.popup[0].buttons.is_empty());
     }
 }
