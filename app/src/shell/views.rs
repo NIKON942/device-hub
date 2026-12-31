@@ -7,7 +7,8 @@ use crate::system::local_time;
 use hub_core::i18n::{t, tf};
 use hub_core::settings::{Lang, PopupButtons, PopupData, PopupDevice};
 use hub_core::{
-    Cell, Change, Connection, Details, DeviceId, DeviceState, Glow, Link, NoiseMode, Part,
+    Cell, Change, Connection, Details, DeviceId, DeviceKind, DeviceState, Glow, Link, NoiseMode,
+    Part,
 };
 use tiny_skia::Color;
 
@@ -43,8 +44,8 @@ fn device(snapshot: &Snapshot, device: DeviceId) -> Option<&DeviceState> {
     snapshot.devices.iter().find(|d| d.device == device)
 }
 
-/// Заряд самого пристрою, кожен навушник окремо. Кейс сюди не входить.
-fn levels(state: &DeviceState, lang: Lang) -> Vec<(Cell, String)> {
+/// Заряд словами, кожен навушник окремо. Кейс сюди не входить.
+fn levels(state: &DeviceState, lang: Lang) -> Vec<String> {
     let cells = state.battery.iter().filter(|c| c.part != Part::Case);
     cells
         .map(|cell| {
@@ -52,9 +53,9 @@ fn levels(state: &DeviceState, lang: Lang) -> Vec<(Cell, String)> {
             let side = match cell.part {
                 Part::Left => "battery.left",
                 Part::Right => "battery.right",
-                Part::Single | Part::Case => return (*cell, level),
+                Part::Single | Part::Case => return level,
             };
-            (*cell, format!("{} {level}", t(lang, side)))
+            format!("{} {level}", t(lang, side))
         })
         .collect()
 }
@@ -64,54 +65,101 @@ fn on_cable(state: &DeviceState) -> bool {
     state.connection == Some(Connection::Cable)
 }
 
-/// Значок пристрою та його рівні, кожен зі своїм кольором.
-type BlockItem = (Icon, Color, Vec<(String, Color)>);
+const ICON: f32 = 18.0;
+
+/// Частина блока: значок або число біля нього.
+enum Piece {
+    Icon(Icon),
+    Level(String),
+}
+
+impl Piece {
+    fn width(&self) -> f32 {
+        match self {
+            // Навушник - ліва або права половина значка пари.
+            Piece::Icon(Icon::LeftBud | Icon::RightBud) => ICON / 2.0,
+            Piece::Icon(_) => ICON,
+            Piece::Level(text) => text_width(text, BLOCK),
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas, x: f32, color: Color) {
+        let top = (BLOCK_HEIGHT - ICON) / 2.0;
+        match self {
+            Piece::Icon(Icon::RightBud) => {
+                c.icon(Icon::RightBud, x - ICON / 2.0, top, ICON, color);
+            }
+            Piece::Icon(icon) => c.icon(*icon, x, top, ICON, color),
+            Piece::Level(text) => c.text(text, x, 0.0, BLOCK_HEIGHT, BLOCK, color),
+        }
+    }
+}
+
+/// Що намалювати для пристрою зліва направо. Порожньо - пристрою в блоці немає.
+fn pieces(state: &DeviceState, snapshot: &Snapshot, palette: &Palette) -> Vec<(Piece, Color)> {
+    let color = |low: bool| match (state.link, low) {
+        (Link::Ready, true) => palette.warn,
+        (Link::Ready, false) => palette.text,
+        // Дані старі: пристрій спить або не відповів.
+        _ => palette.muted,
+    };
+    let icon = match state.device.kind {
+        DeviceKind::Keyboard if on_cable(state) => {
+            return vec![(Piece::Icon(Icon::Keyboard), color(false))];
+        }
+        DeviceKind::Keyboard => Icon::Keyboard,
+        // У навушників значок свій для кожного боку.
+        DeviceKind::Mouse | DeviceKind::Buds => Icon::Mouse,
+    };
+    let mut all = Vec::new();
+    // Кейс у блоці не показуємо. Навушник поза зв'язком заряду не віддає, тож його тут немає.
+    for cell in state.battery.iter().filter(|c| c.part != Part::Case) {
+        let level = Piece::Level(percent(cell, snapshot.settings.language));
+        let pair = match cell.part {
+            Part::Left => [level, Piece::Icon(Icon::LeftBud)],
+            Part::Right => [Piece::Icon(Icon::RightBud), level],
+            Part::Single | Part::Case => [Piece::Icon(icon), level],
+        };
+        let color = color(is_low(cell, snapshot));
+        all.extend(pair.map(|piece| (piece, color)));
+    }
+    all
+}
+
+/// Проміжок перед частиною: половини значка пари стоять впритул.
+fn gap(before: Option<&(Piece, Color)>, piece: &Piece) -> f32 {
+    match (before, piece) {
+        (None, _) | (Some((Piece::Icon(_), _)), Piece::Icon(_)) => 0.0,
+        _ => 6.0,
+    }
+}
 
 /// Блок: навушники, миша, клавіатура. Бездротовий пристрій без відомого заряду не показуємо.
 pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) -> Canvas {
     const PADDING: f32 = 10.0;
-    const ICON: f32 = 18.0;
-    const ICON_GAP: f32 = 6.0;
-    const LEVEL_GAP: f32 = 8.0;
-    const DEVICE_GAP: f32 = 12.0;
+    /// Від пристрою до розділювача з кожного боку.
+    const APART: f32 = 10.0;
+    const DIVIDER: (f32, f32) = (1.0, 16.0);
     let lang = snapshot.settings.language;
-    let items: Vec<BlockItem> = [
-        (DeviceId::ENCO, Icon::Buds),
-        (DeviceId::DEATHADDER, Icon::Mouse),
-        (DeviceId::S75, Icon::Keyboard),
-    ]
-    .into_iter()
-    .filter_map(|(id, icon)| {
-        let state = device(snapshot, id)?;
-        // Дані старі: пристрій спить або не відповів.
-        let fresh = state.link == Link::Ready;
-        let color = |low: bool| match (fresh, low) {
-            (true, true) => palette.warn,
-            (true, false) => palette.text,
-            (false, _) => palette.muted,
-        };
-        if on_cable(state) {
-            return Some((icon, color(false), vec![]));
-        }
-        // Значок попереджає, якщо сідає хоч один навушник.
-        let low = is_low(&state.lowest()?, snapshot);
-        let levels = levels(state, lang).into_iter();
-        let levels = levels.map(|(cell, text)| (text, color(is_low(&cell, snapshot))));
-        Some((icon, color(low), levels.collect()))
-    })
-    .collect();
+    let items: Vec<Vec<(Piece, Color)>> = [DeviceId::ENCO, DeviceId::DEATHADDER, DeviceId::S75]
+        .into_iter()
+        .filter_map(|id| Some(pieces(device(snapshot, id)?, snapshot, palette)))
+        .filter(|item| !item.is_empty())
+        .collect();
     let empty = t(lang, "block.empty");
     let width = if items.is_empty() {
         text_width(&empty, BLOCK) + 2.0 * PADDING
     } else {
-        let one = |levels: &[(String, Color)]| -> f32 {
-            let texts: f32 = levels.iter().map(|(text, _)| text_width(text, BLOCK)).sum();
-            let gaps = levels.len().saturating_sub(1) as f32 * LEVEL_GAP;
-            let icon_gap = if levels.is_empty() { 0.0 } else { ICON_GAP };
-            ICON + icon_gap + texts + gaps
+        let one = |item: &Vec<(Piece, Color)>| -> f32 {
+            let before = std::iter::once(None).chain(item.iter().map(Some));
+            item.iter()
+                .zip(before)
+                .map(|((piece, _), before)| gap(before, piece) + piece.width())
+                .sum()
         };
-        let inner: f32 = items.iter().map(|(_, _, levels)| one(levels)).sum();
-        inner + DEVICE_GAP * (items.len() - 1) as f32 + 2.0 * PADDING
+        let inner: f32 = items.iter().map(one).sum();
+        let dividers = (items.len() - 1) as f32 * (2.0 * APART + DIVIDER.0);
+        inner + dividers + 2.0 * PADDING
     };
     let mut c = Canvas::new(width.ceil(), BLOCK_HEIGHT, scale);
     let back = if hover {
@@ -124,15 +172,25 @@ pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) ->
         c.text(&empty, PADDING, 0.0, BLOCK_HEIGHT, BLOCK, palette.muted);
     }
     let mut x = PADDING;
-    for (icon, color, levels) in items {
-        c.icon(icon, x, (BLOCK_HEIGHT - ICON) / 2.0, ICON, color);
-        x += ICON;
-        for (i, (text, color)) in levels.iter().enumerate() {
-            x += if i == 0 { ICON_GAP } else { LEVEL_GAP };
-            c.text(text, x, 0.0, BLOCK_HEIGHT, BLOCK, *color);
-            x += text_width(text, BLOCK);
+    // Межі теми на панелі завдань губляться: на темній вони майже чорні.
+    let mut divider = palette.muted;
+    divider.apply_opacity(0.45);
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            let (width, height) = DIVIDER;
+            let top = (BLOCK_HEIGHT - height) / 2.0;
+            x += APART;
+            c.rounded(x, top, width, height, 0.0, divider);
+            x += width + APART;
         }
-        x += DEVICE_GAP;
+        let mut before = None;
+        for part in item {
+            let (piece, color) = part;
+            x += gap(before, piece);
+            piece.draw(&mut c, x, *color);
+            x += piece.width();
+            before = Some(part);
+        }
     }
     c
 }
@@ -148,10 +206,9 @@ pub fn summary(snapshot: &Snapshot) -> String {
             if on_cable(d) {
                 return Some(tf(lang, "tray.cable", &[("device", &name)]));
             }
-            let levels: Vec<_> = levels(d, lang).into_iter().map(|(_, text)| text).collect();
-            let level = levels.join(" ");
+            let level = levels(d, lang).join(" ");
             let values = [("device", name.as_str()), ("level", level.as_str())];
-            (!levels.is_empty()).then(|| tf(lang, "tray.level", &values))
+            (!level.is_empty()).then(|| tf(lang, "tray.level", &values))
         })
         .collect();
     let name = t(lang, "app.name");
@@ -632,7 +689,6 @@ pub fn tray_icon(size: i32, palette: &Palette) -> Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::DeviceKind;
     use hub_core::settings::Settings;
     use hub_core::sim::Mode;
     use hub_core::worker::Device;
@@ -708,6 +764,48 @@ mod tests {
         let buds = s.devices.iter_mut().find(|d| d.device == DeviceId::ENCO);
         buds.unwrap().battery.pop();
         assert!(width(&s) < both);
+    }
+
+    /// Число стоїть з того боку, де навушник; без зв'язку зникає і число, і половина значка.
+    #[test]
+    fn each_earbud_has_its_own_side() {
+        let mut s = snapshot("buds:low", Lang::Uk);
+        let colors = palette("light");
+        let look = |s: &Snapshot| -> Vec<String> {
+            let buds = device(s, DeviceId::ENCO).unwrap();
+            let name = |(piece, color): (Piece, Color)| {
+                let low = if color == colors.warn { "!" } else { "" };
+                match piece {
+                    Piece::Icon(Icon::LeftBud) => format!("left{low}"),
+                    Piece::Icon(Icon::RightBud) => format!("right{low}"),
+                    Piece::Icon(_) => "other".into(),
+                    Piece::Level(text) => text + low,
+                }
+            };
+            pieces(buds, s, &colors).into_iter().map(name).collect()
+        };
+        let set = |s: &mut Snapshot, levels: &[(Part, u8)]| {
+            let buds = s.devices.iter_mut().find(|d| d.device == DeviceId::ENCO);
+            buds.unwrap().battery = levels
+                .iter()
+                .map(|(part, percent)| Cell {
+                    part: *part,
+                    percent: *percent,
+                    charging: Some(false),
+                })
+                .collect();
+        };
+        set(
+            &mut s,
+            &[(Part::Left, 80), (Part::Right, 5), (Part::Case, 3)],
+        );
+        assert_eq!(look(&s), ["80%", "left", "right!", "5%!"]);
+        set(&mut s, &[(Part::Left, 80), (Part::Case, 60)]);
+        assert_eq!(look(&s), ["80%", "left"]);
+        set(&mut s, &[(Part::Right, 75)]);
+        assert_eq!(look(&s), ["right", "75%"]);
+        set(&mut s, &[(Part::Case, 60)]);
+        assert!(look(&s).is_empty());
     }
 
     /// Доки заряду не прочитано, самий значок означав би кабель.
@@ -921,6 +1019,13 @@ mod tests {
             save("block", block(&s, 2.0, colors, true));
             let low = snapshot("mouse,buds:low,keyboard:bluetooth", Lang::Uk);
             save("block-wireless", block(&low, 2.0, colors, false));
+            for (what, lost) in [("block-left", Part::Right), ("block-right", Part::Left)] {
+                let mut one = s.clone();
+                for d in &mut one.devices {
+                    d.battery.retain(|c| c.part != lost);
+                }
+                save(what, block(&one, 2.0, colors, false));
+            }
             save("card", popup(Popup::Card, &s, 2.0, colors, Some(1)));
             save(
                 "card-full",

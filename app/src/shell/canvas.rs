@@ -87,7 +87,9 @@ pub fn text_width(text: &str, font: Font) -> f32 {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Mouse,
-    Buds,
+    /// Половини одного значка: разом - пара навушників.
+    LeftBud,
+    RightBud,
     Keyboard,
     /// Значок самої програми: для трею.
     Hub,
@@ -267,27 +269,26 @@ fn outline(icon: Icon) -> Path {
             p.move_to(10.0, 5.5);
             p.line_to(10.0, 8.5);
         }
-        Icon::Buds => {
-            for side in [1.0, -1.0] {
-                // Правий навушник - віддзеркалений лівий.
-                let x = |v: f32| 10.0 + (v - 10.0) * side;
-                let turn = |from: f32, sweep: f32| {
-                    if side > 0.0 {
-                        (from, sweep)
-                    } else {
-                        (0.5 - from, -sweep)
-                    }
-                };
-                p.move_to(x(8.5), 9.5);
-                p.line_to(x(8.5), 6.0);
-                let (from, sweep) = turn(0.0, -0.75);
-                arc(&mut p, (x(5.5), 6.0), 3.0, from, sweep);
-                p.line_to(x(6.0), 9.0);
-                p.line_to(x(6.0), 15.2);
-                let (from, sweep) = turn(0.5, -0.5);
-                arc(&mut p, (x(7.25), 15.2), 1.25, from, sweep);
-                p.line_to(x(8.5), 9.5);
-            }
+        Icon::LeftBud | Icon::RightBud => {
+            // Правий навушник - віддзеркалений лівий.
+            let left = matches!(icon, Icon::LeftBud);
+            let x = |v: f32| if left { v } else { 20.0 - v };
+            let turn = |from: f32, sweep: f32| {
+                if left {
+                    (from, sweep)
+                } else {
+                    (0.5 - from, -sweep)
+                }
+            };
+            p.move_to(x(8.5), 9.5);
+            p.line_to(x(8.5), 6.0);
+            let (from, sweep) = turn(0.0, -0.75);
+            arc(&mut p, (x(5.5), 6.0), 3.0, from, sweep);
+            p.line_to(x(6.0), 9.0);
+            p.line_to(x(6.0), 15.2);
+            let (from, sweep) = turn(0.5, -0.5);
+            arc(&mut p, (x(7.25), 15.2), 1.25, from, sweep);
+            p.line_to(x(8.5), 9.5);
         }
         Icon::Keyboard => {
             add_rounded(&mut p, (1.8, 5.0, 16.4, 10.0), 1.8);
