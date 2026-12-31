@@ -42,7 +42,7 @@ Other models are not supported, even similar ones.
 - a separate colour for every key
 - key assignments in the base layer and with Fn: keys, media, mouse clicks
 - shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
-- wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default, arrows and scrolling not yet tested with the real wheel
+- wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
 - lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
 
 ![Keyboard lighting](docs/images/en/keyboard.png)

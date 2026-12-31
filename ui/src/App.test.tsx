@@ -322,9 +322,13 @@ test("коліщатко: вимкнене, доки не ввімкнути, а
   tab(uk["tab.wheel"]);
   expect(screen.getByText(uk["wheel.autohotkey"])).toBeTruthy();
   expect(screen.queryByText(uk["wheel.state.paused"])).toBeNull();
+  const press = screen.getByLabelText(uk["wheel.press"]);
+  expect(press.matches(":disabled")).toBe(true);
+  expect(screen.getByRole("switch", { name: uk["wheel.pause"] }).matches(":disabled")).toBe(true);
   fireEvent.click(screen.getByRole("switch", { name: uk["wheel.on"] }));
   expect(await screen.findByText(uk["wheel.state.paused"])).toBeTruthy();
-  fireEvent.change(screen.getByLabelText(uk["wheel.press"]), { target: { value: "mute" } });
+  expect(press.matches(":disabled")).toBe(false);
+  fireEvent.change(press, { target: { value: "mute" } });
   await waitFor(async () =>
     expect((await api.snapshot()).settings.wheel).toEqual({
       on: true,

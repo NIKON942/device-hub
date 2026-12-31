@@ -27,19 +27,21 @@ export function WheelTab({ snapshot, set }: { snapshot: Snapshot; set: Setter })
           <Switch label={t("wheel.on")} on={wheel.on} onChange={(on) => change({ on })} />
         </Row>
         {wheel.on && <Value label={t("wheel.now")}>{t(`wheel.state.${snapshot.wheelState}`)}</Value>}
-        {ROWS.map(([field, label, options]) => (
-          <Row key={field} label={t(label)}>
-            <Select<TurnAction | PressAction>
-              label={t(label)}
-              value={wheel[field]}
-              options={options.map((value) => ({ value, label: t(`wheel.do.${value}`) }))}
-              onChange={(v) => change({ [field]: v })}
-            />
+        <fieldset disabled={!wheel.on}>
+          {ROWS.map(([field, label, options]) => (
+            <Row key={field} label={t(label)}>
+              <Select<TurnAction | PressAction>
+                label={t(label)}
+                value={wheel[field]}
+                options={options.map((value) => ({ value, label: t(`wheel.do.${value}`) }))}
+                onChange={(v) => change({ [field]: v })}
+              />
+            </Row>
+          ))}
+          <Row label={t("wheel.pause")}>
+            <Switch label={t("wheel.pause")} on={wheel.pauseFullscreen} onChange={(pauseFullscreen) => change({ pauseFullscreen })} />
           </Row>
-        ))}
-        <Row label={t("wheel.pause")}>
-          <Switch label={t("wheel.pause")} on={wheel.pauseFullscreen} onChange={(pauseFullscreen) => change({ pauseFullscreen })} />
-        </Row>
+        </fieldset>
       </div>
       <p className="hint">{t("wheel.hint")}</p>
       <div className="foot">
