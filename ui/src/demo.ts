@@ -1,4 +1,20 @@
-import type { Api, Device, Kind, Scenario, Snapshot } from "./api";
+import { type Api, type ButtonState, type Change, type Details, type Device, type Gesture, type Kind, type Scenario, type Snapshot, WRITE_KINDS } from "./api";
+
+const BUTTONS: ButtonState[] = [
+  { button: "left", action: { type: "click", button: "left" }, raw: [1, 1, 1, 0, 0, 0, 0] },
+  { button: "right", action: { type: "click", button: "right" }, raw: [1, 1, 2, 0, 0, 0, 0] },
+  { button: "wheel", action: { type: "click", button: "middle" }, raw: [1, 1, 3, 0, 0, 0, 0] },
+  { button: "topFront", action: { type: "dpiUp" }, raw: [6, 1, 1, 0, 0, 0, 0] },
+  { button: "topBack", action: { type: "dpiDown" }, raw: [6, 1, 2, 0, 0, 0, 0] },
+  { button: "forward", action: { type: "key", modifiers: 3, usage: 0x10 }, raw: [2, 2, 3, 0x10, 0, 0, 0] },
+  { button: "back", action: { type: "click", button: "back" }, raw: [1, 1, 4, 0, 0, 0, 0] },
+];
+const GESTURES = (["left", "right"] as const).flatMap((side): Gesture[] => [
+  { side, tap: "single", action: "playPause", rows: [[1, 1]], options: ["none", "playPause"] },
+  { side, tap: "double", action: side === "left" ? "previous" : "next", rows: [[1, 5]], options: ["none", "playPause", "previous", "next"] },
+  { side, tap: "triple", action: "none", rows: [[1, 0]], options: ["none", "assistant", "gameMode"] },
+  { side, tap: "longHold", action: "none", rows: [[1, 0]], options: ["none", "volumeUp", "volumeDown", "switchDevice"] },
+]);
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -15,6 +31,10 @@ const READY: Record<Kind, Omit<Device, "kind" | "link" | "error" | "readAt">> = 
       stages: [400, 800, 1600, 3200, 6400].map((x) => ({ x, y: x })),
       activeStage: 2,
       pollingHz: 1000,
+      idleSeconds: 300,
+      lowPercent: 15,
+      serial: "DEMO000000000001",
+      buttons: BUTTONS,
     },
   },
   buds: {
@@ -27,7 +47,17 @@ const READY: Record<Kind, Omit<Device, "kind" | "link" | "error" | "readAt">> = 
       { part: "right", percent: 75, charging: false },
       { part: "case", percent: 60, charging: true },
     ],
-    details: { type: "buds", noise: "cancelling" },
+    details: {
+      type: "buds",
+      noise: "cancelling",
+      holdCycle: ["cancelling", "transparency"],
+      equalizer: "natureBalance",
+      gestures: GESTURES,
+      wearDetection: true,
+      gameMode: false,
+      worn: true,
+      sound: true,
+    },
   },
   keyboard: {
     connection: "cable",
@@ -43,6 +73,7 @@ export function device(kind: Kind, scenario: Scenario): Device {
   const ready: Device = { ...READY[kind], kind, link: "ready", error: null, readAt: now() };
   switch (scenario) {
     case "ready":
+    case "refusing":
       return ready;
     case "low":
       return { ...ready, battery: ready.battery.map((c) => ({ ...c, percent: 9 })) };
@@ -53,6 +84,50 @@ export function device(kind: Kind, scenario: Scenario): Device {
     case "absent":
       return { ...ready, link: "absent", error: "notFound", battery: [], details: null, connection: null, readAt: null };
   }
+}
+
+/** Те саме, що зробив би пристрій. */
+function changed(details: Details, change: Change): Details {
+  if (details.type === "mouse") {
+    switch (change.type) {
+      case "stages":
+        return { ...details, stages: change.stages, activeStage: change.active, dpi: change.stages[change.active]! };
+      case "polling":
+        return { ...details, pollingHz: change.hz };
+      case "idle":
+        return { ...details, idleSeconds: change.seconds };
+      case "lowThreshold":
+        return { ...details, lowPercent: change.percent };
+      case "button":
+        return {
+          ...details,
+          buttons: details.buttons.map((b) => (b.button === change.button ? { ...b, action: change.action } : b)),
+        };
+      case "restoreButtons":
+        return { ...details, buttons: BUTTONS };
+    }
+  }
+  if (details.type === "buds") {
+    switch (change.type) {
+      case "noise":
+        return { ...details, noise: change.mode };
+      case "holdCycle":
+        return { ...details, holdCycle: change.modes };
+      case "equalizer":
+        return { ...details, equalizer: change.preset };
+      case "gesture": {
+        const { side, tap, action } = change;
+        return { ...details, gestures: details.gestures.map((g) => (g.side === side && g.tap === tap ? { ...g, action } : g)) };
+      }
+      case "wearDetection":
+        return { ...details, wearDetection: change.on };
+      case "gameMode":
+        return { ...details, gameMode: change.on };
+      case "takeSound":
+        return { ...details, sound: true };
+    }
+  }
+  return details;
 }
 
 export function demo(start: Partial<Snapshot> = {}): Api {
@@ -66,12 +141,18 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       blockOffset: null,
       lowBattery: true,
       lowThresholds: [20, 10],
+      consents: [],
+      hotkeys: { connect: null, noise: null },
     },
     autostart: false,
     conflicts: [],
+    writes: {},
+    hotkeysTaken: [],
+    ringing: false,
     ...start,
     sim,
   };
+  const memory: Record<Kind, Details | null> = { mouse: READY.mouse.details, buds: READY.buds.details, keyboard: READY.keyboard.details };
   const calls = new Set<() => void>();
   const change = async (patch: Partial<Snapshot>) => {
     state = { ...state, ...patch };
@@ -80,11 +161,35 @@ export function demo(start: Partial<Snapshot> = {}): Api {
   return {
     snapshot: async () => {
       const kinds: Kind[] = ["mouse", "buds", "keyboard"];
-      return { ...state, devices: kinds.map((k) => device(k, state.sim![k])) };
+      const now = (k: Kind) => {
+        const d = device(k, state.sim![k]);
+        return { ...d, details: d.details && memory[k] };
+      };
+      return { ...state, devices: kinds.map(now) };
     },
     refresh: () => change({}),
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch } }),
     setAutostart: (autostart) => change({ autostart }),
+    apply: async (asked, confirmed) => {
+      if (asked.type === "connect" || asked.type === "disconnect") {
+        return change({ sim: { ...state.sim!, buds: asked.type === "connect" ? "ready" : "absent" } });
+      }
+      const kind: Kind = memory.mouse !== changed(memory.mouse!, asked) ? "mouse" : "buds";
+      const write = asked.type === "takeSound" ? null : WRITE_KINDS[asked.type];
+      const { consents } = state.settings;
+      const ask = asked.type === "find" ? asked.on : write && !consents.includes(write);
+      if (ask && !confirmed) throw "consent";
+      if (state.sim![kind] === "refusing") {
+        return change({ writes: { ...state.writes, [kind]: { state: "failed", error: kind === "mouse" ? "notSupported" : "notWorn" } } });
+      }
+      if (asked.type === "find") state = { ...state, ringing: asked.on };
+      memory[kind] = changed(memory[kind]!, asked);
+      const known = write && !consents.includes(write) ? [...consents, write] : consents;
+      await change({
+        settings: { ...state.settings, consents: known },
+        writes: { ...state.writes, [kind]: { state: "applied", error: null } },
+      });
+    },
     setScenario: (kind, scenario) => change({ sim: { ...state.sim!, [kind]: scenario } }),
     onChange: (call) => {
       calls.add(call);

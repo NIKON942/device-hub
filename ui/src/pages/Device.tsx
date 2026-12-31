@@ -1,83 +1,89 @@
 import { useState } from "react";
 import type { Device, Snapshot } from "../api";
-import { Battery, Level, LinkState, Note, Value } from "../components/controls";
-import { BudsPicture, type Callout, Drawing, KeyboardPicture, MousePicture } from "../components/pictures";
-import { errorKey, useText } from "../i18n";
+import { useChanges } from "../changes";
+import { Battery, DeviceState, Note, Value } from "../components/controls";
+import { Drawing, KeyboardPicture } from "../components/pictures";
+import { errorKey, type Key, useText } from "../i18n";
+import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
+import { MouseButtons, MousePower } from "./Mouse";
 
-/** Прочитані з пристрою значення рядками. `short` - найголовніше, для списку пристроїв. */
-export function Facts({ device, short }: { device: Device; short?: boolean }) {
+const TABS = {
+  mouse: ["buttons", "power", "about"],
+  buds: ["sound", "link", "about"],
+  keyboard: ["state", "about"],
+} as const;
+type Tab = (typeof TABS)[keyof typeof TABS][number];
+
+/** Попередження про останню невдалу зміну: що пішло не так, а значення на сторінці - те, що є в пристрої. */
+export function WriteNote({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
+  const { t } = useText();
+  const write = snapshot.writes[device.kind];
+  // Та сама причина вже показана як стан пристрою.
+  if (write?.state !== "failed" || write.error === device.error) return null;
+  return <Note>{`${t("write.failed")}. ${t(errorKey(write.error ?? ""))}`}</Note>;
+}
+
+function About({ device }: { device: Device }) {
+  const { t } = useText();
+  const unknown = t("about.unknown");
+  const serial = device.details?.type === "mouse" ? device.details.serial : null;
+  return (
+    <div>
+      <Value label={t("about.model")} first>
+        {device.model ?? unknown}
+      </Value>
+      <Value label={t("about.connection")}>{device.connection ? t(`connection.${device.connection}`) : unknown}</Value>
+      <Value label={t("about.id")}>{device.id || unknown}</Value>
+      <Value label={t("about.firmware")}>{device.firmware ?? unknown}</Value>
+      {serial && <Value label={t("about.serial")}>{serial}</Value>}
+    </div>
+  );
+}
+
+function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; snapshot: Snapshot; set: Setter }) {
   const { t } = useText();
   const d = device.details;
-  const unknown = t("about.unknown");
-  switch (d?.type) {
-    case "mouse": {
-      const active = d.activeStage === null ? undefined : d.stages[d.activeStage];
-      const dpi = d.dpi && (d.dpi.x === d.dpi.y ? d.dpi.x : `${d.dpi.x} x ${d.dpi.y}`);
-      return (
-        <>
-          <Value label={t("mouse.dpi")} first={!short}>
-            {dpi ?? unknown}
-          </Value>
-          {!short && (
-            <Value label={active ? t("mouse.stagesActive", { dpi: active.x }) : t("mouse.stages")}>
-              {d.stages.length === 0 && unknown}
-              <span className="levels">
-                {d.stages.map((s, i) => (i === d.activeStage ? <strong key={i}>{s.x}</strong> : <span key={i}>{s.x}</span>))}
-              </span>
-            </Value>
-          )}
-          <Value label={t("mouse.polling")}>{d.pollingHz ? t("mouse.hz", { hz: d.pollingHz }) : unknown}</Value>
-        </>
-      );
-    }
-    case "buds":
-      return (
-        <Value label={t("noise.title")} first={!short}>
-          {d.noise ? t(`noise.${d.noise}`) : unknown}
-        </Value>
-      );
-    case "keyboard":
-      return (
-        <Value label={t("keyboard.recognised")} first={!short}>
+  if (tab === "about") return <About device={device} />;
+  if (tab === "link") return <BudsLink device={device} snapshot={snapshot} set={set} />;
+  if (device.kind === "buds" && !d) return <ConnectRow device={device} snapshot={snapshot} first />;
+  return (
+    // Старі дані сонного пристрою видно, але змінити їх не можна.
+    <fieldset disabled={device.link !== "ready"}>
+      {d?.type === "mouse" && (tab === "power" ? <MousePower mouse={d} /> : <MouseButtons mouse={d} />)}
+      {d?.type === "buds" && <BudsSound buds={d} />}
+      {device.kind === "keyboard" && <Drawing picture={<KeyboardPicture />} />}
+      {d?.type === "keyboard" && (
+        <Value label={t("keyboard.recognised")} first>
           {t(d.confirmed ? "keyboard.confirmed" : "keyboard.unconfirmed")}
         </Value>
-      );
-    default:
-      return null;
-  }
+      )}
+    </fieldset>
+  );
 }
 
-function Picture({ device, low }: { device: Device; low: number }) {
-  const { t } = useText();
-  if (device.kind === "mouse") return <Drawing picture={<MousePicture />} />;
-  if (device.kind === "keyboard") return <Drawing picture={<KeyboardPicture />} />;
-  const places = { left: [310, 56], right: [370, 56] } as const;
-  const callouts = device.battery.flatMap((c): Callout[] => {
-    if (c.part !== "left" && c.part !== "right") return [];
-    const [x, y] = places[c.part];
-    const children = <Level cell={c} low={low} plain />;
-    return [{ side: c.part, top: 20, point: [x, y], label: t(`battery.${c.part}`), children }];
-  });
-  return <Drawing picture={<BudsPicture />} callouts={callouts} />;
-}
+const STORED: Record<Device["kind"], Key> = { mouse: "mouse.stored", buds: "buds.stored", keyboard: "page.readOnly" };
 
-export function DevicePage({ device, snapshot, refresh }: { device: Device; snapshot: Snapshot; refresh(): void }) {
+export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): void; set: Setter }) {
+  const { device, snapshot, refresh } = p;
   const { t, time } = useText();
-  const [tab, setTab] = useState<"state" | "about">("state");
+  const { send, consents } = useChanges();
+  const tabs: readonly Tab[] = TABS[device.kind];
+  const [tab, setTab] = useState<Tab>(tabs[0]!);
   const low = snapshot.settings.lowThresholds[0] ?? 0;
-  const unknown = t("about.unknown");
-  const read = device.readAt && t(device.link === "ready" ? "read.at" : "read.old", { time: time(device.readAt) });
+  const ready = device.link === "ready";
+  const d = device.details;
+  const read = device.readAt && t(ready ? "read.at" : "read.old", { time: time(device.readAt) });
   return (
     <>
       <div className="head">
         <h1>{device.model ?? t(`device.${device.kind}`)}</h1>
-        <LinkState link={device.link} />
+        <DeviceState device={device} writes={snapshot.writes} />
         <span className="right">
           <Battery device={device} low={low} />
         </span>
       </div>
       <div className="tabs" role="tablist">
-        {(["state", "about"] as const).map((x) => (
+        {tabs.map((x) => (
           <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)}>
             {t(`tab.${x}`)}
           </button>
@@ -89,28 +95,23 @@ export function DevicePage({ device, snapshot, refresh }: { device: Device; snap
           <Note key={c.name}>{t("conflict.text", { name: c.name })}</Note>
         ))}
       {device.error && <Note>{t(errorKey(device.error))}</Note>}
-      {tab === "state" ? (
-        <>
-          <Picture device={device} low={low} />
-          <div>
-            <Facts device={device} />
-          </div>
-        </>
-      ) : (
-        <div>
-          <Value label={t("about.model")} first>
-            {device.model ?? unknown}
-          </Value>
-          <Value label={t("about.connection")}>{device.connection ? t(`connection.${device.connection}`) : unknown}</Value>
-          <Value label={t("about.id")}>{device.id || unknown}</Value>
-          <Value label={t("about.firmware")}>{device.firmware ?? unknown}</Value>
-        </div>
-      )}
+      <WriteNote device={device} snapshot={snapshot} />
+      <Content device={device} tab={tab} snapshot={snapshot} set={p.set} />
       <div className="foot">
         <span>
-          {read && `${read}. `}
-          {device.link === "ready" && t("page.readOnly")}
+          {ready && `${t(STORED[device.kind])}. `}
+          {read && `${read}.`}
         </span>
+        {ready && d?.type === "mouse" && d.buttons.length > 0 && consents.includes("mouseButton") && (
+          <button className="key" onClick={() => send({ type: "restoreButtons" })}>
+            {t("mouse.restore")}
+          </button>
+        )}
+        {((ready && d?.type === "buds") || (device.kind === "buds" && snapshot.ringing)) && (
+          <button className="key" onClick={() => send({ type: "find", on: !snapshot.ringing })}>
+            {t(snapshot.ringing ? "buds.stopFind" : "buds.find")}
+          </button>
+        )}
         <button className="key" onClick={refresh}>
           {t("action.refresh")}
         </button>

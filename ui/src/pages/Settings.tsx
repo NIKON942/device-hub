@@ -3,7 +3,7 @@ import { Row, Segments, Select, Switch } from "../components/controls";
 import { useText } from "../i18n";
 
 const THEMES: Theme[] = ["system", "light", "dark"];
-const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy"];
+const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy", "refusing"];
 const THRESHOLDS = ["30,15", "20,10", "15,5", "20", "10"];
 
 interface Props {

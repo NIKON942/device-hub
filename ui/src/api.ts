@@ -1,12 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-// Типи повторюють crates/hub-core/src/model.rs та app/src/hub.rs.
+// Типи повторюють crates/hub-core/src/{model,change,settings}.rs та app/src/hub.rs.
 export type Kind = "mouse" | "buds" | "keyboard";
 export type Link = "unknown" | "ready" | "asleep" | "absent" | "failed";
 export type Part = "single" | "left" | "right" | "case";
 export type Noise = "cancelling" | "off" | "transparency" | "transparencyVoice";
-export type Scenario = "ready" | "low" | "asleep" | "absent" | "busy";
+export type Scenario = "ready" | "low" | "asleep" | "absent" | "busy" | "refusing";
 export type Theme = "system" | "light" | "dark";
 export type Lang = "uk" | "en";
 
@@ -19,10 +19,101 @@ export interface Dpi {
   x: number;
   y: number;
 }
-export type Details =
-  | { type: "mouse"; dpi: Dpi | null; stages: Dpi[]; activeStage: number | null; pollingHz: number | null }
-  | { type: "buds"; noise: Noise | null }
-  | { type: "keyboard"; confirmed: boolean };
+
+export type MouseButton = "left" | "right" | "wheel" | "topFront" | "topBack" | "topSingle" | "forward" | "back";
+export type Click = "left" | "right" | "middle" | "back" | "forward";
+/** Коди HID: біти модифікаторів (Ctrl 1, Shift 2, Alt 4, Win 8) і клавіша. */
+export interface Combo {
+  modifiers: number;
+  usage: number;
+}
+export type ButtonAction =
+  | { type: "disabled" | "dpiUp" | "dpiDown" | "dpiCycle" | "other" }
+  | { type: "click"; button: Click }
+  | ({ type: "key" } & Combo)
+  | { type: "media"; usage: number };
+export interface ButtonState {
+  button: MouseButton;
+  action: ButtonAction;
+  raw: number[];
+}
+export interface MouseDetails {
+  type: "mouse";
+  dpi: Dpi | null;
+  stages: Dpi[];
+  activeStage: number | null;
+  pollingHz: number | null;
+  idleSeconds: number | null;
+  lowPercent: number | null;
+  serial: string | null;
+  buttons: ButtonState[];
+}
+
+export type Equalizer = "natureBalance" | "bassBoost" | "clearVocals";
+export type Side = "left" | "right";
+export type Tap = "single" | "double" | "triple" | "longHold";
+export type TapAction =
+  | "none"
+  | "playPause"
+  | "previous"
+  | "next"
+  | "assistant"
+  | "volumeUp"
+  | "volumeDown"
+  | "switchDevice"
+  | "gameMode"
+  | "other";
+export interface Gesture {
+  side: Side;
+  tap: Tap;
+  action: TapAction;
+  rows: [number, number][];
+  options: TapAction[];
+}
+export interface BudsDetails {
+  type: "buds";
+  noise: Noise | null;
+  holdCycle: Noise[] | null;
+  equalizer: Equalizer | null;
+  gestures: Gesture[];
+  wearDetection: boolean | null;
+  gameMode: boolean | null;
+  worn: boolean | null;
+  sound: boolean | null;
+}
+export type Details = MouseDetails | BudsDetails | { type: "keyboard"; confirmed: boolean };
+
+export type Change =
+  | { type: "stages"; stages: Dpi[]; active: number }
+  | { type: "polling"; hz: number }
+  | { type: "idle"; seconds: number }
+  | { type: "lowThreshold"; percent: number }
+  | { type: "button"; button: MouseButton; action: ButtonAction }
+  | { type: "restoreButtons" }
+  | { type: "noise"; mode: Noise }
+  | { type: "holdCycle"; modes: Noise[] }
+  | { type: "equalizer"; preset: Equalizer }
+  | { type: "gesture"; side: Side; tap: Tap; action: TapAction }
+  | { type: "wearDetection" | "gameMode" | "find"; on: boolean }
+  | { type: "connect" | "disconnect" | "takeSound" };
+
+/** Тип команди запису. Дії Windows його не мають: пристрою вони нічого не пишуть. */
+export const WRITE_KINDS = {
+  stages: "mouseStages",
+  polling: "mousePolling",
+  idle: "mouseIdle",
+  lowThreshold: "mouseThreshold",
+  button: "mouseButton",
+  restoreButtons: "mouseButton",
+  noise: "budsNoise",
+  holdCycle: "budsHold",
+  equalizer: "budsEqualizer",
+  gesture: "budsGesture",
+  wearDetection: "budsWear",
+  gameMode: "budsGame",
+  find: "budsFind",
+} as const;
+export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS];
 
 export interface Device {
   kind: Kind;
@@ -45,6 +136,9 @@ export interface Settings {
   blockOffset: number | null;
   lowBattery: boolean;
   lowThresholds: number[];
+  /** Типи запису, які пристрій власника вже підтвердив. */
+  consents: WriteKind[];
+  hotkeys: { connect: Combo | null; noise: Combo | null };
 }
 
 export interface Snapshot {
@@ -53,6 +147,11 @@ export interface Snapshot {
   autostart: boolean;
   conflicts: { kind: Kind; name: string }[];
   sim: Record<Kind, Scenario> | null;
+  /** Як закінчилася остання зміна пристрою. */
+  writes: Partial<Record<Kind, { state: "pending" | "applied" | "failed"; error: string | null }>>;
+  hotkeysTaken: ("connect" | "noise")[];
+  /** Навушники, мабуть, дзвонять. */
+  ringing: boolean;
 }
 
 export interface Api {
@@ -61,6 +160,8 @@ export interface Api {
   /** Помилки цих команд - коди з ключами `error.<код>`. */
   changeSettings(patch: Partial<Settings>): Promise<void>;
   setAutostart(on: boolean): Promise<void>;
+  /** Помилка - до пристрою нічого не пішло. Код `consent` - спершу спитати власника. */
+  apply(change: Change, confirmed: boolean): Promise<void>;
   setScenario(kind: Kind, scenario: Scenario): Promise<void>;
   onChange(call: () => void): () => void;
   onPage(call: (page: string) => void): () => void;
@@ -77,6 +178,7 @@ const tauri: Api = {
   refresh: () => invoke("refresh"),
   changeSettings: (patch) => invoke("change_settings", { patch }),
   setAutostart: (on) => invoke("set_autostart", { on }),
+  apply: (change, confirmed) => invoke("apply_change", { change, confirmed }),
   setScenario: (kind, scenario) => invoke("set_scenario", { kind, scenario }),
   onChange: (call) => subscribe("changed", call),
   onPage: (call) => subscribe("page", call),

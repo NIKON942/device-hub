@@ -28,6 +28,12 @@ const PATHS = {
   check: <path d="M4 10.5l4 4 8-9" />,
   moon: <path d="M16 11.5A6.5 6.5 0 0 1 8.5 4a6.5 6.5 0 1 0 7.5 7.5z" />,
   alert: <path d="M10 3l7.5 13.5h-15zM10 8.5v3.5M10 14.4h.01" />,
+  clock: (
+    <>
+      <circle cx="10" cy="10" r="7" />
+      <path d="M10 6v4l2.5 2" />
+    </>
+  ),
   off: <path d="M5 5l10 10M15 5L5 15" />,
 } satisfies Record<string, ReactNode>;
 

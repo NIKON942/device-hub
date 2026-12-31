@@ -5,7 +5,7 @@ import { KEYS } from "./keys";
 export function MousePicture() {
   const { t } = useText();
   return (
-    <svg width="124" viewBox="0 0 200 330" role="img" aria-label={t("mouse.picture")}>
+    <svg width="160" viewBox="0 0 200 330" role="img" aria-label={t("mouse.picture")}>
       <path
         className="body"
         d="M100 12C58 12 32 30 29 70c-2 26-6 60-6 86 0 30 4 52 4 80 0 52 32 84 73 84s73-32 73-84c0-28 4-50 4-80 0-26-4-60-6-86-3-40-29-58-71-58z"
@@ -68,13 +68,13 @@ export interface Callout {
 }
 
 /** Рисунок пристрою по центру та виноски до його деталей. */
-export function Drawing({ picture, callouts = [] }: { picture: ReactNode; callouts?: Callout[] }) {
+export function Drawing({ picture, height, callouts = [] }: { picture: ReactNode; height?: number; callouts?: Callout[] }) {
   return (
-    <div className="draw">
+    <div className="draw" style={{ height }}>
       {picture}
       <svg className="lead" width="680" height="100%" aria-hidden="true">
         {callouts.map(({ side, top, point: [x, y] }) => (
-          <g key={`${x}-${y}`}>
+          <g key={`${side}-${top}`}>
             <path fill="none" d={`M${side === "right" ? 490 : 190} ${top + 28}H${side === "right" ? 470 : 210}L${x} ${y}`} />
             <circle cx={x} cy={y} r="2.5" />
           </g>

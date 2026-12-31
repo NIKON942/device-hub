@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Api, Kind, Snapshot } from "./api";
+import type { Api, Change, Kind, Snapshot } from "./api";
+import { ChangesContext } from "./changes";
+import { Ask } from "./components/Ask";
 import { Note } from "./components/controls";
 import { Icon, type IconName } from "./components/Icon";
 import { type Key, LangContext, errorKey, translate } from "./i18n";
@@ -38,6 +40,8 @@ export function App({ api }: { api: Api }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [page, setPage] = useState<Page>(() => toPage(location.hash.slice(1)));
   const [failure, setFailure] = useState<string>();
+  /** Зміна, на яку чекаємо згоди. */
+  const [asked, setAsked] = useState<Change>();
   useDocument(snapshot?.settings.theme, snapshot?.settings.language);
 
   useEffect(() => {
@@ -63,14 +67,33 @@ export function App({ api }: { api: Api }) {
     command.catch((code: unknown) => setFailure(String(code)));
   }, []);
 
+  const apply = useCallback(
+    (change: Change, confirmed: boolean) => {
+      setFailure(undefined);
+      setAsked(undefined);
+      // Повернення початкових кнопок стирає нинішні, тому про нього питаємо завжди.
+      if (change.type === "restoreButtons" && !confirmed) return setAsked(change);
+      api.apply(change, confirmed).catch((code: unknown) => (code === "consent" ? setAsked(change) : setFailure(String(code))));
+    },
+    [api],
+  );
+  const send = useCallback((change: Change) => apply(change, false), [apply]);
+
   if (!snapshot) return null;
   const lang = snapshot.settings.language;
   const device = snapshot.devices.find((d) => d.kind === page);
 
+  const show = (p: Page) => {
+    setPage(p);
+    setAsked(undefined);
+    setFailure(undefined);
+  };
+  const set = (patch: Parameters<Api["changeSettings"]>[0]) => run(api.changeSettings(patch));
+
   const link = (p: Page) => {
     const level = p === "devices" || p === "settings" ? null : lowest(snapshot, p);
     return (
-      <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => setPage(p)}>
+      <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => show(p)}>
         <Icon name={ICONS[p]} />
         <span>{translate(lang, NAMES[p])}</span>
         <small>{level !== null && translate(lang, "battery.percent", { percent: level })}</small>
@@ -80,23 +103,26 @@ export function App({ api }: { api: Api }) {
 
   return (
     <LangContext value={lang}>
-      <div className="app">
-        <nav className="side" aria-label={translate(lang, "nav.label")}>
-          {PAGES.slice(0, 4).map(link)}
-          <span className="flex-1" />
-          {link("settings")}
-        </nav>
-        <main className="page">
-          {failure && (
-            <div role="alert">
-              <Note>{translate(lang, errorKey(failure))}</Note>
-            </div>
-          )}
-          {page === "devices" && <Devices snapshot={snapshot} open={setPage} />}
-          {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} />}
-          {device && <DevicePage key={device.kind} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} />}
-        </main>
-      </div>
+      <ChangesContext value={{ send, consents: snapshot.settings.consents }}>
+        <div className="app">
+          <nav className="side" aria-label={translate(lang, "nav.label")}>
+            {PAGES.slice(0, 4).map(link)}
+            <span className="flex-1" />
+            {link("settings")}
+          </nav>
+          <main className="page">
+            {asked && <Ask change={asked} yes={() => apply(asked, true)} no={() => setAsked(undefined)} />}
+            {failure && (
+              <div role="alert">
+                <Note>{translate(lang, errorKey(failure))}</Note>
+              </div>
+            )}
+            {page === "devices" && <Devices snapshot={snapshot} open={show} />}
+            {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} />}
+            {device && <DevicePage key={device.kind} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} set={set} />}
+          </main>
+        </div>
+      </ChangesContext>
     </LangContext>
   );
 }

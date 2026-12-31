@@ -1,8 +1,34 @@
 import type { Device, Snapshot } from "../api";
-import { Battery, LinkState, Value } from "../components/controls";
+import { Battery, DeviceState, Value } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { errorKey, useText } from "../i18n";
-import { Facts } from "./Device";
+import { ConnectRow, NoiseRow } from "./Buds";
+import { WriteNote } from "./Device";
+import { DpiRow, PollingRow } from "./Mouse";
+
+/** Найчастіше з кожного пристрою, щоб не відкривати його сторінку. */
+function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
+  const { t } = useText();
+  const d = device.details;
+  return (
+    <>
+      {!d && device.error && <Value label={t(errorKey(device.error))}>{null}</Value>}
+      <fieldset disabled={device.link !== "ready"}>
+        {d?.type === "mouse" && (
+          <>
+            <DpiRow mouse={d} />
+            <PollingRow mouse={d} />
+          </>
+        )}
+        {d?.type === "buds" && <NoiseRow buds={d} />}
+        {d?.type === "keyboard" && (
+          <Value label={t("keyboard.recognised")}>{t(d.confirmed ? "keyboard.confirmed" : "keyboard.unconfirmed")}</Value>
+        )}
+      </fieldset>
+      {device.kind === "buds" && <ConnectRow device={device} snapshot={snapshot} />}
+    </>
+  );
+}
 
 export function Devices({ snapshot, open }: { snapshot: Snapshot; open(page: Device["kind"]): void }) {
   const { t } = useText();
@@ -18,10 +44,11 @@ export function Devices({ snapshot, open }: { snapshot: Snapshot; open(page: Dev
             <strong>{name}</strong>
             <small>{about}</small>
           </span>
-          {d.link !== "ready" && <LinkState link={d.link} />}
+          {(d.link !== "ready" || snapshot.writes[d.kind]) && <DeviceState device={d} writes={snapshot.writes} />}
           <Battery device={d} low={low} />
         </button>
-        {d.details ? <Facts device={d} short /> : d.error && <Value label={t(errorKey(d.error))}>{null}</Value>}
+        <Quick device={d} snapshot={snapshot} />
+        <WriteNote device={d} snapshot={snapshot} />
       </section>
     );
   });

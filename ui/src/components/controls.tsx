@@ -1,15 +1,33 @@
 import type { ReactNode } from "react";
-import type { Cell, Device, Link } from "../api";
+import type { Cell, Device, Link, Snapshot, WriteKind } from "../api";
+import { useChanges } from "../changes";
 import { type Key, useText } from "../i18n";
 import { Icon, type IconName } from "./Icon";
 
-export function Row({ label, first, children }: { label: ReactNode; first?: boolean; children: ReactNode }) {
+interface RowProps {
+  label: ReactNode;
+  first?: boolean;
+  /** Команда, якою змінюють це значення: доки пристрій її не підтвердив, поруч є позначка. */
+  write?: WriteKind;
+  children: ReactNode;
+}
+
+export function Row({ label, first, write, children }: RowProps) {
   return (
     <div className={first ? "row first" : "row"}>
-      <span>{label}</span>
+      <span>
+        {label}
+        {write && <Unverified write={write} />}
+      </span>
       {children}
     </div>
   );
+}
+
+export function Unverified({ write }: { write: WriteKind }) {
+  const { t } = useText();
+  const { consents } = useChanges();
+  return consents.includes(write) ? null : <small className="tag">{t("write.unverified")}</small>;
 }
 
 /** Рядок лише з прочитаним значенням. */
@@ -26,11 +44,11 @@ interface Choice<T> {
   label: string;
 }
 
-export function Segments<T extends string>(p: { label: string; value: T; options: Choice<T>[]; onChange(v: T): void }) {
+export function Segments<T extends string>(p: { label: string; value: T | null; options: Choice<T>[]; onChange(v: T): void }) {
   return (
     <div className="seg" role="group" aria-label={p.label}>
       {p.options.map((o) => (
-        <button key={o.value} className="key" aria-pressed={o.value === p.value} onClick={() => p.onChange(o.value)}>
+        <button key={o.value} className="key" aria-pressed={o.value === p.value} onClick={() => o.value !== p.value && p.onChange(o.value)}>
           {o.label}
         </button>
       ))}
@@ -116,6 +134,24 @@ export function LinkState({ link }: { link: Link }) {
     <span className={`state ${tone}`} role="status">
       {icon && <Icon name={icon} size={14} />}
       {t(`link.${link}`)}
+    </span>
+  );
+}
+
+/** Стан запису замість стану зв'язку, доки пристрій на зв'язку. Після невдачі подробиці - окремим рядком. */
+export function DeviceState({ device, writes }: { device: Device; writes: Snapshot["writes"] }) {
+  const { t } = useText();
+  const write = writes[device.kind];
+  if (!write || (write.state === "applied" && device.link !== "ready")) return <LinkState link={device.link} />;
+  const [tone, icon, text]: [string, IconName, Key] = {
+    pending: ["warn", "clock", "write.pending"] as const,
+    applied: ["ok", "check", device.kind === "mouse" ? "write.applied.mouse" : "write.applied.buds"] as const,
+    failed: ["warn", "alert", "write.failed"] as const,
+  }[write.state] as [string, IconName, Key];
+  return (
+    <span className={`state ${tone}`} role="status">
+      <Icon name={icon} size={14} />
+      {t(text)}
     </span>
   );
 }
