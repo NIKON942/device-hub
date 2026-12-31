@@ -1,0 +1,8 @@
+/target/
+node_modules/
+/ui/dist/
+/app/gen/
+.claude/settings.local.json
+*.log
+__pycache__/
+.venv/
