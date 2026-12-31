@@ -222,6 +222,8 @@ export interface Wheel {
   turn: TurnAction;
   press: PressAction;
   altTurn: TurnAction;
+  ctrlTurn: TurnAction;
+  shiftTurn: TurnAction;
   ctrlAltTurn: TurnAction;
   pauseFullscreen: boolean;
 }

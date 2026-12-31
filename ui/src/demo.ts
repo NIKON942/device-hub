@@ -173,7 +173,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       consents: [],
       dongleConsents: [],
       hotkeys: { connect: null, noise: null },
-      wheel: { on: false, turn: "volume", press: "screenshot", altTurn: "tracks", ctrlAltTurn: "desktops", pauseFullscreen: true },
+      wheel: { on: false, turn: "volume", press: "screenshot", altTurn: "tracks", ctrlTurn: "arrows", shiftTurn: "scroll", ctrlAltTurn: "desktops", pauseFullscreen: true },
         popup: POPUP,
     },
     autostart: false,

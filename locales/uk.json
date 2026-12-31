@@ -378,6 +378,8 @@
   "wheel.turn": "Поворот",
   "wheel.press": "Натискання",
   "wheel.altTurn": "Alt + поворот",
+  "wheel.ctrlTurn": "Ctrl + поворот",
+  "wheel.shiftTurn": "Shift + поворот",
   "wheel.ctrlAltTurn": "Ctrl + Alt + поворот",
   "wheel.do.volume": "Гучність",
   "wheel.do.tracks": "Попередній і наступний трек",

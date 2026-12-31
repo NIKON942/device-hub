@@ -331,6 +331,8 @@ test("коліщатко: вимкнене, доки не ввімкнути, а
       turn: "volume",
       press: "mute",
       altTurn: "tracks",
+      ctrlTurn: "arrows",
+      shiftTurn: "scroll",
       ctrlAltTurn: "desktops",
       pauseFullscreen: true,
     }),

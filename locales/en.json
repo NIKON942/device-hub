@@ -378,6 +378,8 @@
   "wheel.turn": "Turn",
   "wheel.press": "Press",
   "wheel.altTurn": "Alt + turn",
+  "wheel.ctrlTurn": "Ctrl + turn",
+  "wheel.shiftTurn": "Shift + turn",
   "wheel.ctrlAltTurn": "Ctrl + Alt + turn",
   "wheel.do.volume": "Volume",
   "wheel.do.tracks": "Previous and next track",

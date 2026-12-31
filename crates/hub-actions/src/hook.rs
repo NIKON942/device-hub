@@ -198,6 +198,8 @@ mod tests {
             turn: TurnAction::Nothing,
             press: PressAction::Nothing,
             alt_turn: TurnAction::Nothing,
+            ctrl_turn: TurnAction::Nothing,
+            shift_turn: TurnAction::Nothing,
             ctrl_alt_turn: TurnAction::Nothing,
             ..Wheel::default()
         })
@@ -235,6 +237,8 @@ mod tests {
         let hook = Hook::start(Wheel {
             press: PressAction::Mute,
             alt_turn: TurnAction::Volume,
+            ctrl_turn: TurnAction::Volume,
+            shift_turn: TurnAction::Volume,
             ctrl_alt_turn: TurnAction::Volume,
             ..Wheel::default()
         })

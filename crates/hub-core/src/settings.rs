@@ -87,6 +87,8 @@ pub struct Wheel {
     pub turn: TurnAction,
     pub press: PressAction,
     pub alt_turn: TurnAction,
+    pub ctrl_turn: TurnAction,
+    pub shift_turn: TurnAction,
     pub ctrl_alt_turn: TurnAction,
     /// Поки програма займає весь екран, клавіш не перехоплювати: античити можуть бути проти.
     pub pause_fullscreen: bool,
@@ -99,6 +101,8 @@ impl Default for Wheel {
             turn: TurnAction::Volume,
             press: PressAction::Screenshot,
             alt_turn: TurnAction::Tracks,
+            ctrl_turn: TurnAction::Arrows,
+            shift_turn: TurnAction::Scroll,
             ctrl_alt_turn: TurnAction::Desktops,
             pause_fullscreen: true,
         }

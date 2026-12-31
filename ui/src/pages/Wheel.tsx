@@ -9,6 +9,8 @@ const ROWS = [
   ["turn", "wheel.turn", TURNS],
   ["press", "wheel.press", PRESSES],
   ["altTurn", "wheel.altTurn", TURNS],
+  ["ctrlTurn", "wheel.ctrlTurn", TURNS],
+  ["shiftTurn", "wheel.shiftTurn", TURNS],
   ["ctrlAltTurn", "wheel.ctrlAltTurn", TURNS],
 ] as const satisfies readonly (readonly [keyof Snapshot["settings"]["wheel"], Key, readonly (TurnAction | PressAction)[]])[];
 

@@ -144,11 +144,13 @@ impl Decider {
     }
 
     fn turn(&self, up: bool) -> Option<Option<Do>> {
-        let (ctrl, alt) = (self.held & CTRL != 0, self.held & ALT != 0);
-        let action = match (ctrl, alt, self.held & (SHIFT | WIN) != 0) {
-            (false, false, false) => self.wheel.turn,
-            (false, true, false) => self.wheel.alt_turn,
-            (true, true, false) => self.wheel.ctrl_alt_turn,
+        let held = |keys: u8| self.held & keys != 0;
+        let action = match (held(CTRL), held(ALT), held(SHIFT), held(WIN)) {
+            (false, false, false, false) => self.wheel.turn,
+            (false, true, false, false) => self.wheel.alt_turn,
+            (true, false, false, false) => self.wheel.ctrl_turn,
+            (false, false, true, false) => self.wheel.shift_turn,
+            (true, true, false, false) => self.wheel.ctrl_alt_turn,
             _ => return None,
         };
         match (action, up) {
@@ -263,7 +265,7 @@ mod tests {
 
     #[test]
     fn other_combinations_are_left_alone() {
-        for held in [&[L_SHIFT][..], &[L_CTRL], &[L_ALT, L_SHIFT], &[0x5B]] {
+        for held in [&[L_CTRL, L_SHIFT][..], &[L_ALT, L_SHIFT], &[0x5B]] {
             let mut d = standard();
             for key in held {
                 press(&mut d, *key);
@@ -350,6 +352,25 @@ mod tests {
                 assert!(down.is_empty(), "{what:?} {held}");
             }
         }
+    }
+
+    /// Ctrl + стрілка стрибала б по словах, а Shift + стрілка виділяла б текст.
+    #[test]
+    fn ctrl_and_shift_turns_come_without_the_held_key() {
+        let mut d = standard();
+        press(&mut d, L_CTRL);
+        let Verdict::Act(job) = press(&mut d, DOWN) else {
+            panic!()
+        };
+        assert_eq!(strokes(job), [(L_CTRL, false), (LEFT, true), (LEFT, false)]);
+        release(&mut d, L_CTRL);
+        press(&mut d, L_SHIFT);
+        let Verdict::Act(job) = press(&mut d, UP) else {
+            panic!()
+        };
+        assert_eq!((strokes(job), scroll(job)), (vec![(L_SHIFT, false)], 1));
+        release(&mut d, L_SHIFT);
+        assert_eq!(press(&mut d, UP), Verdict::Pass);
     }
 
     /// Alt + стрілка в браузері - це "назад", тож Alt має бути відпущено раніше.
