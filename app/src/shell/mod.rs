@@ -114,6 +114,8 @@ struct Drag {
     from: i32,
     offset: i32,
     moved: bool,
+    /// Це натискання закрило картку чи меню: відкривати їх знову не треба.
+    closed: bool,
 }
 
 struct Open {
@@ -136,7 +138,8 @@ struct Shell {
     offset: Cell<i32>,
     drag: RefCell<Option<Drag>>,
     open: RefCell<Option<Open>>,
-    closed: Cell<Option<Instant>>,
+    /// Праве натискання на блок щойно закрило картку чи меню.
+    right_closed: Cell<bool>,
     buttons_read: Cell<Option<Instant>>,
     /// Хук на рух самої панелі: прив'язаний до потоку Провідника, після його перезапуску новий.
     bar_hook: Cell<Option<HWINEVENTHOOK>>,
@@ -189,7 +192,7 @@ fn run(
             offset: Cell::new(0),
             drag: RefCell::new(None),
             open: RefCell::new(None),
-            closed: Cell::new(None),
+            right_closed: Cell::new(false),
             buttons_read: Cell::new(None),
             bar_hook: Cell::new(None),
         };
@@ -208,8 +211,8 @@ fn run(
         }
         with(|s| {
             s.watch_bar();
-            s.refresh_tray();
-            s.dock();
+            // Сповіщення могли прийти ще до появи вікна.
+            s.update();
         });
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -324,7 +327,12 @@ fn fit(at: POINT, size: SIZE, area: RECT) -> POINT {
 impl Shell {
     /// Ставить блок на місце, малює, показує або ховає.
     fn dock(&self) {
-        let bar = taskbar::find().filter(|b| !b.is_away());
+        let bar = taskbar::find();
+        if let Some(bar) = &bar {
+            // Масштаб потрібен і меню трею, навіть коли блок схований.
+            self.scale.set(bar.scale);
+        }
+        let bar = bar.filter(|b| !b.is_away());
         let snapshot = self.hub.snapshot();
         let Some(bar) = bar.filter(|_| snapshot.settings.block && !taskbar::fullscreen_app())
         else {
@@ -333,7 +341,6 @@ impl Shell {
             return;
         };
         let canvas = views::block(&snapshot, bar.scale, taskbar::is_light(), self.hover.get());
-        self.scale.set(bar.scale);
         self.width
             .set((canvas.pixels.width() as f32 / bar.scale).ceil() as i32);
         let offset = match &*self.drag.borrow() {
@@ -507,19 +514,14 @@ impl Shell {
         present(self.popup, place, &canvas);
     }
 
-    fn close_popup(&self) {
-        if self.open.borrow_mut().take().is_some() {
-            self.closed.set(Some(Instant::now()));
+    /// `true`, якщо було що закривати.
+    fn close_popup(&self) -> bool {
+        let was_open = self.open.borrow_mut().take().is_some();
+        if was_open {
             // SAFETY: вікно наше.
             let _ = unsafe { ShowWindow(self.popup, SW_HIDE) };
         }
-    }
-
-    /// Клік по блоку, що сам закрив картку, не має відкрити її знову.
-    fn just_closed(&self) -> bool {
-        self.closed
-            .get()
-            .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+        was_open
     }
 
     fn run_action(&self, action: Action) {
@@ -565,12 +567,16 @@ impl Shell {
             WM_LBUTTONDOWN => {
                 // SAFETY: вікно наше.
                 unsafe { SetCapture(self.block) };
+                // Блок не забирає активність, тому сама картка про клік по ньому не дізнається.
+                let closed = self.close_popup();
                 *self.drag.borrow_mut() = Some(Drag {
                     from: cursor().x,
                     offset: self.offset.get(),
                     moved: false,
+                    closed,
                 });
             }
+            WM_RBUTTONDOWN => self.right_closed.set(self.close_popup()),
             WM_MOUSEMOVE => self.moved(),
             WM_LBUTTONUP => self.released(),
             WM_CAPTURECHANGED => {
@@ -580,7 +586,7 @@ impl Shell {
                 self.hover.set(false);
                 self.dock();
             }
-            WM_RBUTTONUP if !self.just_closed() => {
+            WM_RBUTTONUP if !self.right_closed.take() => {
                 let at = cursor();
                 self.show_popup(
                     Popup::Menu,
@@ -642,7 +648,7 @@ impl Shell {
                 self.look_for_buttons();
                 self.dock();
             }
-            Some(_) if !self.just_closed() => {
+            Some(drag) if !drag.closed => {
                 let mut rect = RECT::default();
                 // SAFETY: вікно наше.
                 let _ = unsafe { GetWindowRect(self.block, &mut rect) };
@@ -682,7 +688,9 @@ impl Shell {
         let current = self.open.borrow().as_ref().and_then(|o| o.hover);
         let count = panel.items.len();
         match message {
-            WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => self.close_popup(),
+            WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+                self.close_popup();
+            }
             WM_MOUSEMOVE => hover(hit()),
             WM_LBUTTONUP => {
                 if let Some(i) = hit() {
@@ -690,7 +698,9 @@ impl Shell {
                 }
             }
             WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
-                VK_ESCAPE => self.close_popup(),
+                VK_ESCAPE => {
+                    self.close_popup();
+                }
                 VK_DOWN => hover(Some(current.map_or(0, |i| (i + 1) % count))),
                 VK_UP => hover(Some(current.map_or(count - 1, |i| (i + count - 1) % count))),
                 VK_RETURN | VK_SPACE => {

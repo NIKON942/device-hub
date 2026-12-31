@@ -99,11 +99,14 @@ impl Device for Mouse {
             id: format!("{:04X}:{:04X}", crate::VID, crate::PID),
             firmware,
             // Батарейка змінна: "заряджається" миша не повідомляє.
-            battery: vec![Cell {
-                part: Part::Single,
-                percent,
-                charging: None,
-            }],
+            battery: percent
+                .map(|percent| Cell {
+                    part: Part::Single,
+                    percent,
+                    charging: None,
+                })
+                .into_iter()
+                .collect(),
             details: Details::Mouse(MouseDetails {
                 dpi,
                 stages,

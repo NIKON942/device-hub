@@ -140,6 +140,7 @@ fn start(app: &AppHandle, name: &str, hub: &Arc<Hub>) {
 fn open_window(app: &AppHandle, hub: &Arc<Hub>, page: &'static str) {
     let (app, hub) = (app.clone(), hub.clone());
     std::thread::spawn(move || {
+        hub.check_conflicts();
         if let Err(error) = window::open(&app, &hub, page) {
             eprintln!("window: {error}");
         }

@@ -29,13 +29,19 @@ pub struct Pace {
     pub ready: Duration,
     /// Коли спить або не відповів. Відсутній пристрій не опитуємо зовсім: чекаємо події.
     pub retry: Duration,
+    /// Подія Windows приходить раніше, ніж пристрій готовий відповідати: через стільки питаємо ще.
+    pub settle: Duration,
 }
+
+/// Скільки разів ще спитати після події, якщо пристрій не відповів.
+const AGAIN: u32 = 3;
 
 impl Default for Pace {
     fn default() -> Self {
         Self {
             ready: Duration::from_secs(300),
             retry: Duration::from_secs(120),
+            settle: Duration::from_secs(4),
         }
     }
 }
@@ -60,6 +66,7 @@ impl Worker {
         let (commands, inbox) = channel();
         let body = move || {
             let mut state = DeviceState::new(device.kind());
+            let mut again = AGAIN;
             loop {
                 let result = read(device.as_mut());
                 let before = state.clone();
@@ -67,8 +74,11 @@ impl Worker {
                 if state != before {
                     report(state.clone());
                 }
-                if !wait(&inbox, state.link, pace) {
-                    return;
+                let settling = again > 0 && state.link != Link::Ready;
+                match wait(&inbox, state.link, settling, pace) {
+                    Wake::Stop => return,
+                    Wake::Event => again = AGAIN,
+                    Wake::Time => again = if settling { again - 1 } else { 0 },
                 }
             }
         };
@@ -85,17 +95,30 @@ impl Worker {
     }
 }
 
-/// Чекає прохання або часу наступної перевірки. `false` - пора завершуватися.
-fn wait(inbox: &Receiver<Command>, link: Link, pace: Pace) -> bool {
+enum Wake {
+    Event,
+    Time,
+    Stop,
+}
+
+/// Чекає прохання або часу наступної перевірки.
+fn wait(inbox: &Receiver<Command>, link: Link, settling: bool, pace: Pace) -> Wake {
     let first = match link {
+        _ if settling => inbox.recv_timeout(pace.settle),
         Link::Absent => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
         Link::Ready => inbox.recv_timeout(pace.ready),
         _ => inbox.recv_timeout(pace.retry),
     };
     match first {
-        Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => false,
-        Err(RecvTimeoutError::Timeout) => true,
-        Ok(Command::Refresh) => !inbox.try_iter().any(|c| matches!(c, Command::Stop)),
+        Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => Wake::Stop,
+        Err(RecvTimeoutError::Timeout) => Wake::Time,
+        Ok(Command::Refresh) => {
+            if inbox.try_iter().any(|c| matches!(c, Command::Stop)) {
+                Wake::Stop
+            } else {
+                Wake::Event
+            }
+        }
     }
 }
 
@@ -150,6 +173,7 @@ mod tests {
     const NEVER: Pace = Pace {
         ready: Duration::from_secs(60),
         retry: Duration::from_secs(60),
+        settle: Duration::from_secs(60),
     };
 
     #[test]
@@ -174,12 +198,26 @@ mod tests {
         let pace = Pace {
             ready: Duration::from_secs(60),
             retry: Duration::from_millis(10),
+            settle: Duration::from_millis(10),
         };
         let (_w, rx) = run(
             vec![Some(Err(ErrorCode::Asleep)), Some(Ok(reading(5)))],
             pace,
         );
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Asleep);
+        assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
+    }
+
+    /// Подія прийшла раніше, ніж Windows справді під'єднала пристрій.
+    #[test]
+    fn asks_again_after_an_early_event() {
+        let pace = Pace {
+            settle: Duration::from_millis(10),
+            ..NEVER
+        };
+        let absent = || Some(Err(ErrorCode::NotFound));
+        let (_w, rx) = run(vec![absent(), absent(), Some(Ok(reading(5)))], pace);
+        assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Absent);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
     }
 

@@ -141,6 +141,7 @@ impl Hub {
             let _ = self.change(|s| s.keyboard_seen = true);
         }
         self.emit(Event::Changed);
+        self.check_conflicts();
         if let Some(low) = low {
             self.emit(Event::Low(low));
         }
@@ -176,7 +177,8 @@ impl Hub {
         }
     }
 
-    fn check_conflicts(&self) {
+    /// Чи не запущено програми, що звертаються до тих самих пристроїв. Вони можуть з'явитися будь-коли.
+    pub fn check_conflicts(&self) {
         if self.mode.is_sim() {
             return;
         }

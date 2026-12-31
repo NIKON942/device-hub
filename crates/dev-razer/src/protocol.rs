@@ -123,9 +123,10 @@ impl Arguments {
         Ok(format!("{}.{}", self.byte(0)?, self.byte(1)?))
     }
 
-    /// Миша віддає 0-255.
-    pub fn battery_percent(&self) -> Result<u8, ErrorCode> {
-        Ok(((self.byte(1)? as u32 * 100 + 127) / 255) as u8)
+    /// Миша віддає 0-255. Нуль - це "ще не знаю": з порожньою батарейкою вона б не відповіла.
+    pub fn battery_percent(&self) -> Result<Option<u8>, ErrorCode> {
+        let raw = u32::from(self.byte(1)?);
+        Ok((raw > 0).then(|| ((raw * 100 + 127) / 255).max(1) as u8))
     }
 
     pub fn dpi(&self) -> Result<Dpi, ErrorCode> {
@@ -203,8 +204,8 @@ mod tests {
         assert_eq!(done(Query::Firmware, &[1, 4]).firmware().unwrap(), "1.4");
         let battery = |raw| done(Query::Battery, &[0, raw]).battery_percent().unwrap();
         assert_eq!(
-            [battery(0), battery(128), battery(163), battery(255)],
-            [0, 50, 64, 100]
+            [0, 1, 128, 163, 255].map(battery),
+            [None, Some(1), Some(50), Some(64), Some(100)]
         );
         let dpi = done(Query::Dpi, &[0, 0x06, 0x40, 0x06, 0x40])
             .dpi()
