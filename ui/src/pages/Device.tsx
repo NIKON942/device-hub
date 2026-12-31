@@ -52,7 +52,7 @@ function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; sna
   return (
     // Старі дані сонного пристрою видно, але змінити їх не можна.
     <fieldset disabled={device.link !== "ready"}>
-      {d?.type === "mouse" && (tab === "power" ? <MousePower mouse={d} /> : <MouseButtons mouse={d} />)}
+      {d?.type === "mouse" && (tab === "power" ? <MousePower mouse={d} /> : <MouseButtons mouse={d} id={device.id} />)}
       {d?.type === "buds" && <BudsSound buds={d} />}
       {device.kind === "keyboard" && !d && <KeyboardPicture />}
     </fieldset>

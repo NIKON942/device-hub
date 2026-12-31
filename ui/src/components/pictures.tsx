@@ -1,22 +1,43 @@
 import type { ReactNode } from "react";
+import deathAdderV2X from "../../../layouts/razer-deathadder-v2-x-hyperspeed.json";
+import type { MouseButton } from "../api";
 import { useText } from "../i18n";
 
-export function MousePicture() {
+/** Ширина рисунка разом із підписами. */
+const FRAME = 680;
+
+const MICE: MouseLayout[] = [deathAdderV2X as unknown as MouseLayout];
+
+/** Розташування кнопок миші: лише дані, файл у `layouts/`. */
+export interface MouseLayout {
+  ids: string[];
+  size: [number, number];
+  body: string;
+  /** `point` - куди веде виноска, у координатах рисунка; `side` і `top` - де підпис. */
+  buttons: Record<MouseButton, { shape: string; point: [number, number] } & Pick<Callout, "side" | "top">>;
+}
+
+export const mouseLayout = (id: string | null): MouseLayout => MICE.find((m) => id && m.ids.includes(id)) ?? MICE[0]!;
+
+const MOUSE_WIDTH = 160;
+
+/** Точка рисунка миші в пікселях рамки `Drawing`. */
+export function onMouse({ size }: MouseLayout, [x, y]: [number, number]): [number, number] {
+  const scale = MOUSE_WIDTH / size[0];
+  return [(FRAME - MOUSE_WIDTH) / 2 + x * scale, y * scale];
+}
+
+export function MousePicture({ layout, buttons }: { layout: MouseLayout; buttons: MouseButton[] }) {
   const { t } = useText();
+  // Поки кнопок не прочитано, показуємо звичайні.
+  const shown = buttons.length ? buttons : (Object.keys(layout.buttons) as MouseButton[]);
   return (
-    <svg width="160" viewBox="0 0 200 330" role="img" aria-label={t("mouse.picture")}>
-      <path
-        className="body"
-        d="M100 12C58 12 32 30 29 70c-2 26-6 60-6 86 0 30 4 52 4 80 0 52 32 84 73 84s73-32 73-84c0-28 4-50 4-80 0-26-4-60-6-86-3-40-29-58-71-58z"
-      />
+    <svg width={MOUSE_WIDTH} viewBox={`0 0 ${layout.size.join(" ")}`} role="img" aria-label={t("mouse.picture")}>
+      <path className="body" d={layout.body} />
       <g className="zone">
-        <path d="M97 14C62 14 38 30 34 66l-4 66c22 8 44 10 58 8V62c0-6 4-10 9-10z" />
-        <path d="M103 14c35 0 59 16 63 52l4 66c-22 8-44 10-58 8V62c0-6-4-10-9-10z" />
-        <rect x="92" y="56" width="16" height="36" rx="8" />
-        <rect x="93" y="102" width="14" height="16" rx="3" />
-        <rect x="93" y="122" width="14" height="16" rx="3" />
-        <path d="M25 146c5-2 9 0 9 5l-1 32c0 4-8 5-10 1-2-10-1-28 2-38z" />
-        <path d="M22 194c3-3 10-2 11 2l3 32c0 5-7 6-10 2-4-9-6-26-4-36z" />
+        {shown.map((b) => (
+          <path key={b} d={layout.buttons[b].shape} />
+        ))}
       </g>
     </svg>
   );
@@ -40,7 +61,7 @@ export function BudsPicture() {
 
 export interface Callout {
   side: "left" | "right";
-  /** Верх підпису та точка на рисунку, у пікселях рисунка завширшки 680. */
+  /** Верх підпису та точка на рисунку, у пікселях рамки. */
   top: number;
   point: [number, number];
   label: string;
@@ -50,9 +71,9 @@ export interface Callout {
 /** Рисунок пристрою по центру та виноски до його деталей. */
 export function Drawing({ picture, height, callouts = [] }: { picture: ReactNode; height?: number; callouts?: Callout[] }) {
   return (
-    <div className="draw" style={{ height }}>
+    <div className="draw" style={{ width: FRAME, height }}>
       {picture}
-      <svg className="lead" width="680" height="100%" aria-hidden="true">
+      <svg className="lead" width={FRAME} height="100%" aria-hidden="true">
         {callouts.map(({ side, top, point: [x, y] }) => (
           <g key={`${side}-${top}`}>
             <path fill="none" d={`M${side === "right" ? 490 : 190} ${top + 28}H${side === "right" ? 470 : 210}L${x} ${y}`} />

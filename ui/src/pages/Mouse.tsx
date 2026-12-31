@@ -1,23 +1,11 @@
 import { useState } from "react";
-import type { ButtonAction, ButtonState, Dpi, MouseButton, MouseDetails } from "../api";
+import type { ButtonAction, ButtonState, Dpi, MouseDetails } from "../api";
 import { useChanges } from "../changes";
 import { KeyCapture } from "../components/KeyCapture";
 import { Note, Row, Segments, Select, Unverified } from "../components/controls";
-import { type Callout, Drawing, MousePicture } from "../components/pictures";
+import { type Callout, Drawing, mouseLayout, MousePicture, onMouse } from "../components/pictures";
 import { comboName, hex } from "../hid";
 import { type Key, useText } from "../i18n";
-
-/** Де підпис кнопки та куди веде лінія на рисунку. */
-const PLACES: Record<MouseButton, Pick<Callout, "side" | "top" | "point">> = {
-  left: { side: "left", top: 6, point: [322, 50] },
-  right: { side: "right", top: 6, point: [358, 50] },
-  wheel: { side: "right", top: 62, point: [340, 62] },
-  topFront: { side: "right", top: 118, point: [340, 92] },
-  topBack: { side: "right", top: 174, point: [340, 108] },
-  topSingle: { side: "right", top: 118, point: [340, 92] },
-  forward: { side: "left", top: 118, point: [284, 134] },
-  back: { side: "left", top: 174, point: [283, 172] },
-};
 
 /** HID consumer usage. */
 export const MEDIA: [usage: number, key: Key][] = [
@@ -227,17 +215,17 @@ function IdleRow({ mouse }: { mouse: MouseDetails }) {
   );
 }
 
-export function MouseButtons({ mouse }: { mouse: MouseDetails }) {
+export function MouseButtons({ mouse, id }: { mouse: MouseDetails; id: string | null }) {
   const { t } = useText();
   const [editing, setEditing] = useState(false);
-  const callouts = mouse.buttons.map((state) => ({
-    ...PLACES[state.button],
-    label: t(`mouse.button.${state.button}`),
-    children: <ButtonChoice state={state} />,
-  }));
+  const layout = mouseLayout(id);
+  const callouts = mouse.buttons.map((state): Callout => {
+    const { side, top, point } = layout.buttons[state.button];
+    return { side, top, point: onMouse(layout, point), label: t(`mouse.button.${state.button}`), children: <ButtonChoice state={state} /> };
+  });
   return (
     <>
-      <Drawing picture={<MousePicture />} callouts={callouts} />
+      <Drawing picture={<MousePicture layout={layout} buttons={mouse.buttons.map((b) => b.button)} />} callouts={callouts} />
       {mouse.buttons.length === 0 ? <Note>{t("mouse.noButtons")}</Note> : <Unverified write="mouseButton" />}
       <div>
         <DpiRow mouse={mouse} first />

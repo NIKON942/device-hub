@@ -381,7 +381,6 @@
   /* Рисунки */
   .draw {
     position: relative;
-    width: 680px;
     margin: 0 auto 8px;
   }
   .draw > svg {

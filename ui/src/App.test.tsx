@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
 import type { Api, Snapshot } from "./api";
+import { mouseLayout } from "./components/pictures";
 import { demo } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
@@ -236,6 +237,22 @@ test("кнопку миші можна призначити комбінаціє
   fireEvent.keyDown(wait, { code: "ControlLeft", ctrlKey: true });
   fireEvent.keyDown(wait, { code: "KeyK", ctrlKey: true, altKey: true });
   await waitFor(() => expect(chosen(uk["mouse.button.back"])).toBe("Ctrl + Alt + K"));
+});
+
+test("схема миші: кнопки DPI зліва зверху, біля лівої кнопки", async () => {
+  const { buttons, size } = mouseLayout("1532:009C");
+  for (const b of ["topFront", "topBack"] as const) {
+    expect(buttons[b].side).toBe("left");
+    expect(buttons[b].point[0]).toBeLessThan(buttons.left.point[0]);
+    // Перед боковими кнопками, у передній третині корпусу.
+    expect(buttons[b].point[1]).toBeLessThan(size[1] / 3);
+  }
+  // Підписи одного боку не накривають один одного.
+  await start();
+  go(uk["device.mouse"]);
+  const tops = (["left", "topFront", "topBack", "forward", "back"] as const).map((b) => buttons[b].top);
+  tops.slice(1).forEach((top, i) => expect(top - tops[i]!).toBeGreaterThanOrEqual(48));
+  expect(screen.getByRole("combobox", { name: uk["mouse.button.topFront"] })).toBeTruthy();
 });
 
 test("рівні DPI: X та Y окремо, поза межами записати не можна", async () => {
