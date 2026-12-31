@@ -11,6 +11,7 @@ pub mod journal;
 pub mod macros;
 pub mod model;
 pub mod originals;
+pub mod screen;
 pub mod settings;
 pub mod sim;
 pub mod themes;
@@ -20,6 +21,7 @@ pub use change::{Change, WriteKind};
 pub use id::{DeviceId, Model};
 pub use macros::{Macro, MacroStep};
 pub use model::*;
+pub use screen::Picture;
 
 /// Секунди від початку епохи Unix.
 pub fn unix_now() -> u64 {

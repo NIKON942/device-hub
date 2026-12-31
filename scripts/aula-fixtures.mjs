@@ -140,6 +140,25 @@ async function during([y, mo, d, h, mi, s], call) {
     globalThis.Date = Real;
   }
 }
+/** Екран: сама картинка завелика для файлу, тож лишаємо початок і суму. */
+const FRAME = 135 * 240 * 2;
+async function screen(delays) {
+  const pixels = Uint8Array.from({ length: FRAME * delays.length }, (_, i) => i % 251);
+  const chunks = [];
+  const packets = [];
+  const main = {
+    exclusive: (run) => run(),
+    sendFeature: async (_id, bytes) => void packets.push(hex(bytes)),
+    getFeature: async () => Buffer.from([0, ...Buffer.from(packets.at(-1), "hex").subarray(0, 3), 1, ...new Uint8Array(60)]),
+  };
+  const driver = new Aula04Driver(S75PRO, { main, screenCandidates: [] }, { log() {} });
+  driver.ports.screen = { flushInput() {}, write: async (_id, bytes) => void chunks.push(Uint8Array.from(bytes)), nextInput: async () => new Uint8Array(64) };
+  await driver.uploadScreen(delays.map((delayMs, i) => ({ delayMs, pixels: pixels.subarray(i * FRAME, (i + 1) * FRAME) })));
+  const image = Buffer.concat(chunks);
+  // Початок, команда, кінець.
+  if (packets.length !== 3 || !packets[0].startsWith("0418") || !packets[2].startsWith("0402")) throw new Error(packets.join());
+  return { delays, header: packets[1], size: image.length, head: hex(image.subarray(0, 512)), sum: image.reduce((s, b) => (Math.imul(s, 31) + b) >>> 0, 0), chunks: chunks.length };
+}
 const toolkitMacros = (list) =>
   list.map((m) => ({
     steps: m.steps.map((s) => (s.type === "pause" ? { kind: "delay", ms: s.ms } : { kind: EVENTS[s.type], code: s.key ?? s.button })),
@@ -159,6 +178,7 @@ const fixtures = {
   macros: await all(macros, (d, m) => d.setMacros(toolkitMacros(m))),
   options: await all(options, (d, o) => d.setSettings(toolkitOptions(o))),
   clock: await all(clock, (d, t) => at(t, () => d.syncTime())),
+  screen: [await screen([510]), await screen([32, 100, 333]), await screen(Array(140).fill(40))],
   readColors: hex(P.command(P.OP.USER_LIGHT_READ, 0, P.BLOCK / 64)),
   end: hex(P.command(P.OP.END)),
   battery: hex(P.dongleFrame(P.DONGLE_CMD.BATTERY, 0x01, 0)),

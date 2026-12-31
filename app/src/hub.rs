@@ -100,6 +100,8 @@ pub struct Snapshot {
     pub autohotkey: bool,
     /// Навушники, мабуть, дзвонять. Самі вони цього не кажуть.
     pub ringing: bool,
+    /// Скільки відсотків картинки вже на екрані клавіатури.
+    pub progress: BTreeMap<DeviceId, u8>,
 }
 
 struct Inner {
@@ -123,6 +125,7 @@ struct Inner {
     stops_left: u8,
     /// Власник просить відключити, але спершу має стихнути звук.
     leaving: bool,
+    progress: BTreeMap<DeviceId, u8>,
 }
 
 impl Inner {
@@ -164,6 +167,7 @@ impl Hub {
             sounding: false,
             stops_left: 0,
             leaving: false,
+            progress: BTreeMap::new(),
         };
         Self {
             mode,
@@ -195,12 +199,17 @@ impl Hub {
             let device: Box<dyn Device> = match id.kind {
                 DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
                 DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
-                DeviceKind::Keyboard => Box::new(dev_aula::keyboard(
-                    journal,
-                    seen.contains(&id),
-                    Some(self.store.folder()),
-                    sim,
-                )),
+                DeviceKind::Keyboard => {
+                    let folder = Some(self.store.folder());
+                    let known = seen.contains(&id);
+                    let hub = Arc::downgrade(self);
+                    let told = move |percent| {
+                        if let Some(hub) = hub.upgrade() {
+                            hub.progressed(id, percent);
+                        }
+                    };
+                    Box::new(dev_aula::keyboard(journal, known, folder, sim).on_progress(told))
+                }
             };
             let hub = Arc::downgrade(self);
             let report = move |state| {
@@ -211,6 +220,26 @@ impl Hub {
             (id, Worker::spawn(device, Pace::default(), report))
         });
         let _ = self.workers.set(workers.collect());
+    }
+
+    /// Чи записується зараз картинка: обривати її не варто.
+    pub fn is_drawing(&self) -> bool {
+        !self.inner().progress.is_empty()
+    }
+
+    fn progressed(&self, id: DeviceId, percent: Option<u8>) {
+        // Сон посередині обірвав би запис. Прохання діє для цього потоку, тож він сам його й знімає.
+        if matches!(percent, None | Some(0)) {
+            system::stay_awake(percent.is_some());
+        }
+        {
+            let all = &mut self.inner().progress;
+            match percent {
+                Some(percent) => all.insert(id, percent),
+                None => all.remove(&id),
+            };
+        }
+        self.emit(Event::Changed);
     }
 
     fn received(&self, state: DeviceState) {
@@ -262,6 +291,7 @@ impl Hub {
             wheel_state: inner.wheel_state,
             autohotkey: inner.autohotkey,
             ringing: inner.ringing(),
+            progress: inner.progress.clone(),
         }
     }
 
@@ -373,7 +403,9 @@ impl Hub {
         let details = match details {
             Details::Keyboard(k) if k.shown.is_empty() && !k.recalled => return Ok(()),
             // Після обірваного запису копія вже не те, що було спочатку.
-            Details::Keyboard(k) if !k.unsure.is_empty() => return Ok(()),
+            Details::Keyboard(k) if k.unsure.iter().any(|w| *w != WriteKind::KeyboardScreen) => {
+                return Ok(());
+            }
             Details::Keyboard(k) => {
                 let known = if k.recalled {
                     k.clone()

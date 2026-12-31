@@ -143,7 +143,18 @@ fn start(app: &AppHandle, name: &str, hub: &Arc<Hub>) {
             Action::Open(page) => open_window(&app, &hub, page),
             Action::Quit => {
                 hub.quiet();
-                app.exit(0);
+                if !hub.is_drawing() {
+                    return app.exit(0);
+                }
+                // Половина картинки гірша, ніж хвилина чекання. Перебіг видно у вікні.
+                open_window(&app, &hub, Page::Device(hub_core::DeviceId::S75));
+                let (app, hub) = (app.clone(), hub.clone());
+                std::thread::spawn(move || {
+                    while hub.is_drawing() {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                    }
+                    app.exit(0);
+                });
             }
             // Решту виконує сам потік блока.
             _ => {}

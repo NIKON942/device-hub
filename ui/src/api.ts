@@ -152,6 +152,11 @@ export interface KeyBind {
   key: number;
   action: KeyAction;
 }
+/** Картинка для екрана клавіатури: затримка кожного кадру й усі кадри поспіль, RGB565 у base64. */
+export interface Picture {
+  delays: number[];
+  pixels: string;
+}
 export type Layer = "base" | "fn";
 /** Прочитане з клавіатури через кабель і записане після того. Через донгл - останнє відоме. */
 export interface KeyboardDetails {
@@ -169,6 +174,8 @@ export interface KeyboardDetails {
   /** За місцями. Порожнє місце - без кроків. */
   macros: Macro[] | null;
   options: KeyboardOptions | null;
+  /** Остання картинка, яку записала програма. З клавіатури її не прочитати. */
+  screen: { frames: number; at: number } | null;
   /** Записи, що обірвалися. */
   unsure: WriteKind[];
 }
@@ -190,6 +197,7 @@ export type Change =
   | { type: "paint"; paint: Paint; again: boolean }
   | { type: "keymap"; layer: Layer; binds: KeyBind[]; again: boolean }
   | { type: "macros"; macros: Macro[] }
+  | { type: "screen"; picture: Picture; again: boolean }
   | ({ type: "keyboardOptions" } & KeyboardOptions)
   | { type: "keyboardClock" | "resetKeyboard" }
   | { type: "connect" | "disconnect" | "takeSound" };
@@ -215,6 +223,7 @@ export const WRITE_KINDS = {
   keyboardOptions: "keyboardOptions",
   keyboardClock: "keyboardClock",
   resetKeyboard: "keyboardReset",
+  screen: "keyboardScreen",
 } as const;
 export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS] | "keyboardBase" | "keyboardFn";
 
@@ -312,6 +321,8 @@ export interface Snapshot {
   autohotkey: boolean;
   /** Навушники, мабуть, дзвонять. */
   ringing: boolean;
+  /** Скільки відсотків картинки вже на екрані клавіатури. */
+  progress: Partial<Record<DeviceId, number>>;
 }
 
 export interface Api {

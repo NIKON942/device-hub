@@ -10,8 +10,9 @@ import { type Key, useText } from "../i18n";
 import { Macros } from "./Macros";
 import { MEDIA } from "./Mouse";
 import { Options } from "./Options";
+import { type Chosen, Screen } from "./Screen";
 
-export const KEYBOARD_TABS = ["light", "paint", "keys", "macros", "options"] as const;
+export const KEYBOARD_TABS = ["light", "paint", "keys", "macros", "screen", "options"] as const;
 export type KeyboardTab = (typeof KEYBOARD_TABS)[number];
 
 /** Типовий ефект клавіатури після скидання (AULA Toolkit, `resetKeyboard`). */
@@ -359,6 +360,7 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   const [paint, setPaint] = useState<Paint | null>(null);
   const [macros, setMacros] = useState<Macro[] | null>(null);
   const [options, setOptions] = useState<KeyboardOptions | null>(null);
+  const [chosen, setChosen] = useState<Chosen | null>(null);
   const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
   const d = device.details;
   // Чернетку робили поверх того, чого в клавіатурі вже немає: застосована, вона мовчки стерла б нове.
@@ -384,6 +386,7 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "macros" && <Macros {...common} draft={macros} edit={setMacros} />}
+      {tab === "screen" && <Screen {...common} chosen={chosen} choose={setChosen} />}
       {tab === "options" && (
         <Options
           {...common}

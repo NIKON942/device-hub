@@ -107,6 +107,18 @@ pub fn first_instance(name: &str) -> bool {
     }
 }
 
+/// Просить Windows не засинати самій, доки цей потік не скаже інакше. Налаштувань не змінює.
+pub fn stay_awake(on: bool) {
+    use windows::Win32::System::Power::*;
+    let wanted = if on {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    // SAFETY: виклик без вказівників.
+    unsafe { SetThreadExecutionState(wanted) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

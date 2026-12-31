@@ -1,6 +1,6 @@
 //! Клавіатура AULA S75 Pro. Протокол перенесено з AULA Toolkit (`aula04.ts`, `aula04Driver.ts`).
 //!
-//! Усі записи перелічено в `protocol::Write`, інших команд запису в крейті немає. Записуємо
+//! Записи налаштувань перелічено в `protocol::Write`, окремо є лише екран (`screen_header`). Записуємо
 //! через кабель і донгл. Через Bluetooth клавіатура налаштувань не приймає, відомий лише заряд.
 
 mod copy;
@@ -11,7 +11,7 @@ mod sim;
 #[cfg(test)]
 mod tests;
 
-pub use device::{Answered, Cable, Keyboard, Port, Radio, Usb};
+pub use device::{Answered, Cable, Keyboard, Port, Radio, Screen, Usb};
 
 use hub_core::DeviceId;
 use hub_core::journal::Journal;

@@ -19,6 +19,7 @@ export function useText() {
   return {
     t: (key: Key, args?: Args) => translate(lang, key, args),
     number: (value: number) => value.toLocaleString(lang === "uk" ? "uk-UA" : "en-GB"),
+    date: (unix: number) => new Date(unix * 1000).toLocaleDateString(lang === "uk" ? "uk-UA" : "en-GB"),
     time: (unix: number) =>
       new Date(unix * 1000).toLocaleTimeString(lang === "uk" ? "uk-UA" : "en-GB", { hour: "2-digit", minute: "2-digit" }),
   };

@@ -8,7 +8,7 @@ use hub_core::change::{FN_KEY, LAST_EFFECT, LIGHT_MAX};
 use hub_core::macros::{HEAD, MACRO_MEMORY, MAX_MACROS, STEP, TABLE};
 use hub_core::{
     ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, KeyboardOptions, Lighting, Macro, MacroStep,
-    Paint,
+    Paint, Picture,
 };
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -252,6 +252,41 @@ fn light(l: &Lighting) -> Session {
 
 /// Стільки байтів параметрів має зміст, решта - порожнє місце й мітка.
 pub const OPTIONS: usize = 14;
+
+/// Скільки байтів екрана клавіатура приймає за раз.
+pub const CHUNK: usize = 4096;
+const SCREEN: u8 = 0x72;
+/// Заголовок картинки: кількість кадрів і затримки по два мілісекунди.
+const SCREEN_HEAD: usize = 256;
+
+/// Команда, що відкриває запис екрана: кількість шматків по `CHUNK` - два байти.
+pub fn screen_header(image: &[u8]) -> Packet {
+    let [low, high] = ((image.len() / CHUNK) as u16).to_le_bytes();
+    let mut p = command(SCREEN, low);
+    (p[2], p[9]) = (1, high);
+    p
+}
+
+/// Чи підтвердила клавіатура, що записала шматок (`FIRMWARE_AUDIT`, розділ 2.2).
+pub fn is_chunk_saved(reply: &[u8]) -> bool {
+    reply.starts_with(&[0x01, 0x5A, 0x02])
+}
+
+/// Пам'ять екрана: заголовок, кадри поспіль, решта останнього шматка - `FF`.
+pub fn screen_image(picture: &Picture) -> Result<Vec<u8>, ErrorCode> {
+    // Довша картинка зайшла б на заводські.
+    if !picture.is_good() {
+        return Err(ErrorCode::Invalid);
+    }
+    let size = SCREEN_HEAD + picture.pixels.len();
+    let mut image = vec![0xFF; size.next_multiple_of(CHUNK)];
+    image[0] = picture.delays.len() as u8;
+    for (to, delay) in image[1..SCREEN_HEAD].iter_mut().zip(&picture.delays) {
+        *to = delay.div_ceil(2).min(0xFF) as u8;
+    }
+    image[SCREEN_HEAD..size].copy_from_slice(&picture.pixels);
+    Ok(image)
+}
 
 fn short(write: Write, p: Packet) -> Vec<Session> {
     let data = vec![p];
@@ -885,6 +920,50 @@ pub(crate) mod tests {
         }
         for (time, frames) in over_dongle::<[u8; 7]>("clock") {
             assert_eq!(framed(&clock(time)), frames, "{time:?}");
+        }
+    }
+
+    #[test]
+    fn only_its_own_answer_confirms_a_chunk() {
+        assert!(is_chunk_saved(&[0x01, 0x5A, 0x02, 0, 0]));
+        for other in [&[][..], &[0x01], &[0x01, 0x5A, 0x03], &[0, 0, 0, 0]] {
+            assert!(!is_chunk_saved(other));
+        }
+    }
+
+    #[test]
+    fn the_screen_matches_the_toolkit() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            delays: Vec<u16>,
+            header: String,
+            size: usize,
+            head: String,
+            sum: u32,
+            chunks: usize,
+        }
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/toolkit.json")).unwrap();
+        let cases: Vec<Case> = serde_json::from_value(all["screen"].clone()).unwrap();
+        assert_eq!(cases.len(), 3);
+        for c in cases {
+            let size = c.delays.len() * hub_core::screen::FRAME;
+            // Той самий вигаданий малюнок, що й у скрипті.
+            let pixels = (0..size).map(|i| (i % 251) as u8).collect();
+            let picture = Picture {
+                delays: c.delays,
+                pixels: std::sync::Arc::new(pixels),
+            };
+            let image = screen_image(&picture).unwrap();
+            assert_eq!((image.len(), image.len() / CHUNK), (c.size, c.chunks));
+            assert_eq!(hex(&screen_header(&image)), c.header);
+            assert_eq!(hex(&image[..512]), c.head);
+            let sum = image
+                .iter()
+                .fold(0u32, |s, b| s.wrapping_mul(31).wrapping_add(u32::from(*b)));
+            assert_eq!(sum, c.sum);
+            // Заводські картинки починаються там, де закінчується пам'ять на 16 МБ.
+            assert!(0x75_0000 + image.len() <= 0x100_0000);
         }
     }
 

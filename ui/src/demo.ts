@@ -85,6 +85,7 @@ const READY: Record<Kind, Omit<Device, "device" | "kind" | "link" | "error" | "r
       fnLayer: [],
       macros: [],
       options: { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 },
+      screen: null,
       unsure: [],
     },
   },
@@ -163,6 +164,8 @@ function changed(details: Details, change: Change): Details {
       }
       case "resetKeyboard":
         return { ...details, base: [], fnLayer: [], macros: [], options: { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 }, effect: { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 }, glow: "effect" };
+      case "screen":
+        return { ...details, screen: { frames: change.picture.delays.length, at: Math.round(Date.now() / 1000) } };
       case "macros":
         return { ...details, macros: change.macros };
       case "keymap":
@@ -195,6 +198,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     autostart: false,
     conflicts: [],
     writes: {},
+    progress: {},
     hotkeysTaken: [],
     wheelState: "off",
     autohotkey: false,

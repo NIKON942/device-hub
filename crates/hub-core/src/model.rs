@@ -560,6 +560,8 @@ pub struct KeyboardDetails {
     pub options: Option<KeyboardOptions>,
     /// Ті самі параметри байтами: незнайомі лишаються, якими були.
     pub options_raw: Option<Vec<u8>>,
+    /// Остання картинка, яку програма записала на екран.
+    pub screen: Option<crate::screen::Shown>,
     /// Записи, що обірвалися: що тепер у клавіатурі, невідомо.
     pub unsure: Vec<WriteKind>,
 }

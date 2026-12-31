@@ -56,6 +56,27 @@ impl Copy {
         }
     }
 
+    fn screen_file(&self) -> Option<PathBuf> {
+        Some(self.file.as_deref()?.with_extension("screen.bin"))
+    }
+
+    /// Чи це та сама картинка, яку програма записала останньою.
+    pub fn has_screen(&self, image: &[u8]) -> bool {
+        self.screen_file()
+            .and_then(|f| fs::read(f).ok())
+            .is_some_and(|known| known == image)
+    }
+
+    pub fn keep_screen(&self, image: &[u8]) -> io::Result<()> {
+        let file = self.screen_file().ok_or(io::ErrorKind::NotFound)?;
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let temp = file.with_extension("tmp");
+        fs::write(&temp, image)?;
+        fs::rename(temp, file)
+    }
+
     fn names(&self, now: &KeyboardDetails) -> Vec<Macro> {
         now.macros.clone().unwrap_or_else(|| self.named.clone())
     }

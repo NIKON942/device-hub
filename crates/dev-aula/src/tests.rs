@@ -425,6 +425,9 @@ struct Fake {
 }
 
 impl Port for Fake {
+    fn screen(&self) -> Result<Box<dyn crate::Screen>, ErrorCode> {
+        Err(ErrorCode::NotSupported)
+    }
     fn list(&self) -> Result<Vec<Usb>, ErrorCode> {
         Ok(self.all.clone())
     }
@@ -1177,4 +1180,89 @@ fn reset_clears_the_fn_switch_too() {
     b.keyboard.write(&Change::ResetKeyboard).unwrap();
     let now = lock(&b.memory).flash[&0x17].clone();
     assert_eq!(now[..9], [0, 1, 0, 0, 0, 0, 0, 0, 1]);
+}
+
+fn picture(frames: usize, shade: u8) -> Change {
+    Change::Screen {
+        picture: hub_core::Picture {
+            delays: vec![40; frames],
+            pixels: Arc::new(vec![shade; frames * hub_core::screen::FRAME]),
+        },
+        again: false,
+    }
+}
+
+#[test]
+fn a_picture_is_written_once_and_never_through_the_dongle() {
+    let mut b = bench("screen");
+    let told = Arc::new(Mutex::new(vec![]));
+    let sink = told.clone();
+    b.keyboard = b
+        .keyboard
+        .on_progress(move |p| sink.lock().unwrap().push(p));
+    assert!(b.keyboard.write(&picture(2, 7)).unwrap().wrote);
+    let told = told.lock().unwrap().clone();
+    assert_eq!((told[0], told[told.len() - 2]), (Some(0), Some(100)));
+    assert_eq!(told.last(), Some(&None));
+    let screen = lock(&b.memory).screen.clone();
+    assert_eq!(
+        (screen[..4].to_vec(), screen[256]),
+        (vec![2, 20, 20, 0xFF], 7)
+    );
+    assert_eq!(b.details().screen.unwrap().frames, 2);
+    // Та сама картинка вдруге не пишеться, налаштувань вона не чіпає.
+    assert!(!b.keyboard.write(&picture(2, 7)).unwrap().wrote);
+    assert_eq!(lock(&b.memory).screen_writes, 1);
+    assert_eq!(b.flash_writes(), 0);
+    assert!(b.keyboard.write(&picture(1, 7)).unwrap().wrote);
+    b.handle.set(Scenario::Low);
+    b.details();
+    let result = b.keyboard.write(&picture(1, 8));
+    assert_eq!(result, Err(ErrorCode::OnlyCable));
+    let result = b.keyboard.write(&picture(141, 8));
+    assert_eq!(result, Err(ErrorCode::Invalid));
+    assert_eq!(lock(&b.memory).screen_writes, 2);
+}
+
+#[test]
+fn a_broken_picture_blocks_nothing_else() {
+    // `18`, команда, 16 шматків, `02`.
+    for left in [0, 1, 2, 10, 18] {
+        let mut b = bench(&format!("screen-cut-{left}"));
+        b.details();
+        lock(&b.memory).cut_after = Some(left);
+        let result = b.keyboard.write(&picture(1, 9));
+        assert_eq!(result, Err(ErrorCode::Interrupted), "{left}");
+        lock(&b.memory).cut_after = None;
+        assert_eq!(lock(&b.memory).screen_writes, 0);
+        assert_eq!(b.details().unsure, [WriteKind::KeyboardScreen]);
+        // Решту далі видно й можна змінювати, а картинку - записати ще раз.
+        assert!(b.keyboard.write(&options(2, true)).unwrap().wrote);
+        assert!(b.keyboard.write(&picture(1, 9)).unwrap().wrote);
+        assert!(b.details().unsure.is_empty());
+    }
+    let mut b = bench("screen-busy");
+    b.handle.set(Scenario::Refusing);
+    let result = b.keyboard.write(&picture(1, 9));
+    assert_eq!(result, Err(ErrorCode::Refused));
+    assert!(b.details().unsure.is_empty());
+    let mut b = bench("screen-mute");
+    lock(&b.memory).mute = true;
+    let result = b.keyboard.write(&picture(1, 9));
+    assert_eq!(result, Err(ErrorCode::Interrupted));
+    assert_eq!(lock(&b.memory).screen_writes, 0);
+    let mut b = bench("screen-long");
+    assert!(b.keyboard.write(&picture(140, 9)).unwrap().wrote);
+    assert_eq!(lock(&b.memory).screen.len(), 2215 * 4096);
+    let Change::Screen { picture: same, .. } = picture(140, 9) else {
+        unreachable!()
+    };
+    let again = Change::Screen {
+        picture: same,
+        again: true,
+    };
+    assert!(b.keyboard.write(&again).unwrap().wrote);
+    let mut b = bench("screen-vague");
+    lock(&b.memory).vague_end = true;
+    assert!(b.keyboard.write(&picture(1, 9)).unwrap().wrote);
 }

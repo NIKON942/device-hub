@@ -12,7 +12,7 @@ import { MouseButtons, MousePower } from "./Mouse";
 const TABS = {
   mouse: ["buttons", "power", "about"],
   buds: ["sound", "link", "about"],
-  keyboard: ["light", "paint", "keys", "macros", "options", "wheel", "about"],
+  keyboard: ["light", "paint", "keys", "macros", "screen", "options", "wheel", "about"],
 } as const;
 type Tab = (typeof TABS)[keyof typeof TABS][number];
 

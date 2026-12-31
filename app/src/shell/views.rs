@@ -632,6 +632,7 @@ mod tests {
             wheel_state: Default::default(),
             autohotkey: false,
             ringing: false,
+            progress: Default::default(),
         }
     }
 

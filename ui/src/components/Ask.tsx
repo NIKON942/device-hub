@@ -8,6 +8,7 @@ const first = (kind: WriteKind): Key => {
   if (kind === "keyboardMacros") return "consent.first.macros";
   if (kind === "keyboardOptions") return "consent.first.options";
   if (kind === "keyboardClock") return "consent.first.clock";
+  if (kind === "keyboardScreen") return "consent.first.screen";
   if (kind.startsWith("keyboard")) return "consent.first.keyboard";
   return kind.startsWith("mouse") ? "consent.first.mouse" : "consent.first.buds";
 };

@@ -10,8 +10,8 @@ use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
     Cell, Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
-    KeyboardDetails, KeyboardOptions, Layer, Lighting, Macro, MacroStep, Paint, Part, Reading,
-    WriteKind,
+    KeyboardDetails, KeyboardOptions, Layer, Lighting, Macro, MacroStep, Paint, Part, Picture,
+    Reading, WriteKind,
 };
 use std::thread::sleep;
 use std::time::Duration;
@@ -36,11 +36,19 @@ pub trait Port: Send {
     /// завершити його раніше часу, тому тоді мовчимо зовсім.
     fn is_taken(&self) -> bool;
     fn cable(&self) -> Result<Box<dyn Cable>, ErrorCode>;
+    /// Окремий канал екрана: лише кабель. Відкриття нічого не надсилає.
+    fn screen(&self) -> Result<Box<dyn Screen>, ErrorCode>;
     /// Канал донгла, на якому клавіатура відповіла на цей запит читання, і сама відповідь.
     /// `None` - не відповіла.
     fn radio(&self, request: &Frame) -> Result<Option<Answered>, ErrorCode>;
     /// Клавіатура під'єднана через Bluetooth. Каже це Windows, самій клавіатурі нічого не йде.
     fn bluetooth(&self) -> Option<Nearby>;
+}
+
+/// Канал, яким картинка йде на екран.
+pub trait Screen {
+    /// Надсилає шматок і чекає, доки клавіатура його збереже. Повертає її підтвердження.
+    fn send(&mut self, chunk: &[u8]) -> Result<Vec<u8>, ErrorCode>;
 }
 
 /// Відкритий канал донгла й перша відповідь на ньому.
@@ -63,6 +71,8 @@ pub struct Pace {
     /// Між кадрами донгла й після зміни режиму (`aula04Driver.ts`, `aula_s75pro.py`).
     frame: Duration,
     mode: Duration,
+    /// Через стільки тиші клавіатура сама кидає обірваний запис екрана: 2 секунди (розбір 1.03).
+    abandon: Duration,
 }
 
 impl Pace {
@@ -73,6 +83,7 @@ impl Pace {
         settle: Duration::from_millis(300),
         frame: Duration::from_millis(2),
         mode: Duration::from_millis(50),
+        abandon: Duration::from_millis(2200),
     };
     pub const NONE: Pace = Pace {
         write: Duration::ZERO,
@@ -81,6 +92,7 @@ impl Pace {
         settle: Duration::ZERO,
         frame: Duration::ZERO,
         mode: Duration::ZERO,
+        abandon: Duration::ZERO,
     };
 }
 
@@ -117,6 +129,8 @@ pub struct Keyboard {
     radio_firmware: Option<Option<u16>>,
     /// Як клавіатура була під'єднана під час останнього читання.
     connection: Option<Connection>,
+    /// Скільки відсотків картинки вже на екрані. `None` - нічого не записується.
+    progress: Box<dyn Fn(Option<u8>) + Send>,
 }
 
 /// Чому запис не вдався і чи встигла клавіатура почати його.
@@ -147,7 +161,19 @@ impl Keyboard {
             quiet: false,
             radio_firmware: None,
             connection: None,
+            progress: Box::new(|_| {}),
         }
+    }
+
+    pub fn on_progress(mut self, tell: impl Fn(Option<u8>) + Send + 'static) -> Self {
+        self.progress = Box::new(tell);
+        self
+    }
+
+    /// Обірвані записи, після яких читати не можна. Екрана це не стосується: його запис клавіатура
+    /// кидає сама, а в пам'яті налаштувань він нічого не лишає.
+    fn is_broken(&self) -> bool {
+        breaks(&self.copy.now)
     }
 
     /// Поки кабелю немає, клавіатуру могли змінити деінде: після нього прочитаємо знову.
@@ -233,7 +259,7 @@ impl Keyboard {
 
     /// Читає збережене в пам'яті клавіатури. Лише через кабель і лише команди з `Stored`.
     pub fn stored(&self, what: Stored) -> Result<Vec<u8>, ErrorCode> {
-        if self.port.is_taken() || !self.copy.now.unsure.is_empty() {
+        if self.port.is_taken() || self.is_broken() {
             return Err(ErrorCode::Conflict);
         }
         self.recall_block(what)
@@ -510,6 +536,122 @@ impl Keyboard {
         Ok(now)
     }
 
+    /// Записує картинку на екран. Копію тримаємо у файлі поруч: прочитати її з клавіатури не можна.
+    fn show(&mut self, picture: &Picture, again: bool) -> Result<Written, ErrorCode> {
+        const KIND: WriteKind = WriteKind::KeyboardScreen;
+        let image = protocol::screen_image(picture)?;
+        let connection = self.now()?;
+        if self.connection.is_some_and(|c| c != connection) {
+            return Err(ErrorCode::Moved);
+        }
+        if connection != Connection::Cable {
+            return Err(ErrorCode::OnlyCable);
+        }
+        if self.quiet || self.port.is_taken() {
+            return Err(ErrorCode::Conflict);
+        }
+        if self.is_broken() {
+            return Err(ErrorCode::Unfinished);
+        }
+        let known = !self.copy.now.unsure.contains(&KIND) && self.copy.now.screen.is_some();
+        if known && !again && self.copy.has_screen(&image) {
+            return Ok(Written {
+                details: Some(self.details()),
+                wrote: false,
+            });
+        }
+        // Обидва канали відкриваємо до першої команди: без одного з них і починати нема чого.
+        let mut screen = self.port.screen()?;
+        let mut cable = self.port.cable()?;
+        let before = self.copy.now.clone();
+        let mut next = before.clone();
+        next.screen = None;
+        if !next.unsure.contains(&KIND) {
+            next.unsure.push(KIND);
+        }
+        let kept = self.copy.keep_screen(&image);
+        if kept.and_then(|()| self.copy.save(next.clone())).is_err() {
+            // Клавіатури ще не чіпали, але копія картинки могла вже змінитися.
+            let _ = self.copy.save(KeyboardDetails {
+                screen: None,
+                ..before
+            });
+            return Err(ErrorCode::CopyFailed);
+        }
+        let sent = self.draw(cable.as_mut(), screen.as_mut(), &image);
+        (self.progress)(None);
+        if let Err(Failure { error, started }) = sent {
+            if !started {
+                // Копія картинки вже нова, тож "те саме" більше не впізнаємо.
+                let _ = self.copy.save(KeyboardDetails {
+                    screen: None,
+                    ..before
+                });
+                return Err(error);
+            }
+            // Жодного "кінця": клавіатура сама кине запис, а доти її не чіпаємо. Канали закриваємо, бо
+            // недоотриманий шматок міг би ще передаватися.
+            drop(screen);
+            drop(cable);
+            sleep(self.pace.abandon);
+            return Err(ErrorCode::Interrupted);
+        }
+        next.unsure.retain(|k| *k != KIND);
+        next.screen = Some(hub_core::screen::Shown {
+            frames: image[0],
+            at: hub_core::unix_now(),
+        });
+        let _ = self.copy.save(next);
+        Ok(Written {
+            details: Some(self.details()),
+            wrote: true,
+        })
+    }
+
+    fn draw(
+        &self,
+        cable: &mut dyn Cable,
+        screen: &mut dyn Screen,
+        image: &[u8],
+    ) -> Result<(), Failure> {
+        let failed = |started| move |error| Failure { error, started };
+        (self.progress)(Some(0));
+        self.order(cable, &protocol::command(protocol::BEGIN, 0))
+            .map_err(|error| Failure {
+                error,
+                started: error != ErrorCode::Refused,
+            })?;
+        self.order(cable, &protocol::screen_header(image))
+            .map_err(failed(true))?;
+        sleep(self.pace.write);
+        self.log(Access::Write, &image[..64]);
+        let chunks = image.chunks(protocol::CHUNK);
+        let (count, mut told) = (chunks.len(), 0);
+        for (i, chunk) in chunks.enumerate() {
+            let reply = screen.send(chunk).map_err(|error| {
+                // Без цього не зрозуміти, чи клавіатура мовчала одразу, чи зник кабель.
+                self.log(
+                    Access::Reply,
+                    format!("chunk {i}: {}", error.code()).as_bytes(),
+                );
+                failed(true)(error)
+            })?;
+            if i == 0 {
+                self.log(Access::Reply, &reply);
+            }
+            let percent = ((i + 1) * 100 / count) as u8;
+            if percent != told {
+                told = percent;
+                (self.progress)(Some(percent));
+            }
+        }
+        match self.order(cable, &protocol::command(END, 0)) {
+            // Усі шматки клавіатура вже підтвердила, а "зайнята" на кінці вона каже й тоді.
+            Ok(()) | Err(ErrorCode::Refused) => Ok(()),
+            Err(error) => Err(failed(true)(error)),
+        }
+    }
+
     /// Лише кабелем: кожен крок звіряється читанням, а невдалий зупиняє решту. Однакове не пишеться.
     fn reset(&mut self) -> Result<Written, ErrorCode> {
         if self.now()? != Connection::Cable {
@@ -521,7 +663,7 @@ impl Keyboard {
         if self.quiet || self.port.is_taken() {
             return Err(ErrorCode::Conflict);
         }
-        if !self.copy.now.unsure.is_empty() {
+        if self.is_broken() {
             return Err(ErrorCode::Unfinished);
         }
         // Копія могла застаріти, а зупинитися посередині гірше, ніж не починати. Тому все, що
@@ -587,7 +729,7 @@ impl Keyboard {
     /// Після під'єднання кабелю: що збережено й що клавіші показують. Обірваний запис забороняє
     /// читати: воно закінчується командою "кінець", і вона могла б зберегти половину даних.
     fn look(&mut self) {
-        if self.quiet || !self.copy.now.unsure.is_empty() || self.port.is_taken() {
+        if self.quiet || self.is_broken() || self.port.is_taken() {
             return;
         }
         // Доки не вдасться, а потім уже ні: це вигляд до запису, а не живий.
@@ -725,6 +867,12 @@ fn is_empty_slot(macros: Option<&Vec<Macro>>, index: usize) -> bool {
     macros
         .and_then(|all| all.get(index))
         .is_none_or(|m| m.steps.is_empty())
+}
+
+fn breaks(k: &KeyboardDetails) -> bool {
+    k.unsure
+        .iter()
+        .any(|kind| *kind != WriteKind::KeyboardScreen)
 }
 
 /// Чи прочитано те, що запис зітре.
@@ -958,6 +1106,9 @@ impl Device for Keyboard {
         if *change == Change::ResetKeyboard {
             return self.reset();
         }
+        if let Change::Screen { picture, again } = change {
+            return self.show(picture, *again);
+        }
         self.put(change, false)
     }
 }
@@ -998,11 +1149,11 @@ impl Keyboard {
         };
         // Після обірваного запису читати не можна, а втрачати вже нічого, але лише там, де він
         // обірвався: решта в клавіатурі могла змінитися.
-        if radio.is_none() && !before.unsure.is_empty() && !before.unsure.contains(&kind) {
+        if radio.is_none() && breaks(&before) && !before.unsure.contains(&kind) {
             return Err(ErrorCode::Unfinished);
         }
         // Що запис зітре, має бути прочитане й показане власникові.
-        if lasting && radio.is_none() && before.unsure.is_empty() {
+        if lasting && radio.is_none() && !breaks(&before) {
             let now = if before.recalled {
                 match kind {
                     WriteKind::KeyboardMacros => {

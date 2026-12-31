@@ -1,10 +1,10 @@
 //! Імітація на рівні пакетів. Порядок команд перевіряє строго: зайвий чи пропущений пакет - помилка.
 //! Записане зберігається, доки працює програма.
 
-use crate::device::{Answered, Cable, Port, Radio, Usb};
+use crate::device::{Answered, Cable, Port, Radio, Screen, Usb};
 use crate::protocol::{
-    APPLY, BEGIN, BEGIN_MACROS, BLOCK, END, Frame, MACRO_PACKETS, Packet, READ_COLORS, Stored,
-    Write,
+    APPLY, BEGIN, BEGIN_MACROS, BLOCK, CHUNK, END, Frame, MACRO_PACKETS, Packet, READ_COLORS,
+    Stored, Write,
 };
 use crate::{CABLE, DONGLES};
 use hub_core::ErrorCode;
@@ -21,6 +21,8 @@ enum Step {
     BegunMacros,
     /// Команда запису й скільки пакетів даних ще має прийти.
     Data(u8, u8),
+    /// Скільки шматків картинки ще має прийти окремим каналом.
+    Screen(usize),
     Saved,
     SavedMacros,
     /// Скільки блоків кольорів уже віддано.
@@ -69,6 +71,11 @@ pub struct Memory {
     pub no_macros: bool,
     /// Останній установлений час.
     pub clock: Vec<u8>,
+    /// Пам'ять екрана й скільки разів її записано.
+    pub screen: Vec<u8>,
+    pub screen_writes: usize,
+    /// Шматків картинки не підтверджує.
+    pub mute: bool,
     /// Стільки разів відмовить останній команді запису макросів.
     pub busy_last: usize,
 }
@@ -129,7 +136,12 @@ impl Memory {
         let writing = matches!(p[1], BEGIN | BEGIN_MACROS)
             || matches!(
                 self.step,
-                Step::Begun | Step::BegunMacros | Step::Data(..) | Step::Saved | Step::SavedMacros
+                Step::Begun
+                    | Step::BegunMacros
+                    | Step::Data(..)
+                    | Step::Screen(_)
+                    | Step::Saved
+                    | Step::SavedMacros
             );
         if let Some(left) = self.cut_after.as_mut().filter(|_| writing) {
             *left = left.checked_sub(1).ok_or(ErrorCode::Io)?;
@@ -179,6 +191,23 @@ impl Memory {
                 assert!(p[8] > 0 && usize::from(p[8]) <= MACRO_PACKETS);
                 self.incoming.clear();
                 Step::Data(op, p[8])
+            }
+            (Step::Begun, 0x72, _) => {
+                let count = usize::from(p[8]) | usize::from(p[9]) << 8;
+                assert!(p[2] == 1 && (1..=2215).contains(&count));
+                self.incoming.clear();
+                Step::Screen(count)
+            }
+            (Step::Screen(0), END, _) => {
+                self.screen = std::mem::take(&mut self.incoming);
+                self.screen_writes += 1;
+                if self.vague_end {
+                    self.incoming.clone_from(&self.screen);
+                    reply[3] = 0xFF;
+                    Step::Screen(0)
+                } else {
+                    Step::Idle
+                }
             }
             (Step::Begun, op, Some(w)) if w != Write::Macros => {
                 let expected = match w {
@@ -395,6 +424,10 @@ impl Port for SimPort {
         }))
     }
 
+    fn screen(&self) -> Result<Box<dyn Screen>, ErrorCode> {
+        Ok(Box::new(SimPanel(self.memory.clone())))
+    }
+
     fn radio(&self, request: &Frame) -> Result<Option<Answered>, ErrorCode> {
         let mut radio = SimRadio(self.memory.clone());
         let reply = radio.ask(request)?;
@@ -403,6 +436,27 @@ impl Port for SimPort {
 
     fn bluetooth(&self) -> Option<Nearby> {
         (self.handle.get() == Scenario::Bluetooth).then_some(Nearby { battery: Some(64) })
+    }
+}
+
+struct SimPanel(Arc<Mutex<Memory>>);
+
+impl Screen for SimPanel {
+    fn send(&mut self, chunk: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+        let mut memory = lock(&self.0);
+        if let Some(left) = &mut memory.cut_after {
+            *left = left.checked_sub(1).ok_or(ErrorCode::Io)?;
+        }
+        assert_eq!(chunk.len(), CHUNK);
+        let Step::Screen(left @ 1..) = memory.step else {
+            return Err(ErrorCode::Timeout);
+        };
+        memory.incoming.extend(chunk);
+        memory.step = Step::Screen(left - 1);
+        if memory.mute {
+            return Err(ErrorCode::Timeout);
+        }
+        Ok(vec![0x01, 0x5A, 0x02])
     }
 }
 

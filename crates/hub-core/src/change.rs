@@ -3,8 +3,8 @@
 use crate::macros::{MACRO_MEMORY, MAX_MACROS, MAX_REPEAT, macro_bytes};
 use crate::{
     ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, KeyAction,
-    KeyBind, KeyboardOptions, Layer, Lighting, Macro, MouseButton, NoiseMode, Paint, Side, Tap,
-    TapAction,
+    KeyBind, KeyboardOptions, Layer, Lighting, Macro, MouseButton, NoiseMode, Paint, Picture, Side,
+    Tap, TapAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +106,12 @@ pub enum Change {
     },
     /// Час комп'ютера на екран клавіатури. Йде в годинник, а не в пам'ять, що зношується.
     KeyboardClock,
+    /// Картинка на екран клавіатури. Прочитати попередню не можна.
+    Screen {
+        picture: Picture,
+        /// Записати, навіть якщо програма вже писала саме її: на екрані може бути інша.
+        again: bool,
+    },
     /// Заводські клавіші, макроси, параметри та ефект: звичайні записи один за одним. Програма
     /// питає про нього щоразу.
     ResetKeyboard,
@@ -139,10 +145,11 @@ pub enum WriteKind {
     KeyboardOptions,
     KeyboardClock,
     KeyboardReset,
+    KeyboardScreen,
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 20] = [
+    pub const ALL: [WriteKind; 21] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -163,6 +170,7 @@ impl WriteKind {
         WriteKind::KeyboardOptions,
         WriteKind::KeyboardClock,
         WriteKind::KeyboardReset,
+        WriteKind::KeyboardScreen,
     ];
 
     pub fn id(self) -> &'static str {
@@ -187,6 +195,7 @@ impl WriteKind {
             WriteKind::KeyboardOptions => "keyboardOptions",
             WriteKind::KeyboardClock => "keyboardClock",
             WriteKind::KeyboardReset => "keyboardReset",
+            WriteKind::KeyboardScreen => "keyboardScreen",
         }
     }
 }
@@ -217,6 +226,7 @@ impl Change {
             Change::KeyboardOptions { .. } => WriteKind::KeyboardOptions,
             Change::KeyboardClock => WriteKind::KeyboardClock,
             Change::ResetKeyboard => WriteKind::KeyboardReset,
+            Change::Screen { .. } => WriteKind::KeyboardScreen,
             Change::Connect | Change::Disconnect | Change::TakeSound => return None,
         })
     }
@@ -239,7 +249,8 @@ impl Change {
                 | WriteKind::KeyboardMacros
                 | WriteKind::KeyboardOptions
                 | WriteKind::KeyboardClock
-                | WriteKind::KeyboardReset,
+                | WriteKind::KeyboardReset
+                | WriteKind::KeyboardScreen,
             ) => DeviceKind::Keyboard,
             _ => DeviceKind::Buds,
         }
@@ -290,6 +301,7 @@ impl Change {
                     && macros.iter().all(|m| (1..=MAX_REPEAT).contains(&m.repeat))
                     && macro_bytes(macros).is_some_and(|b| b <= MACRO_MEMORY)
             }
+            Change::Screen { picture, .. } => picture.is_good(),
             Change::KeyboardOptions { options: o } => {
                 o.lock_windows.is_some() && o.sleep <= 3 && (1..=5).contains(&o.response)
             }
@@ -376,6 +388,8 @@ impl Change {
                     && k.macros.is_some()
                     && k.options.is_some()
             }
+            // Попередньої картинки клавіатура не віддає: про це каже запитання перед записом.
+            (Change::Screen { .. }, Details::Keyboard(_)) => true,
             // Звук пошуку й час нічого не затирають.
             (Change::KeyboardClock, Details::Keyboard(_)) => true,
             (Change::Find { .. }, Details::Buds(_)) => true,

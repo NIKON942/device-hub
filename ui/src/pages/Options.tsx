@@ -55,7 +55,10 @@ export function Options({ device, snapshot, d, draft, edit, load }: Tab & { draf
     const { backup, skipped } = fitting(parts, d);
     load(backup);
     const left = pending(backup, d);
-    const list = PARTS.filter(([part]) => left.includes(part)).map(([, tab, layer]) => (layer ? `${t(tab!)} (${t(layer)})` : t(tab!)));
+    // Макрос, що стоїть на клавіші, прибрати не можна: коли файл клавішам макросів не дає, вони перші.
+    const played = [...(backup.base ?? []), ...(backup.fnLayer ?? [])].some((b) => b.action.type === "macro");
+    const order = played ? PARTS : [...PARTS.slice(1, 3), PARTS[0]!, ...PARTS.slice(3)];
+    const list = order.filter(([part]) => left.includes(part)).map(([, tab, layer]) => (layer ? `${t(tab!)} (${t(layer)})` : t(tab!)));
     setResult((list.length ? t("backup.loaded", { list: list.join(", ") }) : t("backup.same")) + (skipped ? ` ${t("backup.skipped", { n: skipped })}` : ""));
   };
   return (

@@ -1,7 +1,7 @@
 //! Справжня клавіатура через hidapi. Відкривається лише на час одного читання чи запису.
 
-use crate::device::{Answered, Cable, Port, Radio, Usb};
-use crate::protocol::{Frame, Packet, is_echo};
+use crate::device::{Answered, Cable, Port, Radio, Screen, Usb};
+use crate::protocol::{Frame, Packet, is_chunk_saved, is_echo};
 use crate::{BLUETOOTH_NAMES, CABLE, DONGLES};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use hub_core::bluetooth::{self, Nearby};
@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 const CABLE_INTERFACE: i32 = 3;
 const CABLE_PAGE: u16 = 0xFF13;
 const DONGLE_INTERFACE: i32 = 3;
+const SCREEN_INTERFACE: i32 = 2;
+const SCREEN_PAGE: u16 = 0xFF68;
+/// Довше чекати не можна: за дві секунди тиші клавіатура сама кидає запис.
+const SCREEN_WAIT: Duration = Duration::from_millis(1500);
 const READ_WAIT: Duration = Duration::from_millis(300);
 /// Перший кадр блоку ще й стирає сторінку пам'яті, тож чекаємо довше, як web-driver.
 const WRITE_WAIT: Duration = Duration::from_secs(1);
@@ -61,6 +65,20 @@ impl Port for HidPort {
             .ok_or(ErrorCode::Io)
     }
 
+    fn screen(&self) -> Result<Box<dyn Screen>, ErrorCode> {
+        let api = api()?;
+        // Без пробного запису, яким канал шукає AULA Toolkit: сторінка FF68 одна (web-driver).
+        api.device_list()
+            .filter(|d| {
+                id(d) == CABLE
+                    && d.interface_number() == SCREEN_INTERFACE
+                    && d.usage_page() == SCREEN_PAGE
+            })
+            .find_map(|d| d.open_device(&api).ok())
+            .map(|hid| Box::new(Panel(hid)) as Box<dyn Screen>)
+            .ok_or(ErrorCode::NotSupported)
+    }
+
     fn radio(&self, request: &Frame) -> Result<Option<Answered>, ErrorCode> {
         let api = api()?;
         let mut all: Vec<&DeviceInfo> = api
@@ -83,6 +101,32 @@ impl Port for HidPort {
 
     fn bluetooth(&self) -> Option<Nearby> {
         bluetooth::find(&BLUETOOTH_NAMES)
+    }
+}
+
+struct Panel(HidDevice);
+
+impl Screen for Panel {
+    fn send(&mut self, chunk: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+        let mut answer = [0; 65];
+        // Старі відповіді, щоб не сплутати їх із новою.
+        while matches!(self.0.read_timeout(&mut answer, 0), Ok(n) if n > 0) {}
+        let mut report = vec![0; chunk.len() + 1];
+        report[1..].copy_from_slice(chunk);
+        if self.0.write(&report).map_err(|_| ErrorCode::Io)? < report.len() {
+            return Err(ErrorCode::Io);
+        }
+        let end = Instant::now() + SCREEN_WAIT;
+        loop {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as i32;
+            match self.0.read_timeout(&mut answer, left) {
+                Ok(0) => return Err(ErrorCode::Timeout),
+                Ok(n) if is_chunk_saved(&answer[..n]) => return Ok(answer[..n].to_vec()),
+                // Чужий звіт: далі чекаємо свого.
+                Ok(_) => {}
+                Err(_) => return Err(ErrorCode::Io),
+            }
+        }
     }
 }
 

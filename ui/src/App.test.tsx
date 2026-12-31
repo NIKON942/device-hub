@@ -9,6 +9,7 @@ import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
 import { neighbour } from "./keys";
 import { exported, fitting, imported, lost, pending } from "./backup";
+import { fit, place, rgb565, size } from "./picture";
 import { bytes, fromPresses, isSound, move, remove, replaceKey } from "./macros";
 import ice from "../../themes/ice.json";
 import lilac from "../../themes/lilac.json";
@@ -686,6 +687,42 @@ test("власні кольори не губить чернетку ефект�
   await screen.findByText(uk["keyboard.stored"]);
   tab(uk["tab.light"]);
   expect(screen.getByText(uk["effect.7"]).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("екран: час ставить кнопка, а без файлу записувати нічого", async () => {
+  const apply = await keyboard("keyboardClock", "keyboardScreen");
+  tab(uk["tab.screen"]);
+  expect(screen.getByText(uk["action.apply"]).matches(":disabled")).toBe(true);
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(uk["clock.set"]));
+  await waitFor(() => expect(apply.mock.calls.map((c) => c[1])).toEqual([{ type: "keyboardClock" }]));
+});
+
+test("екран: гіфка вкладається в 140 кадрів і зберігає темп", () => {
+  const total = (list: { delay: number }[]) => list.reduce((sum, f) => sum + f.delay, 0);
+  expect(fit([40, 100])).toEqual([{ index: 0, delay: 40 }, { index: 1, delay: 100 }]);
+  // Довга затримка - кілька однакових кадрів, а закороткі кадри пропускаються.
+  expect(fit([1000, 40]).map((f) => [f.index, f.delay])).toEqual([[0, 500], [0, 500], [1, 40]]);
+  const quick = fit(Array(100).fill(20));
+  expect([quick.length, total(quick)]).toEqual([62, 1984]);
+  const long = fit(Array(400).fill(50));
+  expect([long.length, long.at(-1)!.index]).toEqual([140, 397]);
+  expect(Math.abs(total(long) - 20_000)).toBeLessThan(200);
+  for (const list of [fit([5]), fit([3, 3]), fit(Array(500).fill(900))]) {
+    expect(list.length).toBeLessThanOrEqual(140);
+    expect(list.every((f) => f.delay >= 32 && f.delay <= 510)).toBe(true);
+  }
+  expect(size(140)).toBe(9_072_256);
+});
+
+test("екран: обрізання й кольори", () => {
+  expect(place(270, 240, { zoom: 0, x: 0.5, y: 0.5 })).toEqual({ left: 0, top: 60, width: 135, height: 120 });
+  expect(place(270, 240, { zoom: 1, x: 1, y: 0.5 })).toEqual({ left: -135, top: 0, width: 270, height: 240 });
+  const rgba = new Uint8Array(135 * 240 * 4);
+  rgba.set([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
+  const out = new Uint8Array(135 * 240 * 2);
+  rgb565(rgba, out, 0);
+  expect([...out.subarray(0, 8)]).toEqual([0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0, 0]);
 });
 
 test("кроки макросу: пари, паузи й пам'ять", () => {
