@@ -1,0 +1,19 @@
+{
+  "id": "lilac",
+  "dark": false,
+  "colors": {
+    "bg": "#dcd8e6",
+    "panel": "#f4f1f9",
+    "line": "#d8d2e4",
+    "cap": "#ffffff",
+    "edge": "#b4abc6",
+    "well": "#c3bbd3",
+    "text": "#261f33",
+    "muted": "#574e69",
+    "accent": "#0f6b66",
+    "accent-edge": "#07423f",
+    "on": "#ffffff",
+    "ok": "#246234",
+    "warn": "#8b3f0c"
+  }
+}

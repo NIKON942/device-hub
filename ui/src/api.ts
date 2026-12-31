@@ -7,7 +7,28 @@ export type Link = "unknown" | "ready" | "asleep" | "absent" | "failed";
 export type Part = "single" | "left" | "right" | "case";
 export type Noise = "cancelling" | "off" | "transparency" | "transparencyVoice";
 export type Scenario = "ready" | "low" | "asleep" | "absent" | "busy" | "refusing";
-export type Theme = "system" | "light" | "dark";
+export type ColorName =
+  | "bg"
+  | "panel"
+  | "line"
+  | "cap"
+  | "edge"
+  | "well"
+  | "text"
+  | "muted"
+  | "accent"
+  | "accent-edge"
+  | "on"
+  | "ok"
+  | "warn";
+export type ThemeColors = Record<ColorName, string>;
+export interface Theme {
+  id: string;
+  /** Порожня у вбудованих. */
+  name: string;
+  dark: boolean;
+  colors: ThemeColors;
+}
 export type Lang = "uk" | "en";
 
 export interface Cell {
@@ -187,7 +208,12 @@ export interface PopupDevice {
 }
 
 export interface Settings {
-  theme: Theme;
+  /** `system` або назва однієї теми. */
+  theme: string;
+  lightTheme: string;
+  darkTheme: string;
+  /** Власні теми. */
+  themes: Theme[];
   language: Lang;
   block: boolean;
   blockOffset: number | null;

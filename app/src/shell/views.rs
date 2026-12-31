@@ -44,10 +44,10 @@ fn device(snapshot: &Snapshot, kind: DeviceKind) -> Option<&DeviceState> {
 }
 
 /// Блок: навушники, потім миша. Пристрій без відомого заряду не показуємо.
-pub fn block(snapshot: &Snapshot, scale: f32, light: bool, hover: bool) -> Canvas {
+pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) -> Canvas {
     const PADDING: f32 = 10.0;
     const ICON: f32 = 18.0;
-    let (palette, lang) = (Palette::get(light), snapshot.settings.language);
+    let lang = snapshot.settings.language;
     let items: Vec<(Icon, String, Color)> = [
         (DeviceKind::Buds, Icon::Buds),
         (DeviceKind::Mouse, Icon::Mouse),
@@ -333,10 +333,10 @@ pub fn popup(
     popup: Popup,
     snapshot: &Snapshot,
     scale: f32,
-    light: bool,
+    palette: &Palette,
     hover: Option<usize>,
 ) -> Canvas {
-    let (panel, palette) = (panel(popup, snapshot), Palette::get(light));
+    let panel = panel(popup, snapshot);
     let (w, h) = (panel.width, panel.height);
     let mut c = Canvas::new(w + 2.0 * SHADOW, h + 2.0 * SHADOW, scale);
     // Тінь 0 6px 16px: кілька шарів, що разом дають м'який край.
@@ -376,7 +376,7 @@ pub fn popup(
             Look::Line(text) => c.text(text, SHADOW + 15.0, top, h, BODY, palette.text),
             Look::Device(kind) => {
                 if let Some(state) = device(snapshot, *kind) {
-                    card_row(&mut c, state, snapshot, &palette, top, h);
+                    card_row(&mut c, state, snapshot, palette, top, h);
                 }
             }
             Look::Key { label, pressed } => {
@@ -557,9 +557,9 @@ fn detail(state: &DeviceState, chosen: &PopupDevice, lang: Lang) -> Option<Strin
 }
 
 /// Значок трею: лінії кольору тексту, щоб його було видно на панелі будь-якої теми.
-pub fn tray_icon(size: i32, light: bool) -> Canvas {
+pub fn tray_icon(size: i32, palette: &Palette) -> Canvas {
     let mut c = Canvas::new(size as f32, size as f32, 1.0);
-    c.icon(Icon::Hub, 0.0, 0.0, size as f32, Palette::get(light).text);
+    c.icon(Icon::Hub, 0.0, 0.0, size as f32, palette.text);
     c
 }
 
@@ -607,10 +607,14 @@ mod tests {
         }
     }
 
+    fn palette(id: &str) -> Palette {
+        Settings::default().find_theme(id).unwrap().into()
+    }
+
     #[test]
     fn block_shows_only_devices_with_a_level() {
         let width = |sim| {
-            block(&snapshot(sim, Lang::Uk), 1.0, true, false)
+            block(&snapshot(sim, Lang::Uk), 1.0, &palette("light"), false)
                 .pixels
                 .width()
         };
@@ -782,7 +786,8 @@ mod tests {
     fn pictures() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/pictures");
         std::fs::create_dir_all(&folder).unwrap();
-        for (name, light) in [("light", true), ("dark", false)] {
+        for theme in hub_core::themes::built_in() {
+            let (name, light, colors) = (&theme.id, !theme.dark, &Palette::from(theme));
             let s = snapshot("mouse:low,buds,keyboard", Lang::Uk);
             let save = |what: &str, c: Canvas| {
                 let back = if light {
@@ -806,14 +811,14 @@ mod tests {
                     .save_png(folder.join(format!("{what}-{name}.png")))
                     .unwrap();
             };
-            save("block", block(&s, 2.0, light, true));
-            save("card", popup(Popup::Card, &s, 2.0, light, Some(1)));
+            save("block", block(&s, 2.0, colors, true));
+            save("card", popup(Popup::Card, &s, 2.0, colors, Some(1)));
             save(
                 "card-full",
-                popup(Popup::Card, &full(s.clone()), 2.0, light, Some(1)),
+                popup(Popup::Card, &full(s.clone()), 2.0, colors, Some(1)),
             );
-            save("menu", popup(Popup::Menu, &s, 2.0, light, Some(0)));
-            save("tray", tray_icon(32, light));
+            save("menu", popup(Popup::Menu, &s, 2.0, colors, Some(0)));
+            save("tray", tray_icon(32, colors));
         }
     }
 }

@@ -15,7 +15,7 @@ use crate::hub::{HotkeyAction, Hub, Snapshot};
 use canvas::Canvas;
 use hub_core::battery::LowBattery;
 use hub_core::i18n::{t, tf};
-use hub_core::settings::{Hotkeys, Settings, Theme};
+use hub_core::settings::{Hotkeys, Settings};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -123,19 +123,20 @@ struct Open {
     hover: Option<usize>,
 }
 
-/// Чи світла тема вікна. Її ж мають картка й меню.
-pub fn window_is_light(settings: &Settings) -> bool {
-    match settings.theme {
-        Theme::Light => true,
-        Theme::Dark => false,
-        Theme::System => taskbar::apps_are_light(),
-    }
+/// Кольори вікна. Їх же мають картка й меню.
+fn window_palette(settings: &Settings) -> Palette {
+    settings.window_theme(taskbar::apps_are_light()).into()
+}
+
+/// Кольори написів просто на панелі завдань.
+fn bar_palette(settings: &Settings) -> Palette {
+    settings.bar_theme(taskbar::is_light()).into()
 }
 
 /// Картка такою, якою її намалює блок, у PNG.
 pub fn preview(snapshot: &Snapshot, scale: f32) -> Vec<u8> {
-    let light = window_is_light(&snapshot.settings);
-    let canvas = views::popup(Popup::Card, snapshot, scale.clamp(1.0, 4.0), light, None);
+    let palette = window_palette(&snapshot.settings);
+    let canvas = views::popup(Popup::Card, snapshot, scale.clamp(1.0, 4.0), &palette, None);
     canvas.pixels.encode_png().unwrap_or_default()
 }
 
@@ -359,7 +360,12 @@ impl Shell {
             let _ = unsafe { ShowWindow(self.block, SW_HIDE) };
             return;
         };
-        let canvas = views::block(&snapshot, bar.scale, taskbar::is_light(), self.hover.get());
+        let canvas = views::block(
+            &snapshot,
+            bar.scale,
+            &bar_palette(&snapshot.settings),
+            self.hover.get(),
+        );
         self.width
             .set((canvas.pixels.width() as f32 / bar.scale).ceil() as i32);
         let offset = match &*self.drag.borrow() {
@@ -399,7 +405,7 @@ impl Shell {
         let summary = views::summary(&self.hub.snapshot());
         // Поки Провідник відповідає, Windows може надіслати нам ще одне повідомлення.
         if let Ok(mut tray) = self.tray.try_borrow_mut() {
-            tray.show(&summary, dpi, taskbar::is_light());
+            tray.show(&summary, dpi, &bar_palette(&self.hub.settings()));
         }
     }
 
@@ -518,7 +524,7 @@ impl Shell {
             kind,
             &self.hub.snapshot(),
             self.scale.get(),
-            window_is_light(&self.hub.settings()),
+            &window_palette(&self.hub.settings()),
             hover,
         );
         let size = SIZE {

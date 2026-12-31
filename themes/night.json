@@ -1,0 +1,19 @@
+{
+  "id": "night",
+  "dark": true,
+  "colors": {
+    "bg": "#121a2b",
+    "panel": "#1a2439",
+    "line": "#2b3853",
+    "cap": "#33425f",
+    "edge": "#0b111e",
+    "well": "#0d1422",
+    "text": "#eaf0fb",
+    "muted": "#a9b7d0",
+    "accent": "#f2b84b",
+    "accent-edge": "#a3741d",
+    "on": "#332000",
+    "ok": "#7fd3a6",
+    "warn": "#ff9d6e"
+  }
+}

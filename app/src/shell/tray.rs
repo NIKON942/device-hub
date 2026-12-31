@@ -1,5 +1,6 @@
 //! Значок у треї та сповіщення Windows.
 
+use super::palette::Palette;
 use super::views;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
@@ -25,11 +26,11 @@ fn copy(text: &str, to: &mut [u16]) {
     }
 }
 
-fn make_icon(dpi: u32, light: bool) -> HICON {
+fn make_icon(dpi: u32, palette: &Palette) -> HICON {
     // SAFETY: бітові карти наші, після створення значка вони йому не потрібні.
     unsafe {
         let size = GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16);
-        let pixels = views::tray_icon(size, light).bgra();
+        let pixels = views::tray_icon(size, palette).bgra();
         let color = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr().cast()));
         let mask = CreateBitmap(size, size, 1, 1, None);
         let info = ICONINFO {
@@ -64,8 +65,8 @@ impl Tray {
     }
 
     /// Показує або оновлює значок. Після перезапуску Провідника той самий виклик додає його знову.
-    pub fn show(&mut self, tip: &str, dpi: u32, light: bool) {
-        let old = std::mem::replace(&mut self.icon, make_icon(dpi, light));
+    pub fn show(&mut self, tip: &str, dpi: u32, palette: &Palette) {
+        let old = std::mem::replace(&mut self.icon, make_icon(dpi, palette));
         let mut data = self.data();
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = self.message;

@@ -1,10 +1,11 @@
 import { useState } from "react";
-import type { Api, Kind, Scenario, Snapshot, Theme } from "../api";
+import type { Api, Kind, Scenario, Snapshot } from "../api";
 import { Row, Segments, Select, Switch, Tabs } from "../components/controls";
 import { type Key, useText } from "../i18n";
+import type { Draft } from "../theme";
 import { PopupSettings } from "./PopupSettings";
+import { ThemeSettings } from "./ThemeSettings";
 
-const THEMES: Theme[] = ["system", "light", "dark"];
 const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy", "refusing"];
 const THRESHOLDS = ["30,15", "20,10", "15,5", "20", "10"];
 
@@ -13,9 +14,11 @@ export interface Props {
   api: Api;
   /** Виконує команду й показує помилку, якщо вона не вдалася. */
   run(command: Promise<void>): void;
+  /** Тимчасово показує вікно в інших кольорах, `undefined` повертає збережені. */
+  preview(draft: Draft | undefined): void;
 }
 
-const TABS = { main: "settings.tab.main", popup: "settings.tab.popup" } as const satisfies Record<string, Key>;
+const TABS = { main: "settings.tab.main", themes: "settings.tab.themes", popup: "settings.tab.popup" } as const satisfies Record<string, Key>;
 type Tab = keyof typeof TABS;
 
 export function SettingsPage(props: Props) {
@@ -28,6 +31,7 @@ export function SettingsPage(props: Props) {
       </div>
       <Tabs value={tab} options={(Object.keys(TABS) as Tab[]).map((value) => ({ value, label: t(TABS[value]) }))} onChange={(v) => setTab(v)} />
       {tab === "main" && <Main {...props} />}
+      {tab === "themes" && <ThemeSettings {...props} />}
       {tab === "popup" && <PopupSettings {...props} />}
     </>
   );
@@ -42,15 +46,7 @@ function Main({ snapshot, api, run }: Props) {
   return (
     <>
       <div>
-        <Row label={t("settings.theme")} first>
-          <Segments
-            label={t("settings.theme")}
-            value={s.theme}
-            options={THEMES.map((value) => ({ value, label: t(`settings.theme.${value}`) }))}
-            onChange={(theme) => set({ theme })}
-          />
-        </Row>
-        <Row label={t("settings.language")}>
+        <Row label={t("settings.language")} first>
           <Segments
             label={t("settings.language")}
             value={s.language}

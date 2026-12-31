@@ -6,6 +6,10 @@ import type { Api, Snapshot } from "./api";
 import { demo } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
+import ice from "../../themes/ice.json";
+import lilac from "../../themes/lilac.json";
+import moss from "../../themes/light.json";
+import night from "../../themes/night.json";
 import en from "../../locales/en.json";
 import uk from "../../locales/uk.json";
 
@@ -61,8 +65,68 @@ test("тема: як у системі, зі зміною на льоту, та 
   listeners.forEach((call) => call());
   await waitFor(() => expect(theme()).toBe("dark"));
   go(uk["nav.settings"]);
-  fireEvent.click(screen.getByText(uk["settings.theme.light"]));
+  tab(uk["settings.tab.themes"]);
+  // Одна тема - та, що зараз на екрані, далі будь-яка.
+  fireEvent.click(screen.getByText(uk["theme.one"]));
+  await screen.findByRole("group", { name: uk["theme.all"] });
+  fireEvent.click(screen.getByRole("button", { name: uk["theme.ice"] }));
   await waitFor(() => expect(theme()).toBe("light"));
+  expect(document.documentElement.style.getPropertyValue("--bg")).toBe(ice.colors.bg);
+});
+
+test("для «як у системі» світла й темна теми вибираються окремо", async () => {
+  await start();
+  const bg = () => document.documentElement.style.getPropertyValue("--bg");
+  go(uk["nav.settings"]);
+  tab(uk["settings.tab.themes"]);
+  const group = (key: "theme.forLight" | "theme.forDark") => within(screen.getByRole("group", { name: uk[key] }));
+  expect(group("theme.forLight").getAllByRole("button").length).toBeGreaterThanOrEqual(3);
+  expect(group("theme.forDark").getAllByRole("button").length).toBeGreaterThanOrEqual(3);
+  fireEvent.click(group("theme.forDark").getByText(uk["theme.night"]));
+  fireEvent.click(group("theme.forLight").getByText(uk["theme.lilac"]));
+  await waitFor(() => expect(bg()).toBe(lilac.colors.bg));
+  systemDark = true;
+  listeners.forEach((call) => call());
+  await waitFor(() => expect(bg()).toBe(night.colors.bg));
+});
+
+test("власна тема: перегляд наживо, попередження, збереження, перейменування й видалення", async () => {
+  const api = await start();
+  const color = (name: string) => document.documentElement.style.getPropertyValue(`--${name}`);
+  const saved = async () => (await api.snapshot()).settings;
+  go(uk["nav.settings"]);
+  tab(uk["settings.tab.themes"]);
+  fireEvent.click(screen.getAllByText(uk["theme.edit"])[0]!);
+  // Вбудовану змінити не можна, лише зробити з неї нову.
+  expect(screen.queryByText(uk["theme.save"])).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  fireEvent.change(screen.getByLabelText(uk["color.muted"]), { target: { value: "#c0c8c0" } });
+  expect(color("muted")).toBe("#c0c8c0");
+  expect(screen.getByRole("status").textContent).toContain(uk["color.muted"]);
+  expect((await saved()).themes).toEqual([]);
+  // Скасування повертає збережені кольори.
+  fireEvent.click(screen.getByText(uk["action.cancel"]));
+  expect(color("muted")).toBe(moss.colors.muted);
+
+  fireEvent.click(screen.getAllByText(uk["theme.edit"])[0]!);
+  fireEvent.change(screen.getByLabelText(uk["color.accent"]), { target: { value: "#224488" } });
+  fireEvent.change(screen.getByLabelText(uk["theme.name"]), { target: { value: "Море" } });
+  fireEvent.click(screen.getByText(uk["theme.saveNew"]));
+  expect(await screen.findByRole("button", { name: "Море" })).toBeTruthy();
+  expect(await saved()).toMatchObject({ lightTheme: "own-1", themes: [{ id: "own-1", name: "Море", dark: false }] });
+  expect(color("accent")).toBe("#224488");
+
+  fireEvent.click(screen.getByText(uk["theme.editOwn"]));
+  fireEvent.change(screen.getByLabelText(uk["theme.name"]), { target: { value: "Океан" } });
+  fireEvent.click(screen.getByText(uk["theme.save"]));
+  expect(await screen.findByRole("button", { name: "Океан" })).toBeTruthy();
+  expect((await saved()).themes).toHaveLength(1);
+
+  fireEvent.click(screen.getByText(uk["theme.remove"]));
+  expect((await saved()).themes).toHaveLength(1);
+  fireEvent.click(screen.getByText("Видалити «Океан» назавжди"));
+  await waitFor(() => expect(color("accent")).toBe(moss.colors.accent));
+  expect((await saved()).themes).toEqual([]);
 });
 
 test("від'єднаний пристрій пояснює, що робити, а повернений показує дані", async () => {

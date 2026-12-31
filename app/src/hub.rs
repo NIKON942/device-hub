@@ -295,7 +295,10 @@ impl Hub {
                 _ => return Err("settings"),
             }
         }
-        let next: Settings = serde_json::from_value(value).map_err(|_| "settings")?;
+        let mut next: Settings = serde_json::from_value(value).map_err(|_| "settings")?;
+        if !next.accept_themes(&self.settings()) {
+            return Err("settings");
+        }
         self.change(|s| {
             *s = Settings {
                 keyboard_seen: s.keyboard_seen,
@@ -669,7 +672,6 @@ fn next_noise(now: Option<NoiseMode>, cycle: Option<&[NoiseMode]>) -> NoiseMode 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::settings::Theme;
     use hub_core::{Click, MouseButton, MouseDetails};
     use hub_core::{KeyAction, KeyBind, Layer};
     use serde_json::json;
@@ -759,7 +761,7 @@ mod tests {
             Mode::parse("none").unwrap(),
             hub.store.folder().to_path_buf(),
         );
-        assert_eq!(again.settings().theme, Theme::Dark);
+        assert_eq!(again.settings().theme, "dark");
     }
 
     #[test]

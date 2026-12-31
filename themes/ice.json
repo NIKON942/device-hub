@@ -1,0 +1,19 @@
+{
+  "id": "ice",
+  "dark": false,
+  "colors": {
+    "bg": "#d3dce6",
+    "panel": "#eef3f8",
+    "line": "#ccd7e3",
+    "cap": "#ffffff",
+    "edge": "#a6b5c6",
+    "well": "#b5c3d3",
+    "text": "#17232f",
+    "muted": "#46566a",
+    "accent": "#1f5fae",
+    "accent-edge": "#123c73",
+    "on": "#ffffff",
+    "ok": "#14663f",
+    "warn": "#8a4300"
+  }
+}

@@ -1,6 +1,7 @@
 //! Налаштування програми: один JSON із номером версії схеми та резервною копією.
 
 use crate::sim::Mode;
+use crate::themes::{self, Theme};
 use crate::{DeviceKind, WriteKind};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -11,15 +12,6 @@ pub const SCHEMA: u32 = 1;
 const MAX_THRESHOLDS: usize = 3;
 const FILE: &str = "settings.json";
 const BACKUP: &str = "settings.bak.json";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Theme {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,7 +141,13 @@ fn pick<T: Copy + PartialEq>(all: &[T], chosen: &[T]) -> Vec<T> {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub schema: u32,
-    pub theme: Theme,
+    /// `system` або назва однієї теми.
+    pub theme: String,
+    /// Теми для режиму `system`.
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// Власні теми. Вбудовані лежать у `themes/`.
+    pub themes: Vec<Theme>,
     pub language: Lang,
     /// Блок на панелі завдань.
     pub block: bool,
@@ -169,7 +167,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             schema: SCHEMA,
-            theme: Theme::System,
+            theme: themes::SYSTEM.into(),
+            light_theme: themes::LIGHT.into(),
+            dark_theme: themes::DARK.into(),
+            themes: vec![],
             language: Lang::Uk,
             block: true,
             block_offset: None,
@@ -194,6 +195,7 @@ impl Settings {
             *key = key.filter(|k| k.virtual_key().is_some());
         }
         PopupDevice::tidy(&mut self.popup);
+        self.tidy_themes();
     }
 }
 
@@ -305,7 +307,7 @@ mod tests {
 
     fn dark() -> Settings {
         Settings {
-            theme: Theme::Dark,
+            theme: themes::DARK.into(),
             ..Settings::default()
         }
     }

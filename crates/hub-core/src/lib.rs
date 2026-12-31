@@ -10,6 +10,7 @@ pub mod model;
 pub mod originals;
 pub mod settings;
 pub mod sim;
+pub mod themes;
 pub mod worker;
 
 pub use change::{Change, WriteKind};

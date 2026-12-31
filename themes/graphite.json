@@ -1,0 +1,19 @@
+{
+  "id": "graphite",
+  "dark": true,
+  "colors": {
+    "bg": "#191919",
+    "panel": "#242424",
+    "line": "#383838",
+    "cap": "#424242",
+    "edge": "#0f0f0f",
+    "well": "#111111",
+    "text": "#f2f2f2",
+    "muted": "#b8b8b8",
+    "accent": "#5cd0c4",
+    "accent-edge": "#2c8a80",
+    "on": "#04302c",
+    "ok": "#8fd694",
+    "warn": "#f3b562"
+  }
+}

@@ -8,7 +8,7 @@ import { type Key, LangContext, errorKey, translate } from "./i18n";
 import { DevicePage } from "./pages/Device";
 import { Devices } from "./pages/Devices";
 import { SettingsPage } from "./pages/Settings";
-import { useDocument } from "./theme";
+import { type Draft, useDocument } from "./theme";
 
 const PAGES = ["devices", "mouse", "buds", "keyboard", "settings"] as const;
 type Page = (typeof PAGES)[number];
@@ -42,7 +42,9 @@ export function App({ api }: { api: Api }) {
   const [failure, setFailure] = useState<string>();
   /** Зміна, на яку чекаємо згоди. */
   const [asked, setAsked] = useState<Change>();
-  useDocument(snapshot?.settings.theme, snapshot?.settings.language);
+  /** Кольори, які власник підбирає просто зараз. */
+  const [draft, setDraft] = useState<Draft>();
+  useDocument(snapshot?.settings, draft);
 
   useEffect(() => {
     // Відповіді можуть прийти не по черзі: показуємо лише найновішу.
@@ -118,7 +120,7 @@ export function App({ api }: { api: Api }) {
               </div>
             )}
             {page === "devices" && <Devices snapshot={snapshot} open={show} />}
-            {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} />}
+            {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} preview={setDraft} />}
             {device && <DevicePage key={device.kind} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} set={set} />}
           </main>
         </div>

@@ -3,7 +3,8 @@
 
 use crate::hub::Hub;
 use crate::shell::{Palette, apps_are_light};
-use hub_core::settings::{Settings, Theme};
+use hub_core::settings::Settings;
+use hub_core::themes::SYSTEM;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::Win32::Foundation::COLORREF;
@@ -11,19 +12,17 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSe
 
 const LABEL: &str = "main";
 
+/// `None` - заголовок і вікна вибору самі йдуть за Windows.
 fn theme_of(settings: &Settings) -> Option<tauri::Theme> {
-    match settings.theme {
-        Theme::System => None,
-        Theme::Light => Some(tauri::Theme::Light),
-        Theme::Dark => Some(tauri::Theme::Dark),
+    if settings.theme == SYSTEM {
+        return None;
     }
-}
-
-fn is_light(settings: &Settings) -> bool {
-    match settings.theme {
-        Theme::System => apps_are_light(),
-        chosen => chosen == Theme::Light,
-    }
+    let dark = settings.window_theme(apps_are_light()).dark;
+    Some(if dark {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    })
 }
 
 pub fn open(app: &AppHandle, hub: &Hub, page: &'static str) -> tauri::Result<()> {
@@ -34,7 +33,9 @@ pub fn open(app: &AppHandle, hub: &Hub, page: &'static str) -> tauri::Result<()>
         return app.emit("page", page);
     }
     let settings = hub.settings();
-    let back = Palette::get(is_light(&settings)).bg.to_color_u8();
+    let back = Palette::from(settings.window_theme(apps_are_light()))
+        .bg
+        .to_color_u8();
     let url = WebviewUrl::App(PathBuf::from(format!("index.html#{page}")));
     let mut builder = WebviewWindowBuilder::new(app, LABEL, url)
         .title("Device Hub")
@@ -67,7 +68,7 @@ pub fn apply_theme(app: &AppHandle, settings: &Settings) {
 /// Заголовок лишається рідним (розкладки Windows, кнопки), але кольору бокового меню.
 pub fn paint_caption(window: &WebviewWindow, settings: &Settings) {
     let Ok(hwnd) = window.hwnd() else { return };
-    let palette = Palette::get(is_light(settings));
+    let palette = Palette::from(settings.window_theme(apps_are_light()));
     for (attribute, color) in [
         (DWMWA_CAPTION_COLOR, palette.bg),
         (DWMWA_TEXT_COLOR, palette.text),

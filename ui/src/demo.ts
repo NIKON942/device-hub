@@ -148,6 +148,9 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     devices: [],
     settings: {
       theme: "system",
+      lightTheme: "light",
+      darkTheme: "dark",
+      themes: [],
       language: "uk",
       block: true,
       blockOffset: null,
