@@ -3,3 +3,6 @@
 *.ico binary
 *.gif binary
 *.bin binary
+# Чужі файли зберігати байт у байт
+vendor/** -text
+vendor/README.md text eol=lf

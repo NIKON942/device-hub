@@ -1,0 +1,13 @@
+{
+  "name": "device-hub",
+  "private": true,
+  "workspaces": [
+    "ui"
+  ],
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

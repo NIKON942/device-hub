@@ -1,0 +1,101 @@
+# Device Hub
+
+[Українська](README.md) | English
+
+A single Windows 11 application meant to replace Razer Synapse, the AULA software, HeyMelody, Enco Widget and an AutoHotkey script. It is for personal use only: no publishing, updates, telemetry or accounts.
+
+## Current status
+
+Stage 0 (environment) is complete, stage 1 (read-only diagnostics) is next. The application opens an empty window and does not talk to any device yet. Stages and their completion criteria: [docs/PLAN.md](docs/PLAN.md) (in Ukrainian).
+
+## Devices
+
+| Device | Connection | Planned |
+|---|---|---|
+| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle | battery, DPI, polling rate, sleep, button mapping |
+| OPPO Enco Air2 Pro earbuds (model to be confirmed) | Bluetooth | connection, battery, noise cancellation, equalizer, gestures |
+| AULA S75 Pro keyboard | cable, partly dongle | lighting, key bindings, macros, screen, knob |
+
+Full list: [docs/FUNCTIONS.md](docs/FUNCTIONS.md) (in Ukrainian).
+
+## Build requirements
+
+- Windows 11 x64 with WebView2
+- Rust stable `x86_64-pc-windows-msvc` via rustup: `rust-toolchain.toml` selects the toolchain, rustfmt and clippy
+- Build Tools for Visual Studio 2022: the MSVC x64/x86 component and the Windows 11 SDK
+- Node.js 22 LTS and npm
+- Git
+- uv, only for helper scripts in Python 3.12
+
+## Running
+
+Run the commands from the project root.
+
+```powershell
+npm install
+```
+
+```powershell
+npm run tauri dev
+```
+
+The first build takes longer because all dependencies are compiled. In development the interface is served at `http://localhost:1420`, so that port must be free.
+
+A finished executable without an installer:
+
+```powershell
+npm run tauri build
+```
+
+Output: `target/release/device-hub.exe`.
+
+## Checks
+
+All of these must pass before every commit:
+
+```powershell
+cargo test --workspace
+```
+
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+```powershell
+cargo fmt --check
+```
+
+```powershell
+npm run typecheck --workspace ui
+```
+
+```powershell
+npm test --workspace ui
+```
+
+## Structure
+
+| Path | Contents |
+|---|---|
+| `crates/hub-core` | shared model: device, state, battery, capabilities, events, profiles |
+| `crates/dev-razer`, `dev-oppo`, `dev-aula` | mouse, earbuds, keyboard |
+| `crates/hub-actions` | hotkeys, knob, screenshot, virtual desktops |
+| `crates/hub-cli` | command-line diagnostics |
+| `app` | Tauri window, later the tray and the taskbar block |
+| `ui` | interface: React, TypeScript, Tailwind CSS |
+| `vendor` | borrowed sources at pinned commits |
+| `docs` | functions, protocols, plan, rules for unattended work |
+
+All crates except `hub-cli` and `app` are still empty.
+
+## Device safety
+
+- Read first, write later. The first write of every new command type requires the owner's consent.
+- Firmware, bootloader, erase and unknown commands are never used.
+- Keyboard memory wears out, so it is written only on an explicit action by the owner and only when the data has changed.
+
+All rules: [CLAUDE.md](CLAUDE.md). Protocol facts: [docs/PROTOCOLS.md](docs/PROTOCOLS.md) (both in Ukrainian).
+
+## Licenses
+
+Borrowed code lives in `vendor/` with its own licenses (GPL, MIT, 0BSD). Sources and commits: [vendor/README.md](vendor/README.md) (in Ukrainian).

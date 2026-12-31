@@ -4,9 +4,9 @@
 
 ## Етап 0. Середовище
 
-- [ ] Rust stable (msvc), Build Tools for Visual Studio (C++), Node.js 22 LTS, Git, WebView2
-- [ ] Порожній workspace збирається, тести й clippy проходять
-- [ ] Джерела у `vendor/` зафіксовано за комітами, є `vendor/README.md` з ліцензіями
+- [x] Rust stable (msvc), Build Tools for Visual Studio (C++), Node.js 22 LTS, Git, WebView2
+- [x] Порожній workspace збирається, тести й clippy проходять
+- [x] Джерела у `vendor/` зафіксовано за комітами, є `vendor/README.md` з ліцензіями
 
 ## Етап 1. Діагностика, лише читання
 

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Device Hub",
+  "identifier": "local.devicehub",
+  "build": {
+    "beforeDevCommand": "npm run dev --workspace ui",
+    "beforeBuildCommand": "npm run build --workspace ui",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "Device Hub", "width": 1000, "height": 700 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'",
+      "devCsp": null
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}
