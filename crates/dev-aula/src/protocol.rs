@@ -298,6 +298,14 @@ pub(crate) mod tests {
         let mut block: [u8; BLOCK] = sessions[1].data.concat().try_into().unwrap();
         assert_eq!(colors(&block), Some(p.colors));
         assert_eq!(colors(&[0; BLOCK]), None);
+        // Частина клавіш без кольору й без номера.
+        let mut partial = [0; BLOCK];
+        let (key, index) = layout()[1];
+        let at = usize::from(index) * 4;
+        partial[at..at + 4].copy_from_slice(&[index, 1, 2, 3]);
+        let read = colors(&partial).unwrap();
+        let lit: Vec<_> = read.iter().filter(|c| c.color != [0; 3]).collect();
+        assert_eq!((read.len(), lit.len(), lit[0].key), (80, 1, key));
         block.rotate_right(4);
         assert_eq!(colors(&block), None);
     }

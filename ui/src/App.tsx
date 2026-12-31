@@ -55,7 +55,10 @@ export function App({ api }: { api: Api }) {
       if (mine === last) setSnapshot(next);
     };
     const offChange = api.onChange(() => void load());
-    const offPage = api.onPage((p) => setPage(toPage(p)));
+    const offPage = api.onPage((p) => {
+      setAsked(undefined);
+      setPage(toPage(p));
+    });
     void load();
     return () => {
       last = Infinity;
@@ -119,9 +122,12 @@ export function App({ api }: { api: Api }) {
                 <Note>{translate(lang, errorKey(failure))}</Note>
               </div>
             )}
+            {/* Поки питання відкрите, змінити те, про що питають, не можна. */}
+            <div className="contents" inert={asked !== undefined}>
             {page === "devices" && <Devices snapshot={snapshot} open={show} />}
             {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} preview={setDraft} />}
             {device && <DevicePage key={device.kind} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} set={set} />}
+            </div>
           </main>
         </div>
       </ChangesContext>
