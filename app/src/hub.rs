@@ -342,16 +342,25 @@ impl Hub {
         if state.kind == DeviceKind::Mouse && state.connection == Some(Connection::Bluetooth) {
             return Ok(());
         }
-        // Від клавіатури сюди йдуть лише прочитані кольори: копію записаного веде сам `dev-aula`.
-        let shown;
+        // Від клавіатури сюди йде лише прочитане: копію записаного веде сам `dev-aula`.
+        let read;
         let details = match details {
-            Details::Keyboard(k) if k.shown.is_empty() => return Ok(()),
+            Details::Keyboard(k) if k.shown.is_empty() && !k.recalled => return Ok(()),
+            // Після обірваного запису копія вже не те, що було спочатку.
+            Details::Keyboard(k) if !k.unsure.is_empty() => return Ok(()),
             Details::Keyboard(k) => {
-                shown = Details::Keyboard(KeyboardDetails {
+                let known = if k.recalled {
+                    k.clone()
+                } else {
+                    KeyboardDetails::default()
+                };
+                read = Details::Keyboard(KeyboardDetails {
+                    confirmed: false,
                     shown: k.shown.clone(),
-                    ..Default::default()
+                    elsewhere: false,
+                    ..known
                 });
-                &shown
+                &read
             }
             other => other,
         };
@@ -405,7 +414,7 @@ impl Hub {
             .get()
             .and_then(|w| w.get(&kind))
             .ok_or(ErrorCode::Io.code())?;
-        {
+        let seen = {
             let mut inner = self.inner();
             let waiting = inner.waiting.entry(kind).or_default();
             // Друге натискання не має писати в ту саму пам'ять ще раз.
@@ -421,10 +430,11 @@ impl Hub {
                 inner.writes.insert(kind, status);
             }
             inner.find_queued += u32::from(change == Change::Find { on: true });
-        }
+            inner.devices[&kind].details.clone()
+        };
         self.emit(Event::Changed);
         let hub = Arc::downgrade(self);
-        worker.change(change.clone(), over, move |result| {
+        worker.change(change.clone(), over, seen, move |result| {
             if let Some(hub) = hub.upgrade() {
                 hub.finished(&change, over, result);
             }
@@ -469,19 +479,24 @@ impl Hub {
         let (Some(id), Some(details)) = (&state.id, &state.details) else {
             return Err(ErrorCode::NotFound.code());
         };
-        // Призначень клавіатура не віддає: зберегти їх до запису неможливо, про це каже питання.
-        let unreadable = matches!(change, Change::Keymap { .. });
         self.keep_original(&state).map_err(|()| NOT_SAVED)?;
+        // Там, де запис обірвався, початкового вже немає: можна лише записати те саме знову.
+        let broken =
+            matches!(details, Details::Keyboard(k) if k.confirmed && k.unsure.contains(&write));
         let original = match originals::load(self.store.folder(), kind, id) {
             Some(original) => original,
-            None if unreadable => details.clone(),
+            None if broken => details.clone(),
+            None if kind == DeviceKind::Keyboard => return Err(ErrorCode::NeedRead.code()),
             None => return Err(NOT_SAVED),
         };
         if let (Change::RestoreButtons { saved }, Details::Mouse(m)) = (&mut *change, &original) {
             saved.clone_from(&m.buttons);
         }
-        if !unreadable && !change.is_saved_in(&original) {
-            return Err(NOT_SAVED);
+        if !broken && !change.is_saved_in(&original) {
+            return Err(match kind {
+                DeviceKind::Keyboard => ErrorCode::NeedRead.code(),
+                _ => NOT_SAVED,
+            });
         }
         // Відновлення торкнулося б і кнопки муту.
         if matches!(change, Change::RestoreButtons { .. }) && !known {
@@ -653,7 +668,7 @@ impl Hub {
             let (done, wait) = channel();
             let hub = self.clone();
             let off = Change::Find { on: false };
-            worker.change(off.clone(), None, move |result| {
+            worker.change(off.clone(), None, None, move |result| {
                 hub.finished(&off, None, result);
                 let _ = done.send(());
             });

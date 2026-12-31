@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
-import type { Api, Snapshot } from "./api";
+import type { Api, KeyboardDetails, Snapshot } from "./api";
 import { mouseLayout } from "./components/pictures";
 import { demo } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
@@ -356,17 +356,70 @@ test("підсвітка: зміни лишаються переглядом, д
   expect(apply.mock.calls[1]![0]).toMatchObject({ again: true });
 });
 
-test("шар Fn: попередження про заміну, зайняті комбінації та недоторкана Fn", async () => {
+test("шар Fn: прочитане лишається, зайняті комбінації та недоторкана Fn", async () => {
   const apply = await keyboard();
   tab(uk["tab.keys"]);
-  expect(screen.getByText(uk["bind.unknown"])).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Вибрати Fn" })).toBeNull();
   const taken = KEYS.find((k) => FN_TAKEN.has(k.code))!;
   fireEvent.pointerDown(screen.getAllByRole("button", { name: `Вибрати ${taken.name}` })[0]!);
   expect(screen.getByText(new RegExp("вже використовує сама"))).toBeTruthy();
+  // У клавіатурі шар порожній, тож без змін писати нічого.
+  expect(screen.queryByText(uk["action.apply"])).toBeNull();
+  expect(screen.queryByText(uk["keyboard.again"])).toBeNull();
+  fireEvent.click(screen.getByText(uk["bind.media"]));
   fireEvent.click(screen.getByText(uk["action.apply"]));
-  expect((await screen.findByRole("alertdialog")).textContent).toContain("прочитати й зберегти нинішні призначення неможливо");
+  expect((await screen.findByRole("alertdialog")).textContent).toContain("нинішні призначення прочитано й збережено");
   expect(apply).toHaveBeenCalledTimes(1);
+});
+
+/** Клавіатура, яка вже щось має. */
+async function stored(patch: Partial<KeyboardDetails>) {
+  const api = demo();
+  const first = await api.snapshot();
+  const put = (more: Partial<KeyboardDetails>): Snapshot => ({
+    ...first,
+    devices: first.devices.map((d) => (d.details?.type === "keyboard" ? { ...d, details: { ...d.details, ...patch, ...more } } : d)),
+  });
+  let now = put({});
+  let changed = () => {};
+  await start({
+    ...api,
+    snapshot: async () => now,
+    onChange: (call) => {
+      changed = call;
+      return () => {};
+    },
+  });
+  go(uk["device.keyboard"]);
+  return (more: Partial<KeyboardDetails>) =>
+    act(async () => {
+      now = put(more);
+      changed();
+    });
+}
+
+test("клавіатура: видно чужі дії, інший режим, а непрочитане записати не можна", async () => {
+  await stored({ elsewhere: true, base: null, fnLayer: [{ key: 4, action: { type: "other", raw: [6, 1, 2, 3] } }] });
+  expect(screen.getByText(uk["keyboard.elsewhere"])).toBeTruthy();
+  tab(uk["tab.keys"]);
+  expect(screen.getByText(/Fn \+ A: Інша дія, код 06 01 02 03/)).toBeTruthy();
+  fireEvent.click(screen.getByText(uk["bind.base"]));
+  expect(screen.getByText(uk["bind.unknown"])).toBeTruthy();
+  expect(screen.getByText<HTMLButtonElement>(uk["action.apply"]).disabled).toBe(true);
+});
+
+test("клавіатура: чернетка зникає, коли в клавіатурі виявилося інше", async () => {
+  const change = await stored({});
+  fireEvent.click(screen.getByText(uk["effect.7"]));
+  tab(uk["tab.keys"]);
+  fireEvent.click(screen.getByText(uk["bind.media"]));
+  expect(screen.getByText(uk["action.apply"])).toBeTruthy();
+  await change({ fnLayer: [{ key: 4, action: { type: "disabled" } }] });
+  expect(screen.queryByText(uk["action.apply"])).toBeNull();
+  expect(screen.getByText(/Fn \+ A/)).toBeTruthy();
+  // Підсвітки це не стосувалося.
+  tab(uk["tab.light"]);
+  expect(screen.getByText(uk["action.apply"])).toBeTruthy();
 });
 
 test("клавіатура: через донгл записувати можна за окремою згодою, через Bluetooth ні", async () => {

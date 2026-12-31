@@ -77,7 +77,7 @@ type Done = Box<dyn FnOnce(Result<bool, ErrorCode>) + Send>;
 
 enum Command {
     Refresh,
-    Change(Change, Option<Connection>, Done),
+    Change(Change, Option<Connection>, Option<Box<Details>>, Done),
     Stop,
 }
 
@@ -111,11 +111,15 @@ impl Worker {
                         Wake::Stop => return,
                         Wake::Event => again = AGAIN,
                         Wake::Time => again = if settling { again - 1 } else { 0 },
-                        Wake::Change(change, over, done) => {
+                        Wake::Change(change, over, seen, done) => {
                             // Поки зміна чекала, пристрій могли перемкнути: згоди на це не було.
                             let moved = over.is_some() && state.connection != over;
                             let result = if moved {
                                 Err(ErrorCode::Moved)
+                            } else if let (Some(seen), Some(now)) = (&seen, &state.details)
+                                && change.is_stale(seen, now)
+                            {
+                                Err(ErrorCode::Stale)
                             } else {
                                 write(device.as_mut(), &change)
                             };
@@ -154,21 +158,26 @@ impl Worker {
     /// Стає в чергу. `done` викликається з потоку пристрою один раз, коли зміну підтверджено або
     /// вона не вдалася; `Ok(false)` - таке значення вже було, запису не знадобилося. Сам потік
     /// невдалий запис не повторює. `over` - з'єднання, для якого дано згоду: через інше не пишемо.
+    /// `seen` - дані, які власник бачив: чого він не бачив, те не стираємо.
     pub fn change(
         &self,
         change: Change,
         over: Option<Connection>,
+        seen: Option<Details>,
         done: impl FnOnce(Result<bool, ErrorCode>) + Send + 'static,
     ) {
-        let _ = self
-            .commands
-            .send(Command::Change(change, over, Box::new(done)));
+        let _ = self.commands.send(Command::Change(
+            change,
+            over,
+            seen.map(Box::new),
+            Box::new(done),
+        ));
     }
 }
 
 enum Wake {
     Event,
-    Change(Change, Option<Connection>, Done),
+    Change(Change, Option<Connection>, Option<Box<Details>>, Done),
     Time,
     Stop,
 }
@@ -199,7 +208,7 @@ fn wait(
             queue.retain(|c| !matches!(c, Command::Refresh));
             Wake::Event
         }
-        Ok(Command::Change(change, over, done)) => Wake::Change(change, over, done),
+        Ok(Command::Change(change, over, seen, done)) => Wake::Change(change, over, seen, done),
     }
 }
 
@@ -328,10 +337,46 @@ mod tests {
         for over in [other, Some(now)] {
             let tx = tx.clone();
             let change = Change::Polling { hz: 500 };
-            w.change(change, over, move |r| tx.send(r).unwrap());
+            w.change(change, over, None, move |r| tx.send(r).unwrap());
         }
         let next = || results.recv_timeout(LONG).unwrap();
         assert_eq!([next(), next()], [Err(ErrorCode::Moved), Ok(true)]);
+    }
+
+    /// Пристрій перечитали, поки власник натискав: того, чого він не бачив, не стираємо.
+    #[test]
+    fn a_change_made_over_old_data_is_not_sent() {
+        let holding = |key| {
+            let bind = crate::KeyBind {
+                key,
+                action: crate::KeyAction::Disabled,
+            };
+            let mut r = reading(5);
+            r.details = Details::Keyboard(crate::KeyboardDetails {
+                fn_layer: Some(vec![bind]),
+                ..Default::default()
+            });
+            r
+        };
+        let (w, _rx) = run(vec![Some(Ok(holding(4)))], NEVER);
+        let (tx, results) = channel();
+        for seen in [holding(5), holding(4)] {
+            let tx = tx.clone();
+            let change = Change::Keymap {
+                layer: crate::Layer::Fn,
+                binds: vec![],
+                again: false,
+            };
+            w.change(change, None, Some(seen.details), move |r| {
+                tx.send(r).unwrap();
+            });
+        }
+        let next = || results.recv_timeout(LONG).unwrap();
+        // Друга дійшла до пристрою, а він таких змін не вміє.
+        assert_eq!(
+            [next(), next()],
+            [Err(ErrorCode::Stale), Err(ErrorCode::Refused)]
+        );
     }
 
     #[test]
@@ -340,7 +385,7 @@ mod tests {
         let (tx, results) = channel();
         let ask = |change: Change| {
             let tx = tx.clone();
-            w.change(change, None, move |r| tx.send(r).unwrap());
+            w.change(change, None, None, move |r| tx.send(r).unwrap());
         };
         w.refresh();
         ask(Change::Polling { hz: 500 });

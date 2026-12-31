@@ -62,14 +62,18 @@ fn main() -> ExitCode {
                         DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
                         DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
                         DeviceKind::Keyboard => {
-                            Box::new(dev_aula::keyboard(
-                                journal,
-                                // Донгл питаємо, лише якщо програма вже впізнала клавіатуру.
-                                Store::new(data_dir(mode)).load().keyboard_seen,
-                                // Лише щоб знати про обірваний запис.
-                                Some(&data_dir(mode)),
-                                sim,
-                            ))
+                            Box::new(
+                                dev_aula::keyboard(
+                                    journal,
+                                    // Донгл питаємо, лише якщо програма вже впізнала клавіатуру.
+                                    Store::new(data_dir(mode)).load().keyboard_seen,
+                                    // Лише щоб знати про обірваний запис.
+                                    Some(&data_dir(mode)),
+                                    sim,
+                                )
+                                // Device Hub може саме записувати, а черги команд спільної немає.
+                                .quiet(),
+                            )
                         }
                     };
                     let mut state = DeviceState::new(kind);

@@ -49,6 +49,8 @@ function useActionName() {
         return t(`click.${a.click}`);
       case "disabled":
         return t("button.disabled");
+      case "other":
+        return t("button.other", { code: a.raw.map(hex).join(" ") });
     }
   };
 }
@@ -60,11 +62,12 @@ function blocked({ connection, details }: Device): Key | null {
 }
 
 /** Низ вкладки: усе вище - лише перегляд, у клавіатуру пише тільки "Застосувати". */
-function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; saved: boolean; dirty: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
+function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; known: boolean; repeat?: boolean; saved: boolean; dirty: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
   const { t } = useText();
   const { send } = useChanges();
   const unsure = (p.device.details as KeyboardDetails).unsure.includes(p.write);
-  const ready = p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes.keyboard?.state !== "pending";
+  // Непрочитаного програма не перезаписує. Після обірваного запису втрачати вже нічого.
+  const ready = (p.known || unsure) && p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes.keyboard?.state !== "pending";
   const fresh = p.saved && !p.dirty && !unsure;
   return (
     <div className="foot">
@@ -75,7 +78,8 @@ function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; saved: 
           {t("action.cancel")}
         </button>
       )}
-      {fresh ? (
+      {/* Призначень на самій клавіатурі не змінити, тож записувати те саме немає навіщо. */}
+      {fresh && !p.repeat ? null : fresh ? (
         <button className="key" disabled={!ready} onClick={() => send(p.change(true))}>
           {t("keyboard.again")}
         </button>
@@ -155,6 +159,8 @@ function Light({ device, snapshot, d, draft, edit }: Tab & { draft: Lighting | n
         device={device}
         snapshot={snapshot}
         write="keyboardLight"
+        repeat
+        known={d.recalled}
         saved={saved !== null}
         dirty={!same(now, saved)}
         cancel={draft ? () => edit(null) : undefined}
@@ -219,6 +225,8 @@ function Painting({ device, snapshot, d, draft, edit }: Tab & { draft: Paint | n
         device={device}
         snapshot={snapshot}
         write="keyboardPaint"
+        repeat
+        known={d.recalled && d.paint !== null}
         saved={saved !== null}
         dirty={!same(now, saved)}
         cancel={draft ? () => edit(null) : undefined}
@@ -237,7 +245,8 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
   const [key, setKey] = useState(0x2c);
   const [capturing, setCapturing] = useState(false);
   const saved = layer === "fn" ? d.fnLayer : d.base;
-  const now = drafts[layer] ?? saved ?? (layer === "fn" ? FN_START : []);
+  const now = drafts[layer] ?? saved ?? [];
+  const media = layer === "fn" ? FN_START.filter((m) => !now.some((b) => b.key === m.key)) : [];
   const set = (binds: KeyBind[] | null) => edit({ ...drafts, [layer]: binds && byKey(binds) });
   const action = now.find((b) => b.key === key)?.action;
   const put = (next?: KeyAction) => set([...now.filter((b) => b.key !== key), ...(next ? [{ key, action: next }] : [])]);
@@ -310,11 +319,18 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
         device={device}
         snapshot={snapshot}
         write={write}
+        repeat={device.connection === "dongle"}
+        known={saved !== null}
         saved={saved !== null}
         dirty={saved === null || !same(byKey(now), byKey(saved))}
         cancel={drafts[layer] ? () => set(null) : undefined}
         change={(again) => ({ type: "keymap", layer, binds: byKey(now), again })}
       >
+        {media.length > 0 && (
+          <button className="key" onClick={() => set([...now, ...media])}>
+            {t("bind.media")}
+          </button>
+        )}
         {now.length > 0 && (
           <button className="key" onClick={() => set([])}>
             {t("bind.reset")}
@@ -333,6 +349,17 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   const [paint, setPaint] = useState<Paint | null>(null);
   const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
   const d = device.details;
+  // Чернетку робили поверх того, чого в клавіатурі вже немає: застосована, вона мовчки стерла б нове.
+  const stored = d?.type === "keyboard" ? { light: plain([d.effect, d.glow]), paint: plain(d.paint), base: plain(d.base), fn: plain(d.fnLayer) } : null;
+  const [seen, setSeen] = useState(stored);
+  if (stored && !same(stored, seen)) {
+    setSeen(stored);
+    if (seen && stored.light !== seen.light) setLight(null);
+    if (seen && stored.paint !== seen.paint) setPaint(null);
+    if (seen && (stored.base !== seen.base || stored.fn !== seen.fn)) {
+      setLayers((l) => ({ base: stored.base === seen.base ? l.base : null, fn: stored.fn === seen.fn ? l.fn : null }));
+    }
+  }
   if (d?.type !== "keyboard" || !tab) return null;
   const common = { device, snapshot, d };
   const why = blocked(device);
@@ -340,6 +367,7 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   return (
     <ChangesContext value={{ ...changes, consents }}>
       {why && <Note>{t(why)}</Note>}
+      {d.elsewhere && tab !== "keys" && <Note>{t("keyboard.elsewhere")}</Note>}
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "keys" && <Keys {...common} drafts={layers} edit={setLayers} />}

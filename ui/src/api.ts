@@ -119,17 +119,23 @@ export type KeyAction =
   | { type: "disabled" }
   | ({ type: "key" } & Combo)
   | { type: "media"; usage: number }
-  | { type: "mouse"; click: KeyClick };
+  | { type: "mouse"; click: KeyClick }
+  /** Дія, якої програма не розуміє: лише повертається на місце. */
+  | { type: "other"; raw: [number, number, number, number] };
 /** `key` - HID usage фізичної клавіші. */
 export interface KeyBind {
   key: number;
   action: KeyAction;
 }
 export type Layer = "base" | "fn";
-/** Своїх налаштувань клавіатура не повідомляє: тут копія останнього, що записала програма. */
+/** Прочитане з клавіатури через кабель і записане після того. Через донгл - останнє відоме. */
 export interface KeyboardDetails {
   type: "keyboard";
   confirmed: boolean;
+  /** Пам'ять клавіатури хоч раз прочитано. */
+  recalled: boolean;
+  /** Під час під'єднання вона світила не так, як записано. */
+  elsewhere: boolean;
   effect: Lighting | null;
   paint: Paint | null;
   glow: "effect" | "paint" | null;

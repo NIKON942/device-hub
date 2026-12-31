@@ -1,14 +1,16 @@
 //! Порядок обміну з клавіатурою: що й коли надсилати, коли зупинитися.
 
 use crate::copy::Copy;
-use crate::protocol::{self, BLOCK, END, Frame, Packet, READ_COLORS, Session, Stored, Write};
+use crate::protocol::{
+    self, BLOCK, END, Frame, Glowing, Packet, READ_COLORS, Session, Stored, Write,
+};
 use crate::{CABLE, DONGLES};
 use hub_core::bluetooth::Nearby;
 use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
-    Cell, Change, Connection, Details, DeviceKind, ErrorCode, Glow, KeyColor, KeyboardDetails,
-    Layer, Paint, Part, Reading, WriteKind,
+    Cell, Change, Connection, Details, DeviceKind, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
+    KeyboardDetails, Layer, Paint, Part, Reading, WriteKind,
 };
 use std::thread::sleep;
 use std::time::Duration;
@@ -87,6 +89,8 @@ const ACCEPTED: u8 = 0x01;
 const BUSY: u8 = 0xFF;
 /// За меншої яскравості клавіатура може віддавати вже притемнені кольори.
 const FULL: u8 = hub_core::change::LIGHT_MAX;
+/// Ефект "Статичний".
+const STATIC: u8 = 1;
 
 pub struct Keyboard {
     port: Box<dyn Port>,
@@ -97,6 +101,12 @@ pub struct Keyboard {
     pace: Pace,
     /// Кольори, прочитані після під'єднання кабелю.
     shown: Vec<KeyColor>,
+    /// Тоді ж підсвітка була не такою, як записано.
+    elsewhere: bool,
+    /// Пам'ять прочитано після під'єднання кабелю.
+    fresh: bool,
+    /// Через кабель нічого не надсилати.
+    quiet: bool,
     /// Прошивка, про яку клавіатура сказала через донгл. Питаємо раз на під'єднання.
     radio_firmware: Option<Option<u16>>,
     /// Як клавіатура була під'єднана під час останнього читання.
@@ -124,9 +134,26 @@ impl Keyboard {
             copy,
             pace,
             shown: vec![],
+            elsewhere: false,
+            fresh: false,
+            quiet: false,
             radio_firmware: None,
             connection: None,
         }
+    }
+
+    /// Поки кабелю немає, клавіатуру могли змінити деінде: після нього прочитаємо знову.
+    fn unplugged(&mut self) {
+        self.shown.clear();
+        self.elsewhere = false;
+        self.fresh = false;
+    }
+
+    /// Для діагностики: Device Hub може працювати поруч, а черга команд діє лише всередині однієї
+    /// програми. Тому через кабель така клавіатура мовчить, а копії не змінює.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
     }
 
     fn log(&self, access: Access, bytes: &[u8]) {
@@ -137,6 +164,7 @@ impl Keyboard {
         Details::Keyboard(KeyboardDetails {
             confirmed: self.seen,
             shown: self.shown.clone(),
+            elsewhere: self.elsewhere,
             ..self.copy.now.clone()
         })
     }
@@ -200,10 +228,22 @@ impl Keyboard {
         if self.port.is_taken() || !self.copy.now.unsure.is_empty() {
             return Err(ErrorCode::Conflict);
         }
+        self.recall_block(what)
+    }
+
+    /// Те саме без перевірки на обірваний запис: одразу після свого, повністю закритого.
+    fn recall_block(&self, what: Stored) -> Result<Vec<u8>, ErrorCode> {
         let mut cable = self.port.cable()?;
         let pause = self.pace.write;
         let request = protocol::command(what as u8, what.count());
-        let first = self.ask(cable.as_mut(), &request, Access::Read, pause)?;
+        let mut first = self.ask(cable.as_mut(), &request, Access::Read, pause)?;
+        // Одразу після запису клавіатура ще може бути зайнята.
+        for _ in 1..TRIES {
+            if first[..2] != request[..2] || first[3] != BUSY {
+                break;
+            }
+            first = self.ask(cable.as_mut(), &request, Access::Read, pause)?;
+        }
         let echo = first[..2] == request[..2];
         if echo && first[3] != ACCEPTED {
             // Клавіатура команди не прийняла, тож і закривати нічого.
@@ -374,17 +414,121 @@ impl Keyboard {
         }
     }
 
-    /// Порівнює кольори на клавішах із записаними. Ефекти й призначення прочитати не можна.
-    fn compare(&self, paint: &Paint) -> Result<(), ErrorCode> {
-        if paint.brightness != FULL {
-            return Ok(());
+    /// Читає з пам'яті те, чого торкнеться запис. Решта копії лишається.
+    fn recall(&self, kinds: &[WriteKind]) -> Result<KeyboardDetails, ErrorCode> {
+        let mut now = self.copy.now.clone();
+        let light = |now: &mut KeyboardDetails| -> Result<_, ErrorCode> {
+            let block = self.recall_block(Stored::Light)?;
+            let light = protocol::stored_light(block.first_chunk().ok_or(ErrorCode::BadReply)?);
+            now.odd_light = None;
+            now.glow = match light {
+                Glowing::Effect(l) => {
+                    now.effect = Some(l);
+                    Some(Glow::Effect)
+                }
+                Glowing::Paint(_) => Some(Glow::Paint),
+                Glowing::Nothing => None,
+                Glowing::Odd(raw) => {
+                    now.odd_light = Some(raw.to_vec());
+                    None
+                }
+            };
+            Ok(light)
+        };
+        for kind in kinds {
+            match kind {
+                WriteKind::KeyboardLight => {
+                    light(&mut now)?;
+                }
+                WriteKind::KeyboardPaint => {
+                    let light = light(&mut now)?;
+                    let colors = protocol::stored_colors(&self.recall_block(Stored::Colors)?);
+                    let known = now.paint.take();
+                    now.paint = colors.map(|colors| Paint {
+                        brightness: match (light, &known) {
+                            (Glowing::Paint(brightness), _) => brightness,
+                            (_, Some(known)) => known.brightness,
+                            _ => FULL,
+                        },
+                        colors: match known {
+                            Some(known) if same_colors(&known.colors, &colors) => known.colors,
+                            _ => colors,
+                        },
+                    });
+                }
+                WriteKind::KeyboardBase | WriteKind::KeyboardFn => {
+                    let (slot, what) = if *kind == WriteKind::KeyboardFn {
+                        (&mut now.fn_layer, Stored::FnKeys)
+                    } else {
+                        (&mut now.base, Stored::BaseKeys)
+                    };
+                    let binds = protocol::stored_binds(&self.recall_block(what)?);
+                    // Той самий шар лишаємо в тому вигляді, в якому його обрав власник.
+                    let same = |b: &Vec<KeyBind>| {
+                        slot.as_ref()
+                            .is_some_and(|known| protocol::same_binds(known, b))
+                    };
+                    if !binds.as_ref().is_some_and(same) {
+                        *slot = binds;
+                    }
+                }
+                _ => {}
+            }
         }
+        Ok(now)
+    }
+
+    fn recall_all(&self) -> Result<KeyboardDetails, ErrorCode> {
+        let mut now = self.recall(&[
+            WriteKind::KeyboardPaint,
+            WriteKind::KeyboardBase,
+            WriteKind::KeyboardFn,
+        ])?;
+        now.recalled = true;
+        Ok(now)
+    }
+
+    /// Після під'єднання кабелю: що збережено й що клавіші показують. Обірваний запис забороняє
+    /// читати: воно закінчується командою "кінець", і вона могла б зберегти половину даних.
+    fn look(&mut self) {
+        if self.quiet || !self.copy.now.unsure.is_empty() || self.port.is_taken() {
+            return;
+        }
+        // Доки не вдасться, а потім уже ні: це вигляд до запису, а не живий.
+        if self.shown.is_empty() {
+            self.shown = self.read_colors().unwrap_or_default();
+        }
+        if !self.fresh {
+            // Перше відкриття каналу інколи не вдається, хоча друге працює.
+            let read = match self.recall_all() {
+                Err(ErrorCode::Io) => self.recall_all(),
+                other => other,
+            };
+            if let Ok(now) = read {
+                self.elsewhere = is_elsewhere(&self.shown, &now);
+                self.copy.learn(now);
+                self.fresh = true;
+            }
+        }
+    }
+
+    /// Чи лежить у пам'яті саме те, що записано. Сеанс уже закрито повністю, тож і невдала звірка
+    /// читати далі не забороняє: копія стає такою, як є, або пам'ять прочитаємо наступного разу.
+    fn check(&mut self, kind: WriteKind, wanted: &KeyboardDetails) -> Result<(), ErrorCode> {
         sleep(self.pace.settle);
-        let now = self.read_colors().map_err(|_| ErrorCode::Unconfirmed)?;
-        let wanted = |key| paint.colors.iter().find(|c| c.key == key);
-        let same = now
-            .iter()
-            .all(|c| close(c.color, wanted(c.key).map_or([0; 3], |w| w.color)));
+        let read = (0..TRIES).find_map(|_| self.recall(&[kind]).ok());
+        let Some(mut now) = read else {
+            self.fresh = false;
+            self.copy.learn(wanted.clone());
+            return Err(ErrorCode::Unconfirmed);
+        };
+        now.unsure.clone_from(&wanted.unsure);
+        self.copy.learn(now.clone());
+        let same = match kind {
+            WriteKind::KeyboardLight => (now.glow, now.effect) == (wanted.glow, wanted.effect),
+            WriteKind::KeyboardPaint => (now.glow, &now.paint) == (wanted.glow, &wanted.paint),
+            _ => (&now.base, &now.fn_layer) == (&wanted.base, &wanted.fn_layer),
+        };
         if same {
             Ok(())
         } else {
@@ -400,6 +544,44 @@ fn close(shown: [u8; 3], wanted: [u8; 3]) -> bool {
     shown.into_iter().zip(wanted).all(near)
 }
 
+fn color_of(colors: &[KeyColor], key: u8) -> [u8; 3] {
+    let found = colors.iter().find(|c| c.key == key);
+    found.map_or([0; 3], |c| c.color)
+}
+
+/// Клавіша, якої немає у списку, темна.
+fn same_colors(a: &[KeyColor], b: &[KeyColor]) -> bool {
+    let within = |a: &[KeyColor], b| a.iter().all(|c| c.color == color_of(b, c.key));
+    within(a, b) && within(b, a)
+}
+
+/// Чи світять клавіші не так, як записано. Рухомий ефект і меншу яскравість за одним кадром не
+/// розрізнити: про них мовчимо.
+fn is_elsewhere(shown: &[KeyColor], now: &KeyboardDetails) -> bool {
+    let differs = |wanted: [u8; 3]| shown.iter().any(|c| !close(c.color, wanted));
+    match (now.glow, &now.effect, &now.paint) {
+        (Some(Glow::Effect), Some(e), _) if e.mode == 0 => differs([0; 3]),
+        (Some(Glow::Effect), Some(e), _) => {
+            e.mode == STATIC && !e.colorful && e.brightness == FULL && differs(e.color)
+        }
+        (Some(Glow::Paint), _, Some(p)) if p.brightness == FULL && !shown.is_empty() => shown
+            .iter()
+            .any(|c| !close(c.color, color_of(&p.colors, c.key))),
+        _ => false,
+    }
+}
+
+/// Чи прочитано те, що запис зітре.
+fn is_known(kind: WriteKind, now: &KeyboardDetails) -> bool {
+    now.recalled
+        && match kind {
+            WriteKind::KeyboardBase => now.base.is_some(),
+            WriteKind::KeyboardFn => now.fn_layer.is_some(),
+            WriteKind::KeyboardPaint => now.paint.is_some(),
+            _ => true,
+        }
+}
+
 /// Що саме записати, як після цього виглядатиме копія й чи просять записати те саме ще раз.
 fn plan(
     change: &Change,
@@ -410,6 +592,7 @@ fn plan(
         Change::Lighting { lighting, again } => {
             next.effect = Some(*lighting);
             next.glow = Some(Glow::Effect);
+            next.odd_light = None;
             (protocol::effect(lighting), *again)
         }
         Change::Paint { paint, again } => {
@@ -417,6 +600,7 @@ fn plan(
             paint.colors.sort_by_key(|c| c.key);
             next.paint = Some(paint.clone());
             next.glow = Some(Glow::Paint);
+            next.odd_light = None;
             (protocol::paint(&paint)?, *again)
         }
         Change::Keymap {
@@ -431,6 +615,12 @@ fn plan(
             // Порядок у списку нічого не означає, тож і зайвого запису не дає.
             let mut binds = binds.clone();
             binds.sort_by_key(|b| b.key);
+            // Незрозумілу дію можна лише лишити на місці: самі байти програма не вигадує.
+            let kept = |b: &KeyBind| slot.iter().flatten().any(|known| known == b);
+            let odd = |b: &&KeyBind| matches!(b.action, KeyAction::Other { .. });
+            if !binds.iter().filter(odd).all(kept) {
+                return Err(ErrorCode::Invalid);
+            }
             let sessions = protocol::keys(write, &binds)?;
             *slot = Some(binds);
             (sessions, *again)
@@ -467,23 +657,17 @@ impl Device for Keyboard {
         let (id, connection, release) = match (cable, nearby) {
             (Some(d), _) => {
                 self.seen = true;
-                // Доки не вдасться, а потім уже ні: це значення до запису, а не живий вигляд.
-                // Після обірваного запису не читаємо: читання закінчується командою "кінець", і вона
-                // могла б зберегти половину даних.
-                if self.shown.is_empty() && self.copy.now.unsure.is_empty() && !self.port.is_taken()
-                {
-                    // Без кольорів клавіатура так само корисна: лише підсвітку не змінити.
-                    self.shown = self.read_colors().unwrap_or_default();
-                }
+                // Без цього клавіатура так само корисна: лише змінювати її не можна.
+                self.look();
                 (d.id, Connection::Cable, Some(d.release))
             }
             (None, Some(nearby)) => {
-                self.shown.clear();
+                self.unplugged();
                 battery.extend(nearby.battery.map(single));
                 (CABLE, Connection::Bluetooth, None)
             }
             (None, None) => {
-                self.shown.clear();
+                self.unplugged();
                 let d = dongle().ok_or(ErrorCode::NotFound)?;
                 // Поки клавіатуру не впізнано через кабель, донгл не питаємо: він може бути чужий.
                 if self.seen && !self.port.is_taken() {
@@ -509,20 +693,23 @@ impl Device for Keyboard {
     fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
         change.check()?;
         let kind = change.write_kind().ok_or(ErrorCode::NotSupported)?;
-        let before = self.copy.now.clone();
-        let (sessions, mut next, again) = plan(change, &before)?;
-        if next == before && !before.unsure.contains(&kind) && !again {
-            return Ok(Written {
-                details: Some(self.details()),
+        let mut before = self.copy.now.clone();
+        let (mut sessions, mut next, again) = plan(change, &before)?;
+        let unchanged = |k: &Self| {
+            Ok(Written {
+                details: Some(k.details()),
                 wrote: false,
-            });
+            })
+        };
+        if next == before && !before.unsure.contains(&kind) && !again {
+            return unchanged(self);
         }
         let connection = self.now()?;
         // Згоду дано на запис саме тим шляхом, який бачив власник.
         if self.connection.is_some_and(|c| c != connection) {
             return Err(ErrorCode::Moved);
         }
-        if self.port.is_taken() {
+        if self.quiet || self.port.is_taken() {
             return Err(ErrorCode::Conflict);
         }
         let mut radio = match connection {
@@ -532,6 +719,38 @@ impl Device for Keyboard {
             // Сонна чи чужа клавіатура виявиться тут, ще до першого кадру запису.
             Connection::Dongle => Some(self.own_radio()?),
         };
+        // Після обірваного запису читати не можна, а втрачати вже нічого, але лише там, де він
+        // обірвався: решта в клавіатурі могла змінитися.
+        if radio.is_none() && !before.unsure.is_empty() && !before.unsure.contains(&kind) {
+            return Err(ErrorCode::Unfinished);
+        }
+        // Що запис зітре, має бути прочитане й показане власникові.
+        if radio.is_none() && before.unsure.is_empty() {
+            let now = if before.recalled {
+                self.recall(&[kind])?
+            } else {
+                self.recall_all()?
+            };
+            let stale = change.is_stale(
+                &Details::Keyboard(before.clone()),
+                &Details::Keyboard(now.clone()),
+            );
+            self.copy.learn(now.clone());
+            if stale {
+                return Err(ErrorCode::Stale);
+            }
+            before = now;
+            (sessions, next, _) = plan(change, &before)?;
+            // Підсвітку міняють і на самій клавіатурі, тож її можна записати ще раз. Призначень там
+            // не змінити: прочитане щойно - це вони і є.
+            let again = again && !matches!(change, Change::Keymap { .. });
+            if next == before && !again {
+                return unchanged(self);
+            }
+        }
+        if !is_known(kind, &before) && !before.unsure.contains(&kind) {
+            return Err(ErrorCode::NeedRead);
+        }
         // Обрив живлення посеред запису теж має лишити слід, тому позначка лягає на диск до нього.
         if !next.unsure.contains(&kind) {
             next.unsure.push(kind);
@@ -554,11 +773,14 @@ impl Device for Keyboard {
             let _ = self.copy.save(before);
             return Err(error);
         }
-        // Через донгл кольори не прочитати: є лише підтвердження кадрів.
-        if let (Change::Paint { paint, .. }, None) = (change, &radio) {
-            self.compare(paint)?;
+        if matches!(kind, WriteKind::KeyboardLight | WriteKind::KeyboardPaint) {
+            self.elsewhere = false;
         }
         next.unsure.retain(|k| *k != kind && !settles(kind, *k));
+        // Через донгл пам'ять не прочитати: є лише підтвердження кадрів.
+        if radio.is_none() {
+            self.check(kind, &next)?;
+        }
         // Не збереглося - лишиться позначка, і наступне "Застосувати" просто запише ще раз.
         let _ = self.copy.save(next);
         Ok(Written {

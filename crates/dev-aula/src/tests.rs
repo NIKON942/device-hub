@@ -2,7 +2,7 @@
 
 use crate::copy::Copy;
 use crate::device::{Answered, Cable, Keyboard, Pace, Port, Usb};
-use crate::protocol::{BLOCK, Frame, Stored, stored_firmware};
+use crate::protocol::{self, BLOCK, Frame, Stored, Write, stored_firmware};
 use crate::sim::{Memory, SimPort, lock};
 use crate::{CABLE, DONGLES};
 use hub_core::bluetooth::Nearby;
@@ -118,7 +118,8 @@ fn reading_never_writes_and_asks_for_colors_once() {
     let mut b = bench("read");
     let k = b.details();
     assert_eq!(k.shown.len(), 80);
-    assert!(k.confirmed && k.effect.is_none() && k.base.is_none());
+    assert!(k.confirmed && k.recalled && !k.elsewhere && k.effect.is_none());
+    assert_eq!((k.base, k.fn_layer), (Some(vec![]), Some(vec![])));
     let reads = b.journal.counts();
     b.details();
     assert_eq!(b.journal.counts(), reads);
@@ -160,7 +161,8 @@ fn the_copy_survives_a_restart() {
     assert_eq!(copy.fn_layer.as_ref().map(Vec::len), Some(1));
     // Власні кольори не губляться, коли вибрано ефект.
     assert_eq!(copy.paint.unwrap().colors.len(), 1);
-    assert!(copy.unsure.is_empty() && copy.base.is_none());
+    assert!(copy.unsure.is_empty() && copy.recalled);
+    assert_eq!(copy.base, Some(vec![]));
 }
 
 /// Кабель висмикнули: після кожного з пакетів по черзі.
@@ -525,7 +527,15 @@ fn firmware_without_stored_reads_is_left_alone() {
     let sent = b.journal.counts();
     let refused = b.keyboard.stored(Stored::Info);
     assert_eq!(refused, Err(ErrorCode::NotSupported));
-    assert_eq!(b.journal.counts(), (sent.0 + 1, sent.1));
+    // Перша спроба й два повтори, жодного "кінця".
+    assert_eq!(b.journal.counts(), (sent.0 + 3, sent.1));
+    // Прочитати не вдалося, тож і писати не можна.
+    let mut b = b;
+    assert!(!b.details().recalled);
+    for change in [effect(1, false), painted(5), keymap(Layer::Fn, 0x2C)] {
+        assert_eq!(b.keyboard.write(&change), Err(ErrorCode::NotSupported));
+    }
+    assert_eq!((b.flash_writes(), b.journal.counts().1), (0, 0));
 }
 
 #[test]
@@ -560,4 +570,234 @@ fn stored_requests_are_the_documented_ones() {
     assert_eq!(bytes, known);
     let other = [0x40, 0x30, 0, 0, 0x45, 0x0C, 0x0B, 0x80, 0x10, 0x01];
     assert_eq!(stored_firmware(&other), None);
+}
+
+/// Наче шар записала інша програма: клавіша й чотири байти її дії.
+fn foreign_layer(b: &Bench, write: Write, cells: &[(u8, [u8; 4])]) {
+    let binds: Vec<_> = cells
+        .iter()
+        .map(|(key, raw)| KeyBind {
+            key: *key,
+            action: KeyAction::Other { raw: *raw },
+        })
+        .collect();
+    let data = protocol::keys(write, &binds).unwrap()[0].data.concat();
+    lock(&b.memory).flash.insert(write as u8, data);
+}
+
+fn replug(b: &mut Bench) -> KeyboardDetails {
+    b.handle.set(Scenario::Absent);
+    let _ = b.keyboard.read();
+    b.handle.set(Scenario::Ready);
+    b.details()
+}
+
+#[test]
+fn what_another_program_stored_is_shown_and_kept() {
+    const MACRO: [u8; 4] = [0x06, 0x01, 0x02, 0x03];
+    let mut b = bench("foreign-layer");
+    foreign_layer(
+        &b,
+        Write::FnKeys,
+        &[(0x04, MACRO), (0x2C, [0x03, 0xCD, 0, 0])],
+    );
+    let seen = b.details().fn_layer.unwrap();
+    let odd = KeyBind {
+        key: 0x04,
+        action: KeyAction::Other { raw: MACRO },
+    };
+    let pause = KeyBind {
+        key: 0x2C,
+        action: KeyAction::Media { usage: 0xCD },
+    };
+    assert_eq!(seen, [odd, pause]);
+    // Додали одну дію: решта шару лишилася байт у байт.
+    let write = |binds: Vec<KeyBind>| Change::Keymap {
+        layer: Layer::Fn,
+        binds,
+        again: false,
+    };
+    let next = KeyBind {
+        key: 0x36,
+        action: KeyAction::Media { usage: 0xB6 },
+    };
+    b.keyboard.write(&write(vec![next, pause, odd])).unwrap();
+    let all = lock(&b.memory).flash[&(Write::FnKeys as u8)].clone();
+    assert!(all.as_chunks::<4>().0.contains(&MACRO));
+    assert_eq!(replug(&mut b).fn_layer.unwrap(), [odd, pause, next]);
+    // Чужих байтів для іншої клавіші програма не приймає.
+    let moved = KeyBind { key: 0x05, ..odd };
+    let writes = b.flash_writes();
+    assert_eq!(
+        b.keyboard.write(&write(vec![moved])),
+        Err(ErrorCode::Invalid)
+    );
+    assert_eq!(b.flash_writes(), writes);
+}
+
+/// Інша програма записала щось, поки вікно показувало старе.
+#[test]
+fn unseen_changes_are_shown_before_they_can_be_replaced() {
+    let mut b = bench("stale");
+    b.details();
+    foreign_layer(&b, Write::FnKeys, &[(0x05, [0x03, 0xCD, 0, 0])]);
+    let change = keymap(Layer::Fn, 0x2C);
+    assert_eq!(b.keyboard.write(&change), Err(ErrorCode::Stale));
+    assert_eq!((b.flash_writes(), b.journal.counts().1), (0, 0));
+    let k = b.details();
+    assert_eq!(k.fn_layer.unwrap()[0].key, 0x05);
+    assert!(k.unsure.is_empty());
+    // Тепер власник це бачив, і рішення його.
+    assert!(b.keyboard.write(&change).unwrap().wrote);
+}
+
+#[test]
+fn a_layer_that_cannot_be_understood_is_not_replaced() {
+    let mut b = bench("odd-layer");
+    foreign_layer(&b, Write::BaseKeys, &[]);
+    // Комірка самої Fn.
+    let fn_at = usize::from(protocol::fn_index()) * 4;
+    lock(&b.memory).flash.get_mut(&0x11).unwrap()[fn_at] = 0x02;
+    assert_eq!(b.details().base, None);
+    let base = keymap(Layer::Base, 0x04);
+    assert_eq!(b.keyboard.write(&base), Err(ErrorCode::NeedRead));
+    // Те саме через донгл, а решті це не заважає.
+    b.handle.set(Scenario::Low);
+    b.details();
+    assert_eq!(b.keyboard.write(&base), Err(ErrorCode::NeedRead));
+    assert_eq!(b.flash_writes(), 0);
+    assert!(b.keyboard.write(&keymap(Layer::Fn, 0x04)).unwrap().wrote);
+}
+
+#[test]
+fn every_cable_write_is_read_back() {
+    for change in [
+        effect(7, false),
+        painted(3),
+        keymap(Layer::Base, 0x04),
+        keymap(Layer::Fn, 0x2C),
+    ] {
+        let mut b = bench("stuck");
+        b.details();
+        lock(&b.memory).stuck = true;
+        let result = b.keyboard.write(&change);
+        assert_eq!(result, Err(ErrorCode::NotApplied), "{change:?}");
+        // Показуємо те, що в клавіатурі насправді.
+        let k = b.details();
+        assert!(k.unsure.is_empty() && k.glow.is_none());
+        assert_eq!((k.base, k.fn_layer), (Some(vec![]), Some(vec![])));
+        lock(&b.memory).stuck = false;
+        assert!(b.keyboard.write(&change).unwrap().wrote);
+    }
+}
+
+#[test]
+fn a_failed_read_before_a_write_stops_it() {
+    let mut b = bench("no-read");
+    b.details();
+    lock(&b.memory).garbled = true;
+    let result = b.keyboard.write(&keymap(Layer::Fn, 0x2C));
+    assert_eq!(result, Err(ErrorCode::BadReply));
+    assert_eq!((b.flash_writes(), b.journal.counts().1), (0, 0));
+    assert!(b.details().unsure.is_empty());
+}
+
+#[test]
+fn a_busy_keyboard_is_asked_again() {
+    let mut b = bench("busy-read");
+    lock(&b.memory).busy_reads = 2;
+    assert!(b.details().recalled);
+}
+
+/// Режим змінили на самій клавіатурі: збережене не змінилося, а світить інше.
+#[test]
+fn lighting_changed_on_the_keyboard_is_noticed() {
+    let mut b = bench("elsewhere");
+    b.keyboard.write(&effect(1, false)).unwrap();
+    assert!(!replug(&mut b).elsewhere);
+    lock(&b.memory).dark = true;
+    let k = replug(&mut b);
+    assert!(k.elsewhere);
+    assert_eq!((k.effect.unwrap().mode, k.glow), (1, Some(Glow::Effect)));
+    // За рухомим ефектом цього не визначити, тому й не кажемо.
+    b.keyboard.write(&effect(7, false)).unwrap();
+    assert!(!b.details().elsewhere);
+    assert!(!replug(&mut b).elsewhere);
+}
+
+/// Діагностика може працювати поруч із програмою, тож через кабель мовчить.
+#[test]
+fn a_quiet_keyboard_sends_nothing_over_the_cable() {
+    let b = bench("quiet-cli");
+    let mut k = b.keyboard.quiet();
+    assert!(details(&k.read().unwrap()).confirmed);
+    assert_eq!(b.journal.counts(), (0, 0));
+    assert!(!b.folder.exists());
+    assert_eq!(k.write(&effect(1, false)), Err(ErrorCode::Conflict));
+    assert_eq!(b.journal.counts(), (0, 0));
+}
+
+/// Дані записано повністю, а звірити не вдалося: читати далі можна, ще один запис не потрібен.
+#[test]
+fn a_failed_check_does_not_ask_for_another_write() {
+    let mut b = bench("no-check");
+    b.details();
+    lock(&b.memory).garbled_after_write = true;
+    let change = keymap(Layer::Fn, 0x2C);
+    assert_eq!(b.keyboard.write(&change), Err(ErrorCode::Unconfirmed));
+    lock(&b.memory).garbled = false;
+    let k = b.details();
+    assert!(k.unsure.is_empty());
+    assert_eq!(k.fn_layer.map(|l| l.len()), Some(1));
+    assert!(!b.keyboard.write(&change).unwrap().wrote);
+    assert_eq!(b.flash_writes(), 1);
+}
+
+#[test]
+fn an_interrupted_write_is_finished_before_another_one() {
+    let mut b = bench("unfinished");
+    b.details();
+    lock(&b.memory).cut_after = Some(5);
+    let first = keymap(Layer::Fn, 0x2C);
+    assert_eq!(b.keyboard.write(&first), Err(ErrorCode::Interrupted));
+    lock(&b.memory).cut_after = None;
+    let sent = b.journal.counts();
+    for other in [keymap(Layer::Base, 0x04), painted(5)] {
+        assert_eq!(b.keyboard.write(&other), Err(ErrorCode::Unfinished));
+    }
+    assert_eq!(b.journal.counts(), sent);
+    b.keyboard.write(&first).unwrap();
+    b.keyboard.write(&keymap(Layer::Base, 0x04)).unwrap();
+}
+
+/// Призначення на самій клавіатурі не змінити, тож однакових даних удруге не пишемо.
+#[test]
+fn the_same_layer_is_not_worn_again() {
+    let mut b = bench("no-wear");
+    b.keyboard.write(&keymap(Layer::Fn, 0x2C)).unwrap();
+    let Change::Keymap { layer, binds, .. } = keymap(Layer::Fn, 0x2C) else {
+        unreachable!()
+    };
+    let again = Change::Keymap {
+        layer,
+        binds,
+        again: true,
+    };
+    assert!(!b.keyboard.write(&again).unwrap().wrote);
+    assert_eq!(b.flash_writes(), 1);
+}
+
+#[test]
+fn unknown_lighting_is_kept_and_not_silently_replaced() {
+    let mut b = bench("odd-light");
+    b.details();
+    let mut light = vec![0; 64];
+    light[0] = 77;
+    lock(&b.memory).flash.insert(Write::Light as u8, light);
+    let change = effect(1, false);
+    assert_eq!(b.keyboard.write(&change), Err(ErrorCode::Stale));
+    let k = b.details();
+    assert_eq!((k.glow, k.odd_light.unwrap()[0]), (None, 77));
+    assert!(b.keyboard.write(&change).unwrap().wrote);
+    assert_eq!(b.details().odd_light, None);
 }

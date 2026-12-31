@@ -241,7 +241,10 @@ impl Change {
                             && match b.action {
                                 KeyAction::Key { modifiers, usage } => modifiers != 0 || usage != 0,
                                 KeyAction::Media { usage } => usage != 0,
-                                KeyAction::Disabled | KeyAction::Mouse { .. } => true,
+                                // Чи справді ця дія вже була на клавіші, знає лише сам пристрій.
+                                KeyAction::Disabled
+                                | KeyAction::Mouse { .. }
+                                | KeyAction::Other { .. } => true,
                             }
                     })
             }
@@ -251,6 +254,31 @@ impl Change {
             Ok(())
         } else {
             Err(ErrorCode::Invalid)
+        }
+    }
+
+    /// Чи зникло б через запис те, чого власник не бачив: воно з'явилося після `seen`.
+    pub fn is_stale(&self, seen: &Details, now: &Details) -> bool {
+        let (Details::Keyboard(seen), Details::Keyboard(now)) = (seen, now) else {
+            return false;
+        };
+        let light = |k: &crate::KeyboardDetails| (k.effect, k.glow, k.odd_light.clone());
+        match self {
+            Change::Lighting { .. } => light(seen) != light(now),
+            Change::Paint { .. } => {
+                // Без кольорів і без читання видно те саме: нічого.
+                let colors =
+                    |k: &crate::KeyboardDetails| k.paint.clone().unwrap_or_default().colors;
+                light(seen) != light(now)
+                    || colors(seen) != colors(now)
+                    || (seen.paint.is_some() && seen.paint != now.paint)
+            }
+            Change::Keymap { layer, .. } => {
+                let binds =
+                    |k: &crate::KeyboardDetails| k.layer(*layer).cloned().unwrap_or_default();
+                binds(seen) != binds(now)
+            }
+            _ => false,
         }
     }
 
@@ -272,9 +300,11 @@ impl Change {
             }
             (Change::WearDetection { .. }, Details::Buds(b)) => b.wear_detection.is_some(),
             (Change::GameMode { .. }, Details::Buds(b)) => b.game_mode.is_some(),
-            // Кольори, які клавіатура показувала до запису. Самого ефекту вона не повідомляє.
-            (Change::Lighting { .. } | Change::Paint { .. }, Details::Keyboard(k)) => {
-                !k.shown.is_empty()
+            // Клавіатура, якій ефекту ще не записували, відповість, що його немає.
+            (Change::Lighting { .. }, Details::Keyboard(k)) => k.recalled,
+            (Change::Paint { .. }, Details::Keyboard(k)) => k.recalled && k.paint.is_some(),
+            (Change::Keymap { layer, .. }, Details::Keyboard(k)) => {
+                k.recalled && k.layer(*layer).is_some()
             }
             // Звук пошуку нічого не затирає.
             (Change::Find { .. }, Details::Buds(_)) => true,

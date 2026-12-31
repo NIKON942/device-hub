@@ -69,11 +69,17 @@ pub enum ErrorCode {
     Unconfirmed,
     /// Копію того, що буде записано, не вдалося зберегти на диску: запис не починали.
     CopyFailed,
+    /// Програма не прочитала, що запис зітре: спершу потрібне читання через кабель.
+    NeedRead,
+    /// Обірвався інший запис: доки його не повторено, прочитати пристрій не можна.
+    Unfinished,
+    /// У пристрої вже не те, що бачив власник: дані оновлено, запису не було.
+    Stale,
     Io,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 21] = [
+    pub const ALL: [ErrorCode; 24] = [
         ErrorCode::NotFound,
         ErrorCode::Asleep,
         ErrorCode::ChannelBusy,
@@ -93,6 +99,9 @@ impl ErrorCode {
         ErrorCode::Moved,
         ErrorCode::Interrupted,
         ErrorCode::CopyFailed,
+        ErrorCode::NeedRead,
+        ErrorCode::Unfinished,
+        ErrorCode::Stale,
         ErrorCode::Unconfirmed,
         ErrorCode::Io,
     ];
@@ -118,6 +127,9 @@ impl ErrorCode {
             ErrorCode::Moved => "moved",
             ErrorCode::Interrupted => "interrupted",
             ErrorCode::CopyFailed => "copyFailed",
+            ErrorCode::NeedRead => "needRead",
+            ErrorCode::Unfinished => "unfinished",
+            ErrorCode::Stale => "stale",
             ErrorCode::Unconfirmed => "unconfirmed",
             ErrorCode::Io => "io",
         }
@@ -470,6 +482,11 @@ pub enum KeyAction {
     Mouse {
         click: KeyClick,
     },
+    /// Дія, якої програма не розуміє: макрос або зроблене іншою програмою. Повертається в той самий
+    /// запис без змін, призначити її самому не можна.
+    Other {
+        raw: [u8; 4],
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -494,23 +511,39 @@ pub enum Glow {
     Paint,
 }
 
-/// Клавіатура не повідомляє ні ефекту, ні призначень. Тут повна копія останнього, що записала
-/// програма, і кольори, які клавіатура показувала під час під'єднання.
+/// Прочитане з пам'яті клавіатури через кабель і записане програмою після того. Через донгл
+/// прочитати не можна, тож там це останнє відоме.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct KeyboardDetails {
     /// Донгл спільний для багатьох клавіатур: `false`, доки цю не бачили через кабель.
     pub confirmed: bool,
-    /// Прочитано з клавіатури під час під'єднання кабелю.
+    /// Пам'ять клавіатури хоч раз прочитано. Доки ні, решта - лише записане самою програмою.
+    pub recalled: bool,
+    /// Кольори, які клавіші показували під час під'єднання кабелю.
     pub shown: Vec<KeyColor>,
+    /// Тоді ж підсвітка була не такою, як записано: її змінили на самій клавіатурі. Назви режиму
+    /// клавіатура не повідомляє.
+    pub elsewhere: bool,
     pub effect: Option<Lighting>,
     pub paint: Option<Paint>,
     pub glow: Option<Glow>,
-    /// Призначення, відмінні від заводських. `None` - програма цього шару ще не записувала.
+    /// Записана іншою програмою підсвітка, якої ця не розуміє: лише самі байти.
+    pub odd_light: Option<Vec<u8>>,
+    /// Призначення, відмінні від заводських. `None` - шару не прочитано або не вдалося розібрати.
     pub base: Option<Vec<KeyBind>>,
     pub fn_layer: Option<Vec<KeyBind>>,
     /// Записи, що обірвалися: що тепер у клавіатурі, невідомо.
     pub unsure: Vec<WriteKind>,
+}
+
+impl KeyboardDetails {
+    pub fn layer(&self, layer: Layer) -> Option<&Vec<KeyBind>> {
+        match layer {
+            Layer::Base => self.base.as_ref(),
+            Layer::Fn => self.fn_layer.as_ref(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -560,8 +593,22 @@ impl Details {
                     }
                 }
             }
-            (Details::Keyboard(to), Details::Keyboard(from)) if to.shown.is_empty() => {
-                to.shown.clone_from(&from.shown);
+            (Details::Keyboard(to), Details::Keyboard(from)) => {
+                if to.shown.is_empty() {
+                    to.shown.clone_from(&from.shown);
+                }
+                // Нечитана копія - це записане програмою, а не початкове.
+                if from.recalled {
+                    if !to.recalled {
+                        to.recalled = true;
+                        to.effect = from.effect;
+                        to.glow = from.glow;
+                        to.odd_light.clone_from(&from.odd_light);
+                    }
+                    put(&mut to.paint, &from.paint);
+                    put(&mut to.base, &from.base);
+                    put(&mut to.fn_layer, &from.fn_layer);
+                }
             }
             _ => {}
         }

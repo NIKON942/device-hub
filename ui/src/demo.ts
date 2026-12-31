@@ -67,7 +67,18 @@ const READY: Record<Kind, Omit<Device, "kind" | "link" | "error" | "readAt">> = 
     id: "0C45:800A",
     firmware: "1.10",
     battery: [],
-    details: { type: "keyboard", confirmed: true, effect: null, paint: null, glow: null, base: null, fnLayer: null, unsure: [] },
+    details: {
+      type: "keyboard",
+      confirmed: true,
+      recalled: true,
+      elsewhere: false,
+      effect: null,
+      paint: { colors: [], brightness: 5 },
+      glow: null,
+      base: [],
+      fnLayer: [],
+      unsure: [],
+    },
   },
 };
 
@@ -135,9 +146,9 @@ function changed(details: Details, change: Change): Details {
   if (details.type === "keyboard") {
     switch (change.type) {
       case "lighting":
-        return { ...details, effect: change.lighting, glow: "effect" };
+        return { ...details, effect: change.lighting, glow: "effect", elsewhere: false };
       case "paint":
-        return { ...details, paint: change.paint, glow: "paint" };
+        return { ...details, paint: change.paint, glow: "paint", elsewhere: false };
       case "keymap":
         return { ...details, [change.layer === "fn" ? "fnLayer" : "base"]: change.binds };
     }

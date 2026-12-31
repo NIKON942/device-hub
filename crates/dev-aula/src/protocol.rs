@@ -4,7 +4,7 @@
 //! дані закінчуються на `AA 55`. Донгл: кадри `команда, довжина, номер, 28 байтів, сума`, сеансу немає,
 //! кожен кадр пишеться одразу.
 
-use hub_core::change::FN_KEY;
+use hub_core::change::{FN_KEY, LAST_EFFECT, LIGHT_MAX};
 use hub_core::{ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, Lighting, Paint};
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -85,7 +85,7 @@ impl Stored {
 pub fn is_whole(block: &[u8], end: &Packet) -> bool {
     let sum: u32 = block.iter().map(|b| u32::from(*b)).sum();
     let told = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
-    (end[1], end[3]) == (END, 0x01) && (sum..=sum + 64 * 0xFF).contains(&told)
+    (end[1], end[3]) == (END, 0x01) && [sum, sum + 64 * 0xFF].contains(&told)
 }
 
 /// Прошивка з блоку `Stored::Info`. `None`, якщо це не AULA S75 Pro.
@@ -220,6 +220,147 @@ fn action(a: KeyAction) -> [u8; 4] {
             };
             [0x01, a, b, 0]
         }
+        KeyAction::Other { raw } => raw,
+    }
+}
+
+/// Дія з чотирьох байтів пам'яті. Усе, що не кодується назад точно так само, лишається сирим: запис
+/// шару поверне ці байти на місце.
+fn parsed(raw: [u8; 4]) -> KeyAction {
+    const CLICKS: [KeyClick; 8] = [
+        KeyClick::Left,
+        KeyClick::Right,
+        KeyClick::Middle,
+        KeyClick::Double,
+        KeyClick::ScrollUp,
+        KeyClick::ScrollDown,
+        KeyClick::Back,
+        KeyClick::Forward,
+    ];
+    let known = match raw {
+        [0x05, ..] => Some(KeyAction::Disabled),
+        [0x02, 0, 0, _] | [0x03, 0, 0, _] => None,
+        [0x02, modifiers, usage, _] => Some(KeyAction::Key { modifiers, usage }),
+        [0x03, low, high, _] => Some(KeyAction::Media {
+            usage: u16::from_le_bytes([low, high]),
+        }),
+        _ => CLICKS
+            .map(|click| KeyAction::Mouse { click })
+            .into_iter()
+            .find(|a| action(*a) == raw),
+    };
+    known
+        .filter(|a| action(*a) == raw)
+        .unwrap_or(KeyAction::Other { raw })
+}
+
+/// Чи блок на своєму місці: записаний закінчується міткою, у незаписаному немає нічого. Загублений
+/// пакет зсунув би призначення на інші, теж справжні клавіші.
+fn is_aligned(block: &[u8]) -> bool {
+    let blank = |b: u8| block.iter().all(|v| *v == b);
+    block.len() == BLOCK && (block.ends_with(&[0xAA, 0x55]) || blank(0) || blank(0xFF))
+}
+
+/// Чи це той самий шар: порядок і різні записи однієї дії нічого не міняють.
+pub fn same_binds(a: &[KeyBind], b: &[KeyBind]) -> bool {
+    let plain = |list: &[KeyBind]| {
+        let mut all: Vec<_> = list.iter().map(|b| (b.key, action(b.action))).collect();
+        all.sort_unstable();
+        all
+    };
+    plain(a) == plain(b)
+}
+
+/// Комірка, у яку нічого не записано: нулі або стерта пам'ять.
+fn is_blank(cell: &[u8]) -> bool {
+    cell == [0; 4] || cell == [0xFF; 4]
+}
+
+/// Комірки блоку за клавішами. `None`, якщо щось записано поза клавішами, які програма знає: такий
+/// блок не можна ні показати чесно, ні записати, нічого не втративши.
+fn cells(block: &[u8]) -> Option<Vec<(u8, u8, [u8; 4])>> {
+    let (all, []) = block.as_chunks::<4>() else {
+        return None;
+    };
+    // В останній комірці лежить кінцева мітка.
+    let (_, all) = all.split_last().filter(|_| is_aligned(block))?;
+    let mut found = vec![];
+    for (at, cell) in all.iter().enumerate().filter(|(_, c)| !is_blank(*c)) {
+        let (key, index) = layout().iter().find(|(_, i)| usize::from(*i) == at)?;
+        found.push((*key, *index, *cell));
+    }
+    found.sort_unstable();
+    Some(found)
+}
+
+/// Призначення з прочитаного шару.
+pub fn stored_binds(block: &[u8]) -> Option<Vec<KeyBind>> {
+    let bind = |(key, _, raw): (u8, u8, [u8; 4])| {
+        (key != FN_KEY).then(|| KeyBind {
+            key,
+            action: parsed(raw),
+        })
+    };
+    cells(block)?.into_iter().map(bind).collect()
+}
+
+/// Збережені кольори клавіш. Темних у списку немає.
+pub fn stored_colors(block: &[u8]) -> Option<Vec<KeyColor>> {
+    // Номер у кожної комірки свій, тож і "порожня" з номером - це темна клавіша.
+    let (all, []) = block.as_chunks::<4>() else {
+        return None;
+    };
+    if !is_aligned(block) {
+        return None;
+    }
+    let mut colors = vec![];
+    for (key, index) in layout() {
+        let cell = all[usize::from(*index)];
+        if is_blank(&cell) {
+            continue;
+        }
+        let [number, color @ ..] = cell;
+        if number != *index {
+            return None;
+        }
+        if color != [0; 3] {
+            colors.push(KeyColor { key: *key, color });
+        }
+    }
+    colors.sort_unstable_by_key(|c| c.key);
+    Some(colors)
+}
+
+/// Що з підсвітки збережено останнім.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glowing {
+    Effect(Lighting),
+    /// Власні кольори з цією яскравістю.
+    Paint(u8),
+    /// Ще не записували.
+    Nothing,
+    /// Незнайомий режим або значення: лише самі байти.
+    Odd([u8; 14]),
+}
+
+/// Підсвітка, останній раз записана з комп'ютера.
+pub fn stored_light(p: &Packet) -> Glowing {
+    if [0, 0xFF].iter().any(|b| p.iter().all(|v| v == b)) {
+        return Glowing::Nothing;
+    }
+    let l = Lighting {
+        mode: p[0],
+        color: [p[1], p[2], p[3]],
+        colorful: p[8] != 0,
+        brightness: p[9],
+        speed: p[10],
+        direction: p[11],
+    };
+    let sane = l.brightness <= LIGHT_MAX && l.speed <= LIGHT_MAX && l.direction <= 3;
+    match l.mode {
+        PAINT_MODE if sane => Glowing::Paint(l.brightness),
+        0..=LAST_EFFECT if sane => Glowing::Effect(l),
+        _ => Glowing::Odd(*p.first_chunk().expect("a packet")),
     }
 }
 
@@ -278,6 +419,11 @@ fn index(key: u8) -> Option<u8> {
     layout().iter().find(|(k, _)| *k == key).map(|(_, i)| *i)
 }
 
+#[cfg(test)]
+pub fn fn_index() -> u8 {
+    index(FN_KEY).expect("Fn")
+}
+
 /// HID usage клавіші та її місце в блоках. Для кольорів і призначень воно на S75 Pro однакове.
 fn layout() -> &'static [(u8, u8)] {
     #[derive(Deserialize)]
@@ -332,6 +478,106 @@ pub(crate) mod tests {
             .flat_map(Session::packets)
             .map(|p| hex(&p))
             .collect()
+    }
+
+    /// Записане драйвером AULA читається назад тим самим.
+    #[test]
+    fn stored_blocks_read_back_as_written() {
+        for (l, _) in cases::<Lighting>("effects") {
+            assert_eq!(stored_light(&effect(&l)[0].data[0]), Glowing::Effect(l));
+        }
+        for (p, _) in cases::<Paint>("paints") {
+            let sessions = paint(&p).unwrap();
+            let light = stored_light(&sessions[0].data[0]);
+            assert_eq!(light, Glowing::Paint(p.brightness));
+            let mut lit = p.colors.clone();
+            lit.retain(|c| c.color != [0; 3]);
+            lit.sort_by_key(|c| c.key);
+            assert_eq!(stored_colors(&sessions[1].data.concat()), Some(lit));
+        }
+        for (name, write) in [("base", Write::BaseKeys), ("fn", Write::FnKeys)] {
+            for (binds, _) in cases::<Vec<KeyBind>>(name) {
+                let block = keys(write, &binds).unwrap()[0].data.concat();
+                assert!(same_binds(&stored_binds(&block).unwrap(), &binds));
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_actions_keep_their_bytes() {
+        let index = |key| usize::from(super::index(key).unwrap()) * 4;
+        let mut block = [0xFF; BLOCK];
+        block[BLOCK - 2..].copy_from_slice(&[0xAA, 0x55]);
+        let odd = [
+            [6, 1, 2, 3],
+            [2, 0, 0, 0],
+            [3, 0, 0, 0],
+            [2, 1, 4, 9],
+            [5, 9, 0, 0],
+        ];
+        for (key, raw) in (4..).zip(odd) {
+            block[index(key)..][..4].copy_from_slice(&raw);
+        }
+        let binds = stored_binds(&block).unwrap();
+        let raw: Vec<_> = binds.iter().map(|b| b.action).collect();
+        assert_eq!(raw, odd.map(|raw| KeyAction::Other { raw }));
+        let again = keys(Write::FnKeys, &binds).unwrap()[0].data.concat();
+        for (key, raw) in (4..).zip(odd) {
+            assert_eq!(again[index(key)..][..4], raw);
+        }
+        // Записане на Fn або поза клавішами шару зберегти нічим, тож і писати поверх не можна.
+        let fn_cell = index(FN_KEY);
+        let free = (0..BLOCK / 4 - 1)
+            .find(|i| layout().iter().all(|(_, at)| usize::from(*at) != *i))
+            .unwrap();
+        for at in [fn_cell, free * 4] {
+            let mut block = [0; BLOCK];
+            block[at] = 2;
+            block[BLOCK - 2..].copy_from_slice(&[0xAA, 0x55]);
+            assert_eq!(stored_binds(&block), None);
+        }
+    }
+
+    /// Один пакет загубився, замість останнього прийшов стертий: клавіші з'їхали б на 16 місць.
+    #[test]
+    fn a_shifted_layer_is_not_trusted() {
+        let bind = KeyBind {
+            key: 0x2C,
+            action: KeyAction::Media { usage: 0xCD },
+        };
+        let good = keys(Write::FnKeys, &[bind]).unwrap()[0].data.concat();
+        assert!(stored_binds(&good).is_some());
+        for filler in [0, 0xFF] {
+            let mut shifted = good[64..].to_vec();
+            shifted.extend([filler; 64]);
+            assert_eq!(stored_binds(&shifted), None);
+        }
+        let mut late = vec![0x04, 0xF0, 0, 0x01];
+        late.resize(64, 0);
+        late.extend(&good[..BLOCK - 64]);
+        assert_eq!(stored_binds(&late), None);
+        // Сума - точна або зі стертим пакетом, а не будь-яка між ними.
+        let sum: u32 = good.iter().map(|b| u32::from(*b)).sum();
+        for (more, whole) in [(0, true), (0x3FC0, true), (255, false), (0x3FBF, false)] {
+            let mut end = command(END, 0);
+            end[3] = 1;
+            end[4..8].copy_from_slice(&(sum + more).to_le_bytes());
+            assert_eq!(is_whole(&good, &end), whole, "{more}");
+        }
+    }
+
+    #[test]
+    fn erased_memory_is_empty() {
+        for blank in [0, 0xFF] {
+            let block = [blank; BLOCK];
+            assert_eq!(stored_binds(&block), Some(vec![]));
+            assert_eq!(stored_colors(&block), Some(vec![]));
+        }
+        assert_eq!(stored_light(&[0xFF; 64]), Glowing::Nothing);
+        let mut odd = [0; 64];
+        odd[0] = 77;
+        assert!(matches!(stored_light(&odd), Glowing::Odd([77, 0, ..])));
+        assert_eq!(stored_binds(&[0; 64]), None);
     }
 
     #[test]

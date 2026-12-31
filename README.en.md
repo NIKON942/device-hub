@@ -41,6 +41,7 @@ Other models are not supported, even similar ones.
 - 19 lighting effects with an animated preview, brightness, speed, colour, direction
 - a separate colour for every key
 - key assignments in the base layer and with Fn: keys, media, mouse clicks
+- shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
 - everything is only a preview until you press "Apply", to spare the keyboard's memory
 
 ![Keyboard lighting](docs/images/en/keyboard.png)
@@ -168,7 +169,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 
 - Windows 11 x64 only, and only the three devices in the table.
 - The block works on the main monitor with a horizontal taskbar.
-- The keyboard does not report which effect and assignments it holds. The program shows what it wrote itself. Writing a key layer replaces the whole layer, including anything another program set.
+- Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. Macros made in another program are shown as "Other action" and stay in place.
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
 - The keyboard has no macros, screen, music lighting or side strip control yet. The strip next to Home/End cannot be controlled from a computer.

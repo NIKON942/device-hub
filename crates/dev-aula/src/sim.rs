@@ -34,16 +34,24 @@ pub struct Memory {
     pub flash: BTreeMap<u8, Vec<u8>>,
     /// Скільки разів писали у flash: пам'ять клавіатури зношується.
     pub writes: usize,
-    /// Скільки ще пакетів прийме кабель, перш ніж "відірветься".
+    /// Скільки ще пакетів запису прийме кабель, перш ніж "відірветься".
     pub cut_after: Option<usize>,
     /// Скільки разів поспіль відповісти "зайнята".
     pub busy: u8,
+    /// Те саме на команду читання пам'яті.
+    pub busy_reads: u8,
+    /// Запис підтвердити, але даних не змінити.
+    pub stuck: bool,
+    /// Підсвітку вимкнули на самій клавіатурі.
+    pub dark: bool,
     /// На "кінець" завжди відповідати "зайнята", хоч дані й збережено.
     pub vague_end: bool,
     /// Пропустити підтвердження читання й одразу віддати дані.
     pub hasty: bool,
     /// Сума прочитаного не збігається.
     pub garbled: bool,
+    /// Те саме, але лише після наступного запису.
+    pub garbled_after_write: bool,
     /// Прошивка не знає команд читання пам'яті.
     pub forgetful: bool,
     /// З донглом говорить інша клавіатура.
@@ -57,6 +65,7 @@ impl Memory {
     fn colors(&self) -> Vec<u8> {
         let light = self.flash.get(&(Write::Light as u8));
         let mut all: Vec<u8> = match light {
+            _ if self.dark => (0..BLOCK / 4).flat_map(|i| [i as u8, 0, 0, 0]).collect(),
             Some(l) if l[0] == 0x80 => {
                 let mut all = self.flash[&(Write::Colors as u8)].clone();
                 (0..BLOCK / 4 - 1).for_each(|i| all[i * 4] = i as u8);
@@ -99,7 +108,9 @@ impl Memory {
     }
 
     fn take(&mut self, p: &Packet) -> Result<(), ErrorCode> {
-        if let Some(left) = &mut self.cut_after {
+        let writing =
+            p[1] == BEGIN || matches!(self.step, Step::Begun | Step::Data(..) | Step::Saved);
+        if let Some(left) = self.cut_after.as_mut().filter(|_| writing) {
             *left = left.checked_sub(1).ok_or(ErrorCode::Io)?;
         }
         if let Step::Data(op, left) = self.step
@@ -111,7 +122,7 @@ impl Memory {
         }
         let mut reply = *p;
         reply[3] = 0x01;
-        if self.busy > 0 {
+        if self.busy > 0 && writing {
             self.busy -= 1;
             reply[3] = 0xFF;
             self.reply = Some(reply);
@@ -123,12 +134,13 @@ impl Memory {
             if p[8] != what.count() {
                 return Err(ErrorCode::BadReply);
             }
-            if self.forgetful {
+            if self.forgetful || self.busy_reads > 0 {
+                self.busy_reads = self.busy_reads.saturating_sub(1);
                 reply[3] = 0xFF;
             } else {
                 self.step = Step::Recalling(what, 0);
             }
-            self.reply = (self.forgetful || !self.hasty).then_some(reply);
+            self.reply = (reply[3] == 0xFF || !self.hasty).then_some(reply);
             return Ok(());
         }
         self.step = match (self.step, p[1], write) {
@@ -146,12 +158,18 @@ impl Memory {
                 if !self.incoming.ends_with(&[0xAA, 0x55]) {
                     return Err(ErrorCode::BadReply);
                 }
-                self.flash.insert(op, std::mem::take(&mut self.incoming));
+                let data = std::mem::take(&mut self.incoming);
+                if !self.stuck {
+                    self.flash.insert(op, data);
+                }
                 self.writes += 1;
                 Step::Saved
             }
             (Step::Saved, END, _) if self.vague_end => Step::Saved,
-            (Step::Saved, APPLY, _) => Step::Idle,
+            (Step::Saved, APPLY, _) => {
+                self.garbled |= std::mem::take(&mut self.garbled_after_write);
+                Step::Idle
+            }
             (Step::Idle, READ_COLORS, _) => Step::Reading(0),
             (Step::Reading(9), END, _) => Step::Idle,
             (Step::Recalling(what, n), END, _) if n == usize::from(what.count()) => {

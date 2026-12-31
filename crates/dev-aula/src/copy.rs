@@ -1,4 +1,5 @@
-//! Повна копія останнього записаного: клавіатура своїх налаштувань не повідомляє.
+//! Повна копія того, що в клавіатурі: прочитане через кабель і записане після того. Через донгл
+//! прочитати нічого не можна, тож там це єдине джерело.
 
 use hub_core::KeyboardDetails;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,13 @@ impl Copy {
         let file = folder.map(|f| f.join("keyboard.json"));
         let now = file.as_deref().and_then(load).unwrap_or_default();
         Self { file, now }
+    }
+
+    /// Прочитане з клавіатури. Без диска воно так само правдиве, а запис однаково зберігає копію сам.
+    pub fn learn(&mut self, now: KeyboardDetails) {
+        if now != self.now && self.save(now.clone()).is_err() {
+            self.now = now;
+        }
     }
 
     /// Спершу на диск, потім у пам'ять: інакше після збою вони б розійшлися.
