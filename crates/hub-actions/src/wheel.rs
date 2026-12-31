@@ -12,6 +12,10 @@ const PLAY: u16 = 0xB3;
 const LEFT: u16 = 0x25;
 const RIGHT: u16 = 0x27;
 const S: u16 = 0x53;
+pub fn is_volume(key: u16) -> bool {
+    matches!(key, MUTE | DOWN | UP)
+}
+
 /// Нікому не призначена клавіша. Натиснута разом з Alt, вона не дає йому відкрити меню програми,
 /// коли його відпустять.
 pub const MASK: u16 = 0xE8;

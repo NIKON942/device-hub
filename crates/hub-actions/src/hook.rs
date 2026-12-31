@@ -1,7 +1,7 @@
 //! Перехоплення клавіш у Windows. Окремий потік лише вирішує, ще один виконує дії: доки
 //! перехоплення не відповіло, стоїть увесь ввід системи.
 
-use crate::wheel::{Decider, Job, Verdict, strokes};
+use crate::wheel::{Decider, Job, Verdict, is_volume, strokes};
 use hub_core::settings::Wheel;
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -13,6 +13,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Позначка на клавішах, які натиснула ця програма ("DHub").
+const OURS: usize = 0x4448_7562;
 
 thread_local! {
     static LISTENER: RefCell<Option<(Decider, Sender<Job>)>> = const { RefCell::new(None) };
@@ -76,8 +79,12 @@ unsafe extern "system" fn on_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: для HC_ACTION Windows дає вказівник на цю структуру, чинний до кінця виклику.
         let key = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        // Натиснуте програмами, зокрема нами, не чіпаємо.
-        if !key.flags.contains(LLKHF_INJECTED) && decide(key.vkCode as u16, wp.0 as u32) {
+        let code = key.vkCode as u16;
+        // Своє не чіпаємо ніколи. Чуже - теж, крім гучності: справжні мультимедійні клавіші, а з
+        // ними й коліщатко, Windows позначає так само, як натиснуті програмою.
+        let skip =
+            key.dwExtraInfo == OURS || key.flags.contains(LLKHF_INJECTED) && !is_volume(code);
+        if !skip && decide(code, wp.0 as u32) {
             return LRESULT(1);
         }
     }
@@ -116,6 +123,10 @@ fn work(inbox: &Receiver<Job>) {
 
 /// Одним викликом: між цими клавішами Windows не вставить натиснутих власником.
 fn send(strokes: &[(u16, bool)]) {
+    send_as(strokes, OURS);
+}
+
+fn send_as(strokes: &[(u16, bool)], mark: usize) {
     let input = |&(key, down): &(u16, bool)| {
         let mut flags = KEYBD_EVENT_FLAGS(0);
         // Стрілки, медіа, Win, праві Ctrl та Alt.
@@ -131,6 +142,7 @@ fn send(strokes: &[(u16, bool)]) {
                 ki: KEYBDINPUT {
                     wVk: VIRTUAL_KEY(key),
                     dwFlags: flags,
+                    dwExtraInfo: mark,
                     ..Default::default()
                 },
             },
@@ -157,6 +169,31 @@ mod tests {
         }
         // Межа Windows - сотні мілісекунд на одну клавішу; тут запас у тисячі разів.
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Windows подає коліщатко як натиснуте програмою. Перехоплення має його забрати, а таку саму
+    /// клавішу від нас самих - пропустити. Дія "Нічого", тож гучність не змінюється.
+    #[test]
+    #[ignore = "на мить ставить справжнє перехоплення клавіш"]
+    fn injected_volume_is_taken_but_not_our_own() {
+        let _hook = Hook::start(Wheel {
+            turn: TurnAction::Nothing,
+            press: PressAction::Nothing,
+            alt_turn: TurnAction::Nothing,
+            ctrl_alt_turn: TurnAction::Nothing,
+            ..Wheel::default()
+        })
+        .expect("hook");
+        // SAFETY: функція без вказівників.
+        let is_down = |key: u16| unsafe { GetAsyncKeyState(key.into()) } < 0;
+        send_as(&[(UP, true)], 0);
+        let passed = is_down(UP);
+        send_as(&[(UP, false)], 0);
+        assert!(!passed, "volume went through");
+        send_as(&[(MASK, true)], OURS);
+        let ours = is_down(MASK);
+        send_as(&[(MASK, false)], OURS);
+        assert!(ours, "our own key was taken");
     }
 
     /// Справжнє перехоплення на цьому комп'ютері: `cargo test -p hub-actions --release -- --ignored
