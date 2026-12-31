@@ -95,6 +95,8 @@ export async function open(file: File): Promise<Source> {
   if (typeof ImageDecoder === "undefined" || !(await ImageDecoder.isTypeSupported(file.type))) return still(file);
   const decoder = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type });
   try {
+    // Саме в такому порядку: без `ready` WebView2 ще не знає доріжок, і гіфка здається однією картинкою.
+    await decoder.tracks.ready;
     await decoder.completed;
     const count = decoder.tracks.selectedTrack?.frameCount ?? 1;
     if (count <= 1) return await still(file);

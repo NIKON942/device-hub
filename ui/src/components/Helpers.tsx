@@ -42,7 +42,7 @@ function Editor({ snapshot, set, pick, draft, edit }: { snapshot: Snapshot; set:
   };
   return (
     <>
-      {button && <Note>{t("helper.for", { button: t(`mouse.button.${button}`) })}</Note>}
+      {button && <Row label={t("helper.for", { button: t(`mouse.button.${button}`) })}>{null}</Row>}
       {action.type === "macro" ? (
         <>
           <MacroEditor macro={action.macro} edit={(macro) => put({ ...action, macro })} />
