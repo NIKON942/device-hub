@@ -474,7 +474,8 @@
     stroke: var(--accent);
     stroke-width: 3;
   }
-  .pick g:focus-visible {
+  /* Саме :focus: для SVG WebView2 малює власну рамку й після кліку мишею, коли :focus-visible не діє. */
+  .pick g:focus {
     outline: none;
   }
   .pick g:focus-visible > .zone {

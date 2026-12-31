@@ -1,101 +1,101 @@
 # Device Hub
 
-Українська | [English](README.en.md)
+[Українська](README.md) | English
 
-Одна програма для Windows 11 замість кількох фірмових: миша Razer, навушники OPPO та клавіатура AULA в одному вікні, зі спільним виглядом і зарядом просто на панелі завдань. Працює без облікових записів, реклами й телеметрії: в інтернет програма не звертається.
+One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and an AULA keyboard in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program does not go online.
 
-![Головна сторінка](docs/images/uk/devices.png)
+![Home page](docs/images/en/devices.png)
 
-> **Стан: рання версія.** Функції нижче написано й перевірено на імітації пристроїв. На справжніх пристроях перевірено лише те, що вказано в таблиці, на одному екземплярі кожного. Дії, яких ти ще не підтверджував, програма позначає словами "запис ще не перевірено" і питає згоди перед першим записом.
+> **Status: early version.** The features below are written and tested with simulated devices. On real devices, only what the table lists has been tested, on one unit of each. The program marks actions you have not confirmed yet as unverified and asks before the first write.
 
-## Підтримувані пристрої
+## Supported devices
 
-| Пристрій | З'єднання | Перевірено на пристрої |
+| Device | Connection | Tested on the device |
 |---|---|---|
-| Миша Razer DeathAdder V2 X HyperSpeed | донгл 2.4 ГГц; через Bluetooth лише заряд | через донгл: налаштування й кнопки |
-| Навушники OPPO Enco Air2 Pro | Bluetooth | налаштування; пошук звуком ще ні |
-| Клавіатура AULA S75 Pro | кабель або донгл 2.4 ГГц; через Bluetooth лише заряд | кабелем: ефекти, кольори клавіш, призначення з Fn; основний шар і донгл ще ні |
+| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | over the dongle: settings and buttons |
+| OPPO Enco Air2 Pro earbuds | Bluetooth | settings; find sound not yet |
+| AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | over the cable: effects, key colours, assignments with Fn; the base layer and the dongle not yet |
 
-Інші моделі не підтримуються, навіть схожі.
+Other models are not supported, even similar ones.
 
-## Що вміє
+## Features
 
-**Миша**
-- призначення семи кнопок: кліки, комбінації клавіш, медіа, DPI
-- до п'яти рівнів DPI, окремо по X та Y
-- частота опитування, час до засинання, поріг низького заряду
-- макроси й запуск програм кнопкою: миша надсилає F13-F24, а решту робить запущена програма (ще не перевірено на миші)
-- повернення кнопок, які були до першої зміни
+**Mouse**
+- assign seven buttons: clicks, key combinations, media, DPI
+- up to five DPI stages, X and Y separately
+- polling rate, sleep time, low battery threshold
+- macros and launching programs with a button: the mouse sends F13-F24 and the running program does the rest (not tested on the mouse yet)
+- restore the buttons as they were before the first change
 
-![Миша](docs/images/uk/mouse.png)
+![Mouse](docs/images/en/mouse.png)
 
-**Навушники**
-- підключення й відключення, звук Windows на них
-- режим шуму та режими, які перемикає утримання
-- еквалайзер, жести, пауза при вийманні, низька затримка (експеримент)
-- пошук гучним звуком із захистом: не вмикається, якщо навушник у вусі
-- гарячі клавіші для підключення й режиму шуму, типово не задані
+**Earbuds**
+- connect and disconnect, send Windows sound to them
+- noise mode, and the modes a long press switches between
+- equalizer, gestures, pause when taken out, low latency (experimental)
+- find by a loud sound, with a safeguard: it will not start while an earbud is worn
+- hotkeys for connecting and for the noise mode, not set by default
 
-![Навушники](docs/images/uk/buds.png)
+![Earbuds](docs/images/en/buds.png)
 
-**Клавіатура**
-- 19 ефектів підсвітки з рухомим переглядом, яскравість, швидкість, колір, напрям
-- власний колір кожної клавіші
-- призначення клавіш у звичайному шарі та разом із Fn: клавіші, медіа, кліки миші
-- показує призначення, кольори й ефект, які вже є в клавіатурі, зокрема зроблені іншою програмою, а після запису звіряє їх
-- макроси: запис натискань, редагування кроків і пауз, повтори, призначення на клавішу (ще не перевірено на клавіатурі)
-- картинка або гіфка на екран клавіатури: обрізання, перегляд, розмір і перебіг запису; час на екрані з комп'ютера (ще не перевірено на клавіатурі)
-- жива підсвітка: під музику, п'ять анімацій, гасіння клавіш із монітором і під час блокування; пам'ять не зношує, потрібні кабель і запущена програма (ще не перевірено на клавіатурі)
-- не пропускає Alt + F4 або Win і Alt + Tab, змінює час засинання та захист від подвійних натискань (ще не перевірено на клавіатурі)
-- зберігає все з клавіатури у файл і відкриває його як перегляд, скидає клавіатуру до заводського стану з окремим підтвердженням (скидання ще не перевірено)
-- дії коліщатка: гучність, скріншот, треки, віртуальні робочі столи, стрілки, горизонтальне прокручування; типово вимкнені
-- підсвітка й призначення спершу лише переглядаються, а записуються тільки кнопкою «Застосувати», щоб не зношувати пам'ять клавіатури
+**Keyboard**
+- 19 lighting effects with an animated preview, brightness, speed, colour, direction
+- a separate colour for every key
+- key assignments in the base layer and with Fn: keys, media, mouse clicks
+- shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
+- macros: record key presses, edit steps and pauses, repeat them, assign them to a key (not tested on the keyboard yet)
+- a picture or GIF on the keyboard screen: cropping, preview, size and write progress; the screen clock set from the computer (not tested on the keyboard yet)
+- live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (not tested on the keyboard yet)
+- blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (not tested on the keyboard yet)
+- saves everything from the keyboard to a file and opens it as a preview, resets the keyboard to factory state after a separate confirmation (reset not tested yet)
+- wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
+- lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
 
-![Підсвітка клавіатури](docs/images/uk/keyboard.png)
+![Keyboard lighting](docs/images/en/keyboard.png)
 
-![Призначення клавіш](docs/images/uk/keys.png)
+![Key assignments](docs/images/en/keys.png)
 
-**Програма**
-- блок на панелі завдань із зарядом навушників і миші, значок у треї, сповіщення про низький заряд
-- спливна панель: ти вибираєш пристрої, їхній порядок, дані та кнопки; типово лише заряд
-- три світлі й три темні теми, окремо для світлої та темної Windows, і власні теми з переглядом наживо та попередженням про поганий контраст
-- українська та англійська, перемикання без перезапуску
-- керування з клавіатури: Tab, стрілки, Ctrl + 1-5 для сторінок, Ctrl + Tab для вкладок, Ctrl + ↓ і ↑ для параметрів
-- ширину бічної панелі можна змінити, програма її запам'ятовує
+**Program**
+- a taskbar block with the earbuds and mouse battery, a tray icon, low battery notifications
+- a popup where you choose the devices, their order, data and buttons; only battery levels by default
+- three light and three dark themes, chosen separately for light and dark Windows, plus your own themes with a live preview and a warning about poor contrast
+- Ukrainian and English, switched without a restart
+- keyboard control: Tab, arrows, Ctrl + 1-5 for pages, Ctrl + Tab for tabs, Ctrl + ↓ and ↑ for settings
+- the side panel width can be changed and is remembered
 
-![Спливна панель](docs/images/uk/popup.png)
+![Popup](docs/images/en/popup.png)
 
-![Теми](docs/images/uk/themes.png)
+![Themes](docs/images/en/themes.png)
 
-Усі знімки зроблено з імітацією пристроїв.
+All screenshots were taken with simulated devices.
 
-## Встановлення
+## Installation
 
-Готових збірок поки немає, програму треба [зібрати з коду](#збірка-з-коду). Встановлювати не потрібно: це один файл `device-hub.exe`. Потрібні Windows 11 x64 та WebView2, який у Windows 11 уже є.
+There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). Nothing needs installing: it is a single `device-hub.exe`. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
 
-Щоб видалити програму, вимкни в її налаштуваннях запуск разом із Windows, вийди з неї через меню в треї, видали файл і папку `%APPDATA%\DeviceHub`.
+To remove the program, turn off starting with Windows in its settings, quit it from the tray menu, then delete the file and the `%APPDATA%\DeviceHub` folder.
 
-## Використання
+## Usage
 
-1. Закрий програми, які керують тими самими пристроями: Razer Synapse, AULA Toolkit та інші. Якщо Device Hub помітить таку програму, то попередить, але сам її не закриє.
-2. Запусти `device-hub.exe`. Відкриється вікно, на панелі завдань з'явиться блок, у треї - значок.
-3. Клік по блоку відкриває спливну панель, правий клік - меню. Блок можна перетягнути.
-4. Закрите вікно не завершує програму. Вийти можна через меню блока або значка.
+1. Close the programs that control the same devices: Razer Synapse, AULA Toolkit and others. If Device Hub notices one, it warns you but does not close it.
+2. Start `device-hub.exe`. A window opens, a block appears on the taskbar and an icon in the tray.
+3. Click the block for the popup, right-click it for the menu. The block can be dragged.
+4. Closing the window does not quit the program. Quit from the menu of the block or the icon.
 
-Змінювати клавіатуру можна через кабель і через донгл. Перший раз під'єднай її кабелем: такий самий донгл мають інші клавіатури, тому доти програма не звертається до неї через донгл. Через Bluetooth миша й клавіатура налаштувань не приймають, видно лише заряд.
+The keyboard can be changed over the cable and over the dongle. Connect it with the cable the first time: other keyboards use the same dongle, so until then the program does not talk to it over the dongle. Over Bluetooth the mouse and keyboard do not accept settings, only the battery level is shown.
 
-Налаштування миші, навушників і клавіатури зберігаються в самих пристроях і діють без програми. Блок, сповіщення, гарячі клавіші, дії коліщатка, макроси й запуск програм кнопками миші, жива підсвітка та підключення навушників потребують запущеної програми. Налаштування програми лежать у `%APPDATA%\DeviceHub`.
+Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys, wheel actions, mouse button macros and launching, live lighting and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
 
-### Як захищено пристрої
+### How the devices are protected
 
-- Перед першим записом кожного типу програма питає згоди.
-- До першого запису зберігаються початкові значення, які пристрій уміє віддати.
-- Після запису значення перечитується, якщо це можливо. Чого пристрій не підтвердив, те не вважається застосованим.
-- Прошивку програма не чіпає взагалі.
+- The program asks for consent before the first write of each kind.
+- Before the first write it saves the original values the device is able to report.
+- After a write the value is read back where possible. What the device has not confirmed is not treated as applied.
+- The program never touches firmware.
 
-## Спробувати без пристроїв
+## Try it without devices
 
-З імітацією програма не звертається до справжніх пристроїв і має окремі налаштування:
+With simulation the program never talks to real devices and keeps separate settings:
 
 ```powershell
 $env:HUB_SIM = 'mouse,keyboard,buds'
@@ -105,18 +105,18 @@ $env:HUB_SIM = 'mouse,keyboard,buds'
 ./target/release/device-hub.exe
 ```
 
-Стан кожного пристрою змінюється внизу сторінки «Налаштування». Його можна задати й одразу, наприклад `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`, `bluetooth`. Повернутися до справжніх пристроїв:
+The state of each device can be changed at the bottom of the Settings page. It can also be set at once, for example `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`, `bluetooth`. To return to real devices:
 
 ```powershell
 Remove-Item Env:HUB_SIM
 ```
 
-## Збірка з коду
+## Building from source
 
-Потрібні:
-- Rust через [rustup](https://rustup.rs), версію задає `rust-toolchain.toml`
-- Build Tools for Visual Studio 2022 з компонентами MSVC x64/x86 та Windows 11 SDK
-- Node.js 22 і npm
+You need:
+- Rust via [rustup](https://rustup.rs), the version is set in `rust-toolchain.toml`
+- Build Tools for Visual Studio 2022 with the MSVC x64/x86 and Windows 11 SDK components
+- Node.js 22 and npm
 
 ```powershell
 npm install
@@ -126,13 +126,13 @@ npm install
 npm run tauri build -- --no-bundle
 ```
 
-Результат: `target/release/device-hub.exe`. Для розробки, з оновленням інтерфейсу на льоту:
+The result is `target/release/device-hub.exe`. For development, with the interface updating on the fly:
 
 ```powershell
 npm run tauri dev
 ```
 
-Перевірки:
+Checks:
 
 ```powershell
 cargo test --workspace
@@ -154,52 +154,52 @@ npm run typecheck --workspace ui
 npm test --workspace ui
 ```
 
-Діагностика в терміналі. Обидві команди лише читають, `probe` ще й показує журнал обміну:
+Diagnostics in the terminal. Both commands only read, and `probe` also prints the exchange log:
 
 ```powershell
-cargo run -p hub-cli -- status
+cargo run -p hub-cli -- status --lang en
 ```
 
 ```powershell
-cargo run -p hub-cli -- probe
+cargo run -p hub-cli -- probe --lang en
 ```
 
-Журнал може містити серійний номер миші. Прибери його, перш ніж комусь показувати.
+The log may contain the mouse's serial number. Remove it before showing the log to anyone.
 
-| Шлях | Вміст |
+| Path | Contents |
 |---|---|
-| `crates` | спільне ядро, протоколи миші, навушників і клавіатури, діагностика |
-| `app` | вікно, трей, блок на панелі завдань |
-| `ui` | інтерфейс |
-| `themes`, `layouts`, `locales` | теми, розташування кнопок, тексти: лише дані |
-| `vendor` | запозичений код і джерела для звірки |
+| `crates` | shared core, mouse, earbuds and keyboard protocols, diagnostics |
+| `app` | window, tray, taskbar block |
+| `ui` | interface |
+| `themes`, `layouts`, `locales` | themes, button layouts, texts: data only |
+| `vendor` | borrowed code and sources used for reference |
 
-## Обмеження
+## Limitations
 
-- Лише Windows 11 x64 і лише три пристрої з таблиці.
-- Блок працює на головному моніторі з горизонтальною панеллю завдань.
-- Призначення, кольори й ефект програма читає з клавіатури лише через кабель. Якщо підсвітку перемкнути на самій клавіатурі, її режим програма не дізнається, лише скаже, коли помітить, що він інший. Клавіша з макросом у режимі, якого програма не вмикає, показується як «Інша дія» і лишається, якою була.
-- Windows не розрізняє, з якої клавіатури прийшла клавіша гучності, тому дії коліщатка стосуються й інших клавіатур, поки S75 Pro під'єднано. Як натискання коліщатка діє і F10.
-- Перегляд ефектів приблизний.
-- Через донгл клавіатура підтверджує лише те, що отримала дані. Прочитати їх назад не можна.
-- Для клавіатури ще немає керування боковою стрічкою. Стрічкою біля Home/End з комп'ютера керувати не можна.
-- Оновлень програма не шукає.
-- Макроси клавіатури відтворюються задану кількість разів. Режими «перемикач» і «поки тримають» не ввімкнено: джерела описують їх по-різному.
-- Win і Alt + Tab клавіатура блокує лише разом.
-- Час на екрані клавіатури ставиться тільки кнопкою, а не сам при під'єднанні: команда може зупинити гіфку.
-- Макроси й запуск програм кнопками миші працюють, лише доки програма запущена: миша надсилає F13-F24, решту робить програма.
-- Перед записом у пам'ять клавіатури жива підсвітка зупиняється приблизно на 5 секунд, щоб запис не зіпсував дані.
+- Windows 11 x64 only, and only the three devices in the table.
+- The block works on the main monitor with a horizontal taskbar.
+- Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. A key with a macro in a mode the program does not enable is shown as "Other action" and stays as it was.
+- Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
+- The effect preview is approximate.
+- Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
+- The keyboard has no side strip control yet. The strip next to Home/End cannot be controlled from a computer.
+- The program does not look for updates.
+- Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
+- The keyboard blocks Win and Alt + Tab only together.
+- The time on the keyboard screen is set only with a button, not on connection: the command may stop a GIF.
+- Mouse button macros and program launching work only while the program is running: the mouse sends F13-F24 and the program does the rest.
+- Before writing to the keyboard memory, live lighting pauses for about 5 seconds so that the write does not damage the data.
 
-## Подяки
+## Credits
 
-Протоколи й частини коду взято з відкритих проєктів:
-- [OpenRazer](https://github.com/openrazer/openrazer), [open-rzr](https://github.com/aspidovss/open-rzr), [freenapse](https://github.com/MatthewSaintBull/freenapse), [openrazer-win](https://github.com/Ar4ikov/openrazer-win) - миша
-- [QuickBuds](https://github.com/spizganed/QuickBuds), [EncoDeck](https://github.com/TIANLI0/EncoDeck) - навушники
-- [AULA Toolkit](https://github.com/livvaa/AulaToolkit), [aula-s75-pro-web-driver](https://github.com/tahmidxp96/aula-s75-pro-web-driver), [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) - клавіатура
-- шрифт [Onest](https://github.com/googlefonts/onest)
+Protocols and parts of the code come from open projects:
+- [OpenRazer](https://github.com/openrazer/openrazer), [open-rzr](https://github.com/aspidovss/open-rzr), [freenapse](https://github.com/MatthewSaintBull/freenapse), [openrazer-win](https://github.com/Ar4ikov/openrazer-win) - mouse
+- [QuickBuds](https://github.com/spizganed/QuickBuds), [EncoDeck](https://github.com/TIANLI0/EncoDeck) - earbuds
+- [AULA Toolkit](https://github.com/livvaa/AulaToolkit), [aula-s75-pro-web-driver](https://github.com/tahmidxp96/aula-s75-pro-web-driver), [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) - keyboard
+- the [Onest](https://github.com/googlefonts/onest) typeface
 
-Що саме й під якою ліцензією: [THIRD_PARTY.md](THIRD_PARTY.md).
+What exactly and under which licence: [THIRD_PARTY.md](THIRD_PARTY.md).
 
-## Ліцензія
+## Licence
 
-[GPL-3.0](LICENSE). Проєкт неофіційний, не пов'язаний із Razer, OPPO чи AULA й не схвалений ними. Назви належать їхнім власникам і вжиті лише для позначення сумісності. Програма надається без жодних гарантій.
+[GPL-3.0](LICENSE). This is an unofficial project, not affiliated with or endorsed by Razer, OPPO or AULA. The names belong to their owners and are used only to describe compatibility. The program comes with no warranty.
