@@ -527,14 +527,17 @@ impl Shell {
         }
         for helper in wanted {
             // З усіма модифікаторами: їх може тримати власник або сам макрос, який треба спинити.
-            let done = (0..16).all(|held| {
+            // Комбінації з Win частково зайняла сама Windows 11 (Win + F24), кнопці миші це не заважає.
+            let mut done = true;
+            for held in 0..16 {
                 let id = HELPER * (held + 1) + i32::from(helper.key);
-                let flags = MOD_NOREPEAT | HOT_KEY_MODIFIERS(held as u32);
+                let held = HOT_KEY_MODIFIERS(held as u32);
                 // SAFETY: вікно наше.
-                helper.virtual_key().is_some_and(|code| unsafe {
-                    RegisterHotKey(Some(self.block), id, flags, code.into()).is_ok()
-                })
-            });
+                let ours = helper.virtual_key().is_some_and(|code| unsafe {
+                    RegisterHotKey(Some(self.block), id, MOD_NOREPEAT | held, code.into()).is_ok()
+                });
+                done &= ours || held.contains(MOD_WIN);
+            }
             if !done {
                 taken.push(helper.key);
             }
