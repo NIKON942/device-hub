@@ -8,6 +8,7 @@ import { demo, IDS, scenarios } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
 import { neighbour } from "./keys";
+import { exported, fitting, imported, lost, pending } from "./backup";
 import { bytes, fromPresses, isSound, move, remove, replaceKey } from "./macros";
 import ice from "../../themes/ice.json";
 import lilac from "../../themes/lilac.json";
@@ -598,6 +599,93 @@ test("макроси: чужі видно, а непрочитані замін�
   tab(uk["tab.macros"]);
   expect(screen.getByText(uk["macro.unknown"])).toBeTruthy();
   expect(screen.getByText(uk["macro.new"]).matches(":disabled")).toBe(true);
+});
+
+test("параметри: одна зміна, один запис", async () => {
+  const apply = await keyboard("keyboardOptions");
+  tab(uk["tab.options"]);
+  fireEvent.click(screen.getByRole("switch", { name: uk["options.windows"] }));
+  fireEvent.change(screen.getByLabelText(uk["options.sleep"]), { target: { value: "2" } });
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  await screen.findByText(uk["keyboard.stored"]);
+  expect(apply.mock.calls.map((c) => c[1])).toEqual([{ type: "keyboardOptions", lockWindows: true, lockAltF4: false, sleep: 2, response: 1 }]);
+});
+
+test("параметри: ще не записане треба вибрати самому", async () => {
+  await stored({ options: { lockWindows: null, lockAltF4: false, sleep: 255, response: 255 } });
+  tab(uk["tab.options"]);
+  expect(chosen(uk["options.windows"])).toBe(uk["options.one"]);
+  choose(uk["options.windows"], uk["options.both"]);
+  expect(screen.getByRole("switch", { name: uk["options.windows"] }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(uk["action.apply"]).matches(":disabled")).toBe(true);
+});
+
+test("скидання питає щоразу й каже, що зникне", async () => {
+  const apply = await keyboard("keyboardReset");
+  tab(uk["tab.options"]);
+  fireEvent.click(screen.getByText(uk["reset.do"]));
+  expect(screen.getByRole("alertdialog").textContent).toContain("Зникнуть призначення обох шарів, усі макроси");
+  expect(document.activeElement?.textContent).toBe(uk["action.cancel"]);
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(uk["consent.reset.yes"]));
+  await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+  expect(apply.mock.calls[0]!.slice(1, 3)).toEqual([{ type: "resetKeyboard" }, true]);
+});
+
+test("файл клавіатури відкривається як перегляд і нічого не пише", async () => {
+  const apply = await keyboard("keyboardMacros");
+  tab(uk["tab.options"]);
+  const file = JSON.stringify({ format: "device-hub-keyboard", version: 1, macros: [{ name: "Привіт", steps: [{ type: "down", key: 4 }, { type: "up", key: 4 }], repeat: 1 }], fnLayer: [{ key: 4, action: { type: "macro", index: 0 } }] });
+  const input = document.querySelector("input[type=file]")!;
+  fireEvent.change(input, { target: { files: [{ text: async () => file }] } });
+  expect(await screen.findByText(/Макроси, Клавіші \(З Fn\)/)).toBeTruthy();
+  expect(apply).not.toHaveBeenCalled();
+  tab(uk["tab.macros"]);
+  expect((screen.getByLabelText(uk["macro.name"]) as HTMLInputElement).value).toBe("Привіт");
+  tab(uk["tab.options"]);
+  fireEvent.change(input.isConnected ? input : document.querySelector("input[type=file]")!, { target: { files: [{ text: async () => "{}" }] } });
+  expect(await screen.findByText(uk["backup.bad"])).toBeTruthy();
+});
+
+test("файл клавіатури: туди й назад, а чуже й зіпсоване не береться", async () => {
+  const d = (await demo().snapshot()).devices.find((x) => x.kind === "keyboard")!.details as KeyboardDetails;
+  const other = { key: 5, action: { type: "other" as const, raw: [6, 0, 3, 1] as [number, number, number, number] } };
+  const own: KeyboardDetails = { ...d, fnLayer: [other], macros: [{ name: "", steps: [{ type: "down", key: 9 }], repeat: 1 }], paint: { colors: [{ key: 4, color: [1, 2, 3] }], brightness: 4 } };
+  const file = imported(exported(own))!;
+  expect(file).toMatchObject({ fnLayer: own.fnLayer, macros: own.macros, paint: own.paint, options: own.options });
+  // На тій самій клавіатурі незрозуміле лишається на місці, а на іншій його не вигадуємо.
+  expect(fitting(file, own)).toEqual({ backup: file, skipped: 0 });
+  const there = fitting(file, { ...d, fnLayer: [], macros: [] });
+  expect([there.skipped, there.backup.fnLayer, there.backup.macros![0]!.steps]).toEqual([2, [], []]);
+  // Параметри, яких ще не записували, файл не псують.
+  const blank = { ...own, options: { ...own.options!, sleep: 255, response: 255 } };
+  expect(imported(exported(blank))).toMatchObject({ options: null, base: own.base });
+  expect([lost(blank), lost({ ...own, options: { ...own.options!, response: 9 } }), lost({ ...own, fnLayer: [] })]).toEqual([2, 3, 1]);
+  for (const bad of ["", "[]", '{"format":"x"}', JSON.stringify({ ...JSON.parse(exported(own)), options: { ...own.options, sleep: 9 } }), JSON.stringify({ ...JSON.parse(exported(own)), base: [other, other] })])
+    expect(imported(bad)).toBeNull();
+});
+
+test("файл клавіатури: ефект застосовують після кольорів, навіть якщо він той самий", async () => {
+  const d = (await demo().snapshot()).devices.find((x) => x.kind === "keyboard")!.details as KeyboardDetails;
+  const paint = { colors: [{ key: 4, color: [1, 2, 3] as [number, number, number] }], brightness: 4 };
+  const effect = { mode: 1, color: [9, 9, 9] as [number, number, number], colorful: false, brightness: 5, speed: 3, direction: 0 };
+  const lit: KeyboardDetails = { ...d, glow: "effect", effect, paint };
+  expect(pending(imported(exported(lit))!, lit)).toEqual([]);
+  expect(pending(imported(exported(lit))!, { ...lit, paint: null })).toEqual(["paint", "lighting"]);
+  // Скидання вмикає веселку, а кольорів не стирає: увімкнути їх усе одно треба.
+  const painted: KeyboardDetails = { ...lit, glow: "paint" };
+  expect(pending(imported(exported(painted))!, lit)).toEqual(["paint"]);
+});
+
+test("власні кольори не губить чернетку ефекту", async () => {
+  await keyboard("keyboardLight", "keyboardPaint");
+  fireEvent.click(screen.getByText(uk["effect.7"]));
+  tab(uk["tab.paint"]);
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  await screen.findByText(uk["keyboard.stored"]);
+  tab(uk["tab.light"]);
+  expect(screen.getByText(uk["effect.7"]).getAttribute("aria-pressed")).toBe("true");
 });
 
 test("кроки макросу: пари, паузи й пам'ять", () => {

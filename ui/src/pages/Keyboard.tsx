@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyClick, Layer, Lighting, Macro, Paint, Snapshot, WriteKind } from "../api";
+import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyboardOptions, KeyClick, Layer, Lighting, Macro, Paint, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
 import { Colors, Note, Range, Row, Segments, Select, Switch, Unverified } from "../components/controls";
 import { KeyboardPicture } from "../components/KeyboardPicture";
@@ -9,8 +9,10 @@ import { comboName, hex } from "../hid";
 import { type Key, useText } from "../i18n";
 import { Macros } from "./Macros";
 import { MEDIA } from "./Mouse";
+import { Options } from "./Options";
 
-export type KeyboardTab = "light" | "paint" | "keys" | "macros";
+export const KEYBOARD_TABS = ["light", "paint", "keys", "macros", "options"] as const;
+export type KeyboardTab = (typeof KEYBOARD_TABS)[number];
 
 /** Типовий ефект клавіатури після скидання (AULA Toolkit, `resetKeyboard`). */
 const LIGHT: Lighting = { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 };
@@ -356,16 +358,18 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   const [light, setLight] = useState<Lighting | null>(null);
   const [paint, setPaint] = useState<Paint | null>(null);
   const [macros, setMacros] = useState<Macro[] | null>(null);
+  const [options, setOptions] = useState<KeyboardOptions | null>(null);
   const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
   const d = device.details;
   // Чернетку робили поверх того, чого в клавіатурі вже немає: застосована, вона мовчки стерла б нове.
-  const stored = d?.type === "keyboard" ? { light: plain([d.effect, d.glow]), paint: plain(d.paint), base: plain(d.base), fn: plain(d.fnLayer), macros: plain(d.macros) } : null;
+  const stored = d?.type === "keyboard" ? { light: plain(d.effect), paint: plain(d.paint), base: plain(d.base), fn: plain(d.fnLayer), macros: plain(d.macros), options: plain(d.options) } : null;
   const [seen, setSeen] = useState(stored);
   if (stored && !same(stored, seen)) {
     setSeen(stored);
     if (seen && stored.light !== seen.light) setLight(null);
     if (seen && stored.paint !== seen.paint) setPaint(null);
     if (seen && stored.macros !== seen.macros) setMacros(null);
+    if (seen && stored.options !== seen.options) setOptions(null);
     if (seen && (stored.base !== seen.base || stored.fn !== seen.fn)) {
       setLayers((l) => ({ base: stored.base === seen.base ? l.base : null, fn: stored.fn === seen.fn ? l.fn : null }));
     }
@@ -380,6 +384,20 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "macros" && <Macros {...common} draft={macros} edit={setMacros} />}
+      {tab === "options" && (
+        <Options
+          {...common}
+          draft={options}
+          edit={setOptions}
+          load={(b) => {
+            setLight(b.lighting);
+            setPaint(b.paint);
+            setMacros(b.macros);
+            setOptions(b.options);
+            setLayers({ base: b.base, fn: b.fnLayer });
+          }}
+        />
+      )}
       {tab === "keys" && <Keys {...common} drafts={layers} edit={setLayers} />}
     </>
   );

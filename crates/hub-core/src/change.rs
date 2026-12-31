@@ -3,7 +3,8 @@
 use crate::macros::{MACRO_MEMORY, MAX_MACROS, MAX_REPEAT, macro_bytes};
 use crate::{
     ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, KeyAction,
-    KeyBind, Layer, Lighting, Macro, MouseButton, NoiseMode, Paint, Side, Tap, TapAction,
+    KeyBind, KeyboardOptions, Layer, Lighting, Macro, MouseButton, NoiseMode, Paint, Side, Tap,
+    TapAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +100,15 @@ pub enum Change {
     Macros {
         macros: Vec<Macro>,
     },
+    KeyboardOptions {
+        #[serde(flatten)]
+        options: KeyboardOptions,
+    },
+    /// Час комп'ютера на екран клавіатури. Йде в годинник, а не в пам'ять, що зношується.
+    KeyboardClock,
+    /// Заводські клавіші, макроси, параметри та ефект: звичайні записи один за одним. Програма
+    /// питає про нього щоразу.
+    ResetKeyboard,
     /// Далі дії Windows: команд навушникам вони не надсилають.
     Connect,
     Disconnect,
@@ -126,10 +136,13 @@ pub enum WriteKind {
     KeyboardBase,
     KeyboardFn,
     KeyboardMacros,
+    KeyboardOptions,
+    KeyboardClock,
+    KeyboardReset,
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 17] = [
+    pub const ALL: [WriteKind; 20] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -147,6 +160,9 @@ impl WriteKind {
         WriteKind::KeyboardBase,
         WriteKind::KeyboardFn,
         WriteKind::KeyboardMacros,
+        WriteKind::KeyboardOptions,
+        WriteKind::KeyboardClock,
+        WriteKind::KeyboardReset,
     ];
 
     pub fn id(self) -> &'static str {
@@ -168,6 +184,9 @@ impl WriteKind {
             WriteKind::KeyboardBase => "keyboardBase",
             WriteKind::KeyboardFn => "keyboardFn",
             WriteKind::KeyboardMacros => "keyboardMacros",
+            WriteKind::KeyboardOptions => "keyboardOptions",
+            WriteKind::KeyboardClock => "keyboardClock",
+            WriteKind::KeyboardReset => "keyboardReset",
         }
     }
 }
@@ -195,6 +214,9 @@ impl Change {
                 Layer::Fn => WriteKind::KeyboardFn,
             },
             Change::Macros { .. } => WriteKind::KeyboardMacros,
+            Change::KeyboardOptions { .. } => WriteKind::KeyboardOptions,
+            Change::KeyboardClock => WriteKind::KeyboardClock,
+            Change::ResetKeyboard => WriteKind::KeyboardReset,
             Change::Connect | Change::Disconnect | Change::TakeSound => return None,
         })
     }
@@ -214,7 +236,10 @@ impl Change {
                 | WriteKind::KeyboardPaint
                 | WriteKind::KeyboardBase
                 | WriteKind::KeyboardFn
-                | WriteKind::KeyboardMacros,
+                | WriteKind::KeyboardMacros
+                | WriteKind::KeyboardOptions
+                | WriteKind::KeyboardClock
+                | WriteKind::KeyboardReset,
             ) => DeviceKind::Keyboard,
             _ => DeviceKind::Buds,
         }
@@ -265,6 +290,9 @@ impl Change {
                     && macros.iter().all(|m| (1..=MAX_REPEAT).contains(&m.repeat))
                     && macro_bytes(macros).is_some_and(|b| b <= MACRO_MEMORY)
             }
+            Change::KeyboardOptions { options: o } => {
+                o.lock_windows.is_some() && o.sleep <= 3 && (1..=5).contains(&o.response)
+            }
             _ => true,
         };
         if good {
@@ -298,6 +326,17 @@ impl Change {
             Change::Macros { .. } => {
                 seen.macros.clone().unwrap_or_default() != now.macros.clone().unwrap_or_default()
             }
+            Change::KeyboardOptions { .. } => seen.options_raw != now.options_raw,
+            // Усе, що зникне.
+            Change::ResetKeyboard => {
+                light(seen) != light(now)
+                    || seen.base.clone().unwrap_or_default() != now.base.clone().unwrap_or_default()
+                    || seen.fn_layer.clone().unwrap_or_default()
+                        != now.fn_layer.clone().unwrap_or_default()
+                    || seen.macros.clone().unwrap_or_default()
+                        != now.macros.clone().unwrap_or_default()
+                    || seen.options_raw != now.options_raw
+            }
             _ => false,
         }
     }
@@ -327,7 +366,18 @@ impl Change {
                 k.recalled && k.layer(*layer).is_some()
             }
             (Change::Macros { .. }, Details::Keyboard(k)) => k.recalled && k.macros.is_some(),
-            // Звук пошуку нічого не затирає.
+            (Change::KeyboardOptions { .. }, Details::Keyboard(k)) => {
+                k.recalled && k.options.is_some()
+            }
+            (Change::ResetKeyboard, Details::Keyboard(k)) => {
+                k.recalled
+                    && k.base.is_some()
+                    && k.fn_layer.is_some()
+                    && k.macros.is_some()
+                    && k.options.is_some()
+            }
+            // Звук пошуку й час нічого не затирають.
+            (Change::KeyboardClock, Details::Keyboard(_)) => true,
             (Change::Find { .. }, Details::Buds(_)) => true,
             _ => false,
         }
@@ -441,6 +491,26 @@ mod tests {
         ] {
             assert_eq!(bad.check(), Err(ErrorCode::Invalid), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn keyboard_options_are_sent_flat() {
+        let ask = |sleep, windows| {
+            parse(
+                json!({"type": "keyboardOptions", "lockWindows": windows, "lockAltF4": true,
+                "sleep": sleep, "response": 1}),
+            )
+        };
+        assert_eq!(
+            ask(3, Some(true)).write_kind(),
+            Some(WriteKind::KeyboardOptions)
+        );
+        assert!(ask(3, Some(true)).check().is_ok());
+        for bad in [ask(4, Some(true)), ask(255, Some(true)), ask(0, None)] {
+            assert_eq!(bad.check(), Err(ErrorCode::Invalid));
+        }
+        let reset = parse(json!({"type": "resetKeyboard"}));
+        assert_eq!(reset.write_kind(), Some(WriteKind::KeyboardReset));
     }
 
     #[test]

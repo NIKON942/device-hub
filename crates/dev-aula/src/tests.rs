@@ -12,7 +12,7 @@ use hub_core::sim::{Scenario, SimHandle};
 use hub_core::worker::Device;
 use hub_core::{
     Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
-    KeyboardDetails, Layer, Lighting, Macro, MacroStep, Paint, Reading, WriteKind,
+    KeyboardDetails, KeyboardOptions, Layer, Lighting, Macro, MacroStep, Paint, Reading, WriteKind,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -951,7 +951,7 @@ fn short_macros_go_over_the_dongle_and_long_ones_need_the_cable() {
     let short = [makro("a", tap(4), 2)];
     b.keyboard.write(&macros(&short)).unwrap();
     let long = [makro("a", tap(4), 60)];
-    assert_eq!(b.keyboard.write(&macros(&long)), Err(ErrorCode::NeedCable));
+    assert_eq!(b.keyboard.write(&macros(&long)), Err(ErrorCode::OnlyCable));
     assert_eq!(b.flash_writes(), 1);
     b.handle.set(Scenario::Ready);
     assert_eq!(b.details().macros.unwrap(), short);
@@ -1033,4 +1033,148 @@ fn a_macro_is_renamed_without_the_keyboard() {
         .unwrap();
     assert_eq!(b.journal.counts(), sent);
     assert_eq!(b.details().macros.unwrap()[0].name, "b");
+}
+
+fn options(sleep: u8, lock_alt_f4: bool) -> Change {
+    Change::KeyboardOptions {
+        options: KeyboardOptions {
+            lock_windows: Some(false),
+            lock_alt_f4,
+            sleep,
+            response: 1,
+        },
+    }
+}
+
+#[test]
+fn options_are_written_once_checked_and_keep_the_rest() {
+    let mut b = bench("options");
+    assert_eq!(b.details().options.unwrap().sleep, 0);
+    // Fn як перемикач увімкнула інша програма.
+    let mut raw = lock(&b.memory)
+        .flash
+        .get(&0x17)
+        .cloned()
+        .unwrap_or(vec![0; 64]);
+    (raw[1], raw[5], raw[8]) = (1, 1, 1);
+    raw[62..].copy_from_slice(&[0xAA, 0x55]);
+    lock(&b.memory).flash.insert(0x17, raw);
+    assert_eq!(b.keyboard.write(&options(2, true)), Err(ErrorCode::Stale));
+    assert!(b.keyboard.write(&options(2, true)).unwrap().wrote);
+    assert!(!b.keyboard.write(&options(2, true)).unwrap().wrote);
+    let now = lock(&b.memory).flash[&0x17].clone();
+    assert_eq!(now[..9], [0, 1, 0, 1, 0, 1, 2, 0, 1]);
+    assert_eq!(b.flash_writes(), 1);
+    // Через донгл пакет коротший, але кабелем читається так само.
+    b.handle.set(Scenario::Low);
+    b.details();
+    assert!(b.keyboard.write(&options(3, false)).unwrap().wrote);
+    b.handle.set(Scenario::Ready);
+    assert_eq!(b.details().options.unwrap().sleep, 3);
+    assert!(!b.keyboard.write(&options(3, false)).unwrap().wrote);
+    lock(&b.memory).stuck = true;
+    let stuck = b.keyboard.write(&options(1, false));
+    assert_eq!(stuck, Err(ErrorCode::NotApplied));
+}
+
+#[test]
+fn the_clock_wears_nothing_out() {
+    let (mut cable, mut radio) = (bench("clock"), on_dongle("clock-dongle"));
+    for b in [&mut cable, &mut radio] {
+        assert!(b.keyboard.write(&Change::KeyboardClock).unwrap().wrote);
+        assert_eq!(b.flash_writes(), 0);
+        assert_eq!(lock(&b.memory).clock[..3], [0, 1, 0x5A]);
+        assert!(b.details().unsure.is_empty());
+    }
+}
+
+#[test]
+fn reset_writes_only_what_differs_and_needs_the_cable() {
+    let mut b = bench("reset");
+    b.keyboard.write(&macros(&[makro("", tap(4), 1)])).unwrap();
+    b.keyboard.write(&play(5, 0)).unwrap();
+    b.keyboard.write(&options(3, true)).unwrap();
+    b.keyboard.write(&painted(5)).unwrap();
+    let before = b.flash_writes();
+    assert!(b.keyboard.write(&Change::ResetKeyboard).unwrap().wrote);
+    // Fn, макроси, параметри, ефект. Основний шар і так заводський.
+    assert_eq!(b.flash_writes(), before + 4);
+    let k = replug(&mut b);
+    assert_eq!((k.base, k.fn_layer), (Some(vec![]), Some(vec![])));
+    assert_eq!((k.macros, k.glow), (Some(vec![]), Some(Glow::Effect)));
+    assert_eq!(k.options.unwrap().sleep, 0);
+    assert!(!b.keyboard.write(&Change::ResetKeyboard).unwrap().wrote);
+    b.handle.set(Scenario::Low);
+    b.details();
+    let result = b.keyboard.write(&Change::ResetKeyboard);
+    assert_eq!(result, Err(ErrorCode::OnlyCable));
+}
+
+#[test]
+fn a_broken_reset_stops() {
+    let mut b = bench("reset-cut");
+    b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap();
+    b.keyboard.write(&options(3, true)).unwrap();
+    lock(&b.memory).cut_after = Some(4);
+    let writes = b.flash_writes();
+    let result = b.keyboard.write(&Change::ResetKeyboard);
+    assert_eq!(result, Err(ErrorCode::Interrupted));
+    assert_eq!(b.flash_writes(), writes);
+    assert_eq!(b.details().unsure, [WriteKind::KeyboardFn]);
+}
+
+#[test]
+fn a_broken_clock_leaves_no_trace() {
+    // `18`, команда, дані, `02`: обрив на кожному кроці.
+    for left in 0..4 {
+        let mut b = bench(&format!("clock-cut-{left}"));
+        lock(&b.memory).cut_after = Some(left);
+        assert!(b.keyboard.write(&Change::KeyboardClock).is_err());
+        lock(&b.memory).cut_after = None;
+        assert!(b.details().unsure.is_empty(), "{left}");
+    }
+    let mut b = bench("clock-vague");
+    lock(&b.memory).vague_end = true;
+    let result = b.keyboard.write(&Change::KeyboardClock);
+    assert_eq!(result, Err(ErrorCode::Unconfirmed));
+    assert!(b.details().unsure.is_empty());
+    let mut b = on_dongle("clock-dongle-cut");
+    lock(&b.memory).cut_after = Some(1);
+    assert!(b.keyboard.write(&Change::KeyboardClock).is_err());
+    lock(&b.memory).cut_after = None;
+    assert!(b.details().unsure.is_empty());
+}
+
+#[test]
+fn reset_looks_at_the_keyboard_first() {
+    let mut b = bench("reset-stale");
+    b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap();
+    // Інша програма додала призначення в основний шар, а копія каже, що він заводський.
+    let other = lock(&b.memory).flash[&0x27].clone();
+    lock(&b.memory).flash.insert(0x11, other);
+    let writes = b.flash_writes();
+    let reset = |b: &mut Bench| b.keyboard.write(&Change::ResetKeyboard);
+    assert_eq!(reset(&mut b), Err(ErrorCode::Stale));
+    assert_eq!(b.flash_writes(), writes);
+    assert!(!b.details().base.unwrap().is_empty());
+    // Макросів не прочитати: не чіпаємо й решти.
+    lock(&b.memory).no_macros = true;
+    assert!(reset(&mut b).is_err());
+    assert_eq!(b.flash_writes(), writes);
+    lock(&b.memory).no_macros = false;
+    let _ = reset(&mut b);
+    assert!(reset(&mut b).is_ok());
+    assert_eq!(b.details().base, Some(vec![]));
+}
+
+#[test]
+fn reset_clears_the_fn_switch_too() {
+    let mut b = bench("reset-fn");
+    b.details();
+    b.keyboard.write(&options(3, true)).unwrap();
+    lock(&b.memory).flash.get_mut(&0x17).unwrap()[5] = 1;
+    replug(&mut b);
+    b.keyboard.write(&Change::ResetKeyboard).unwrap();
+    let now = lock(&b.memory).flash[&0x17].clone();
+    assert_eq!(now[..9], [0, 1, 0, 0, 0, 0, 0, 0, 1]);
 }

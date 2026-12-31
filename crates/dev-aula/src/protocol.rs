@@ -7,7 +7,8 @@
 use hub_core::change::{FN_KEY, LAST_EFFECT, LIGHT_MAX};
 use hub_core::macros::{HEAD, MACRO_MEMORY, MAX_MACROS, STEP, TABLE};
 use hub_core::{
-    ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, Lighting, Macro, MacroStep, Paint,
+    ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, KeyboardOptions, Lighting, Macro, MacroStep,
+    Paint,
 };
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -32,7 +33,7 @@ const INFO: u8 = 0x02;
 /// Дані одного кадру донгла.
 const PART: usize = 28;
 
-/// Усі команди запису, які вміє програма. Кожна пише у flash.
+/// Усі команди запису, які вміє програма. Кожна, крім часу, пише у flash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write {
     Light = 0x13,
@@ -40,15 +41,20 @@ pub enum Write {
     BaseKeys = 0x11,
     FnKeys = 0x27,
     Macros = 0x15,
+    Options = 0x17,
+    /// Час іде в годинник, а не в пам'ять, що зношується.
+    Clock = 0x28,
 }
 
 impl Write {
-    pub const ALL: [Write; 5] = [
+    pub const ALL: [Write; 7] = [
         Write::Light,
         Write::Colors,
         Write::BaseKeys,
         Write::FnKeys,
         Write::Macros,
+        Write::Options,
+        Write::Clock,
     ];
 
     /// Та сама команда через донгл.
@@ -59,6 +65,8 @@ impl Write {
             Write::FnKeys => 0x12,
             Write::Colors => 0x14,
             Write::Macros => 0x09,
+            Write::Options => 0x07,
+            Write::Clock => 0x0C,
         }
     }
 
@@ -70,10 +78,12 @@ impl Write {
     }
 
     /// Команда після "кінець". Макроси AULA Toolkit на ній і закінчує, а ми ще вертаємо призначення.
-    pub fn last(self) -> u8 {
+    pub fn last(self) -> Option<u8> {
         match self {
-            Write::Macros => BEGIN,
-            _ => APPLY,
+            Write::Macros => Some(BEGIN),
+            // Драйвер AULA тут нічого не застосовує.
+            Write::Options | Write::Clock => None,
+            _ => Some(APPLY),
         }
     }
 }
@@ -149,13 +159,27 @@ pub struct Session {
 impl Session {
     /// Усі пакети по порядку.
     pub fn packets(&self) -> Vec<Packet> {
-        let mut all = vec![
-            command(self.write.begin(), 0),
-            command(self.write as u8, self.data.len() as u8),
-        ];
+        let mut header = command(self.write as u8, self.data.len() as u8);
+        // Так робить драйвер AULA. За розбором прошивка на цей байт не зважає.
+        header[2] = u8::from(self.write == Write::Options);
+        let mut all = vec![command(self.write.begin(), 0), header];
         all.extend(&self.data);
-        all.extend([command(END, 0), command(self.write.last(), 0)]);
+        all.push(command(END, 0));
+        all.extend(self.write.last().map(|op| command(op, 0)));
         all
+    }
+
+    /// Те саме, поділене на частини: початок, команда, дані, кінець і, якщо є, остання команда.
+    pub fn parts(&self) -> (Packet, Packet, &[Packet], Packet, Option<Packet>) {
+        let all = self.packets();
+        let end = 2 + self.data.len();
+        (
+            all[0],
+            all[1],
+            &self.data,
+            all[end],
+            all.get(end + 1).copied(),
+        )
     }
 
     /// Скільки кадрів донгла займуть макроси: формула драйвера AULA.
@@ -179,7 +203,7 @@ impl Session {
     pub fn frames(&self) -> Vec<Frame> {
         let command = self.write.over_dongle();
         let all = self.data.concat();
-        if self.write == Write::Light {
+        if matches!(self.write, Write::Light | Write::Options | Write::Clock) {
             let mut part = [0; 16];
             part[..14].copy_from_slice(&all[..14]);
             part[14..].copy_from_slice(&[0xAA, 0x55]);
@@ -224,6 +248,67 @@ fn light(l: &Lighting) -> Session {
         data: vec![p],
         length: 64,
     }
+}
+
+/// Стільки байтів параметрів має зміст, решта - порожнє місце й мітка.
+pub const OPTIONS: usize = 14;
+
+fn short(write: Write, p: Packet) -> Vec<Session> {
+    let data = vec![p];
+    vec![Session {
+        write,
+        data,
+        length: 64,
+    }]
+}
+
+/// Параметри поверх прочитаних байтів `raw`: решта лишається, якою була.
+pub fn options(o: &KeyboardOptions, raw: Option<&[u8]>) -> Result<Vec<Session>, ErrorCode> {
+    let windows = o.lock_windows.ok_or(ErrorCode::Invalid)?;
+    let mut p = [0; 64];
+    match raw.and_then(|r| r.first_chunk::<OPTIONS>()) {
+        Some(known) if !is_erased(known) => p[..OPTIONS].copy_from_slice(known),
+        _ => p[1] = 1,
+    }
+    p[2..5].copy_from_slice(&[windows.into(), o.lock_alt_f4.into(), windows.into()]);
+    (p[6], p[8]) = (o.sleep, o.response);
+    p[62..].copy_from_slice(&[0xAA, 0x55]);
+    Ok(short(Write::Options, p))
+}
+
+fn is_erased(p: &[u8]) -> bool {
+    p.iter().all(|b| *b == 0xFF) || p.iter().all(|b| *b == 0)
+}
+
+/// `None`, якщо там щось не те, що пише драйвер AULA. Ще не записані параметри - не помилка.
+pub fn stored_options(p: &Packet) -> Option<KeyboardOptions> {
+    if is_erased(p) {
+        return Some(KeyboardOptions {
+            lock_windows: Some(false),
+            lock_alt_f4: false,
+            sleep: 0xFF,
+            response: 0xFF,
+        });
+    }
+    let flags = p[2..6].iter().all(|b| *b <= 1);
+    // Записане донглом коротше, тож і мітка ближче.
+    let whole = p[62..] == [0xAA, 0x55] || p[OPTIONS..][..2] == [0xAA, 0x55];
+    (flags && whole).then(|| KeyboardOptions {
+        lock_windows: (p[2] == p[4]).then_some(p[2] == 1),
+        lock_alt_f4: p[3] == 1,
+        sleep: p[6],
+        response: p[8],
+    })
+}
+
+/// Місцевий час: рік від 2000, місяць, день, година, хвилина, секунда, день тижня від неділі.
+pub fn clock([year, month, day, hour, minute, second, weekday]: [u8; 7]) -> Vec<Session> {
+    let mut p = [0; 64];
+    p[..11].copy_from_slice(&[
+        0, 1, 0x5A, year, month, day, hour, minute, second, 0, weekday,
+    ]);
+    p[62..].copy_from_slice(&[0xAA, 0x55]);
+    short(Write::Clock, p)
 }
 
 pub fn effect(l: &Lighting) -> Vec<Session> {
@@ -783,6 +868,45 @@ pub(crate) mod tests {
                 assert_eq!(sent(&keys(write, &binds).unwrap()), packets, "{binds:?}");
             }
         }
+    }
+
+    #[test]
+    fn options_and_the_clock_match_the_toolkit() {
+        let ours = |o: &KeyboardOptions| options(o, None).unwrap();
+        for (o, packets) in cases::<KeyboardOptions>("options") {
+            assert_eq!(sent(&ours(&o)), packets, "{o:?}");
+            assert_eq!(stored_options(&ours(&o)[0].data[0]), Some(o));
+        }
+        for (o, frames) in over_dongle::<KeyboardOptions>("options") {
+            assert_eq!(framed(&ours(&o)), frames, "{o:?}");
+        }
+        for (time, packets) in cases::<[u8; 7]>("clock") {
+            assert_eq!(sent(&clock(time)), packets, "{time:?}");
+        }
+        for (time, frames) in over_dongle::<[u8; 7]>("clock") {
+            assert_eq!(framed(&clock(time)), frames, "{time:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_option_bytes_are_kept() {
+        let mut raw = [0; 64];
+        raw[..9].copy_from_slice(&[0, 1, 1, 0, 0, 1, 2, 7, 4]);
+        raw[62..].copy_from_slice(&[0xAA, 0x55]);
+        let read = stored_options(&raw).unwrap();
+        // Заборонено щось одне, а що саме, джерела кажуть по-різному.
+        assert_eq!((read.lock_windows, read.sleep, read.response), (None, 2, 4));
+        assert!(options(&read, Some(&raw)).is_err());
+        let wanted = KeyboardOptions {
+            lock_windows: Some(false),
+            ..read
+        };
+        let sent = options(&wanted, Some(&raw)).unwrap()[0].data[0];
+        raw[2] = 0;
+        assert_eq!(sent, raw);
+        raw[3] = 9;
+        assert_eq!(stored_options(&raw), None);
+        assert_eq!(stored_options(&[0xFF; 64]).unwrap().sleep, 0xFF);
     }
 
     /// Після кінця запису AULA Toolkit зупиняється, а ми ще вертаємо власні призначення.

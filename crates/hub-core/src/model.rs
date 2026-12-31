@@ -59,6 +59,8 @@ pub enum ErrorCode {
     Invalid,
     /// Донгл спільний для багатьох клавіатур, а ця ще не довела, що вона S75 Pro.
     NeedCable,
+    /// Клавіатура та, але це можна зробити лише через кабель.
+    OnlyCable,
     /// Через Bluetooth пристрій налаштувань не приймає.
     OverBluetooth,
     /// Пристрій щойно перейшов на інше з'єднання.
@@ -79,7 +81,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 24] = [
+    pub const ALL: [ErrorCode; 25] = [
         ErrorCode::NotFound,
         ErrorCode::Asleep,
         ErrorCode::ChannelBusy,
@@ -95,6 +97,7 @@ impl ErrorCode {
         ErrorCode::NotApplied,
         ErrorCode::Invalid,
         ErrorCode::NeedCable,
+        ErrorCode::OnlyCable,
         ErrorCode::OverBluetooth,
         ErrorCode::Moved,
         ErrorCode::Interrupted,
@@ -123,6 +126,7 @@ impl ErrorCode {
             ErrorCode::NotApplied => "notApplied",
             ErrorCode::Invalid => "invalid",
             ErrorCode::NeedCable => "needCable",
+            ErrorCode::OnlyCable => "onlyCable",
             ErrorCode::OverBluetooth => "overBluetooth",
             ErrorCode::Moved => "moved",
             ErrorCode::Interrupted => "interrupted",
@@ -183,6 +187,20 @@ pub struct Cell {
 pub struct Dpi {
     pub x: u16,
     pub y: u16,
+}
+
+/// Параметри в пам'яті клавіатури.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardOptions {
+    /// Не пропускати Win і Alt + Tab. Котрий із двох байтів що забороняє, джерела кажуть по-різному,
+    /// тому вони змінюються лише разом. `None` - заборонено щось одне.
+    pub lock_windows: Option<bool>,
+    pub lock_alt_f4: bool,
+    /// 0 - ніколи, 1 - 1 хв, 2 - 5 хв, 3 - 30 хв. Інше - ще не записували.
+    pub sleep: u8,
+    /// Затримка проти подвійних натискань: 1 найшвидше, 5 найнадійніше. Інше - ще не записували.
+    pub response: u8,
 }
 
 /// Кнопки миші. Коди - у `dev-razer`.
@@ -539,6 +557,9 @@ pub struct KeyboardDetails {
     pub fn_layer: Option<Vec<KeyBind>>,
     /// Макроси за місцями, порожнє місце - без кроків. `None` - не прочитано або не розібрано.
     pub macros: Option<Vec<Macro>>,
+    pub options: Option<KeyboardOptions>,
+    /// Ті самі параметри байтами: незнайомі лишаються, якими були.
+    pub options_raw: Option<Vec<u8>>,
     /// Записи, що обірвалися: що тепер у клавіатурі, невідомо.
     pub unsure: Vec<WriteKind>,
 }
@@ -615,6 +636,8 @@ impl Details {
                     put(&mut to.base, &from.base);
                     put(&mut to.fn_layer, &from.fn_layer);
                     put(&mut to.macros, &from.macros);
+                    put(&mut to.options, &from.options);
+                    put(&mut to.options_raw, &from.options_raw);
                 }
             }
             _ => {}

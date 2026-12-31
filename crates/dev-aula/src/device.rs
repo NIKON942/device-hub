@@ -10,10 +10,12 @@ use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
     Cell, Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
-    KeyboardDetails, Layer, Macro, MacroStep, Paint, Part, Reading, WriteKind,
+    KeyboardDetails, KeyboardOptions, Layer, Lighting, Macro, MacroStep, Paint, Part, Reading,
+    WriteKind,
 };
 use std::thread::sleep;
 use std::time::Duration;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usb {
@@ -107,6 +109,8 @@ pub struct Keyboard {
     fresh: bool,
     /// Скільки разів після під'єднання ще спробувати прочитати макроси.
     macro_tries: u8,
+    /// Те саме для параметрів.
+    option_tries: u8,
     /// Через кабель нічого не надсилати.
     quiet: bool,
     /// Прошивка, про яку клавіатура сказала через донгл. Питаємо раз на під'єднання.
@@ -139,6 +143,7 @@ impl Keyboard {
             elsewhere: false,
             fresh: false,
             macro_tries: 0,
+            option_tries: 0,
             quiet: false,
             radio_firmware: None,
             connection: None,
@@ -358,16 +363,14 @@ impl Keyboard {
     }
 
     fn run(&self, cable: &mut dyn Cable, session: &Session) -> Result<(), Failure> {
-        let packets = session.packets();
-        let ([begin, header], rest) = packets.split_first_chunk().expect("a whole session");
+        let (begin, header, data, end, last) = session.parts();
         let failed = |started| move |error| Failure { error, started };
         // Відмова на початку нічого не змінює, а втрачена відповідь може означати, що запис почато.
-        self.order(cable, begin).map_err(|error| Failure {
+        self.order(cable, &begin).map_err(|error| Failure {
             error,
             started: error != ErrorCode::Refused,
         })?;
-        self.order(cable, header).map_err(failed(true))?;
-        let (data, [end, apply]) = rest.split_last_chunk().expect("a whole session");
+        self.order(cable, &header).map_err(failed(true))?;
         for packet in data {
             sleep(self.pace.write);
             self.log(Access::Write, packet);
@@ -377,16 +380,17 @@ impl Keyboard {
         sleep(self.pace.write);
         // За джерелами клавіатура інколи відповідає тут "зайнята", хоча дані зберегла. Тому запис
         // доводимо до кінця, але підтвердженим такий не вважаємо.
-        let ended = self.order(cable, end);
+        let ended = self.order(cable, &end);
         if !matches!(ended, Ok(()) | Err(ErrorCode::Refused)) {
             return ended.map_err(failed(true));
         }
         // Після макросів остання команда вертає власні призначення, тож її теж домагаємося.
-        let applied = if session.write == Write::Macros {
-            self.order(cable, apply)
-        } else {
-            self.ask(cable, apply, Access::Write, self.pace.write)
-                .map(drop)
+        let applied = match last {
+            None => Ok(()),
+            Some(last) if session.write == Write::Macros => self.order(cable, &last),
+            Some(last) => self
+                .ask(cable, &last, Access::Write, self.pace.write)
+                .map(drop),
         };
         if !matches!(applied, Ok(()) | Err(ErrorCode::Refused)) {
             return applied.map_err(failed(true));
@@ -494,10 +498,55 @@ impl Keyboard {
                     let slots = protocol::stored_macros(&self.recall_block(Stored::Macros)?);
                     now.macros = slots.map(|s| named(s, &self.copy.named));
                 }
+                WriteKind::KeyboardOptions => {
+                    let block = self.recall_block(Stored::Settings)?;
+                    let raw = block.first_chunk().ok_or(ErrorCode::BadReply)?;
+                    now.options = protocol::stored_options(raw);
+                    now.options_raw = Some(raw[..protocol::OPTIONS].to_vec());
+                }
                 _ => {}
             }
         }
         Ok(now)
+    }
+
+    /// Лише кабелем: кожен крок звіряється читанням, а невдалий зупиняє решту. Однакове не пишеться.
+    fn reset(&mut self) -> Result<Written, ErrorCode> {
+        if self.now()? != Connection::Cable {
+            return Err(ErrorCode::OnlyCable);
+        }
+        if self.connection.is_some_and(|c| c != Connection::Cable) {
+            return Err(ErrorCode::Moved);
+        }
+        if self.quiet || self.port.is_taken() {
+            return Err(ErrorCode::Conflict);
+        }
+        if !self.copy.now.unsure.is_empty() {
+            return Err(ErrorCode::Unfinished);
+        }
+        // Копія могла застаріти, а зупинитися посередині гірше, ніж не починати. Тому все, що
+        // зникне, перечитуємо до першого запису.
+        let before = self.copy.now.clone();
+        let now = self.recall_all()?;
+        let stale = Change::ResetKeyboard
+            .is_stale(&Details::Keyboard(before), &Details::Keyboard(now.clone()));
+        self.copy.learn(now.clone());
+        if stale {
+            return Err(ErrorCode::Stale);
+        }
+        let changes = factory(self.elsewhere);
+        let mut kinds = changes.iter().filter_map(Change::write_kind);
+        if !kinds.all(|kind| is_known(kind, &now)) {
+            return Err(ErrorCode::NeedRead);
+        }
+        let mut wrote = false;
+        for change in changes {
+            wrote |= self.put(&change, true)?.wrote;
+        }
+        Ok(Written {
+            details: Some(self.details()),
+            wrote,
+        })
     }
 
     /// Назву макросу знає лише програма: через неї клавіатури не чіпаємо.
@@ -529,6 +578,9 @@ impl Keyboard {
             .recall(&[WriteKind::KeyboardMacros])
             .ok()
             .and_then(|with| with.macros);
+        let options = self.recall(&[WriteKind::KeyboardOptions]).ok();
+        (now.options, now.options_raw) =
+            options.map_or((None, None), |o| (o.options, o.options_raw));
         Ok(now)
     }
 
@@ -541,6 +593,12 @@ impl Keyboard {
         // Доки не вдасться, а потім уже ні: це вигляд до запису, а не живий.
         if self.shown.is_empty() {
             self.shown = self.read_colors().unwrap_or_default();
+        }
+        if self.fresh && self.copy.now.options_raw.is_none() && self.option_tries > 0 {
+            self.option_tries -= 1;
+            if let Ok(now) = self.recall(&[WriteKind::KeyboardOptions]) {
+                self.copy.learn(now);
+            }
         }
         if self.fresh && self.copy.now.macros.is_none() && self.macro_tries > 0 {
             self.macro_tries -= 1;
@@ -562,6 +620,7 @@ impl Keyboard {
                 self.fresh = true;
                 // Перша спроба вже була.
                 self.macro_tries = TRIES - 1;
+                self.option_tries = TRIES - 1;
             }
         }
     }
@@ -582,6 +641,7 @@ impl Keyboard {
             WriteKind::KeyboardLight => (now.glow, now.effect) == (wanted.glow, wanted.effect),
             WriteKind::KeyboardPaint => (now.glow, &now.paint) == (wanted.glow, &wanted.paint),
             WriteKind::KeyboardMacros => now.macros == wanted.macros,
+            WriteKind::KeyboardOptions => now.options_raw == wanted.options_raw,
             _ => (&now.base, &now.fn_layer) == (&wanted.base, &wanted.fn_layer),
         };
         if same {
@@ -675,14 +735,65 @@ fn is_known(kind: WriteKind, now: &KeyboardDetails) -> bool {
             WriteKind::KeyboardFn => now.fn_layer.is_some(),
             WriteKind::KeyboardPaint => now.paint.is_some(),
             WriteKind::KeyboardMacros => now.macros.is_some(),
+            WriteKind::KeyboardOptions => now.options.is_some(),
             _ => true,
         }
 }
 
+fn local_time() -> [u8; 7] {
+    let t = unsafe { GetLocalTime() };
+    [
+        (t.wYear % 100) as u8,
+        t.wMonth as u8,
+        t.wDay as u8,
+        t.wHour as u8,
+        t.wMinute as u8,
+        t.wSecond as u8,
+        t.wDayOfWeek as u8,
+    ]
+}
+
+/// Заводський стан тими самими записами, що й `resetKeyboard` в AULA Toolkit. Клавіші першими:
+/// макрос, який стоїть на клавіші, прибрати не можна. `elsewhere` - підсвітку перемкнули на самій
+/// клавіатурі, тож і той самий ефект треба записати ще раз.
+fn factory(elsewhere: bool) -> [Change; 5] {
+    let keys = |layer| Change::Keymap {
+        layer,
+        binds: vec![],
+        again: false,
+    };
+    [
+        keys(Layer::Base),
+        keys(Layer::Fn),
+        Change::Macros { macros: vec![] },
+        Change::KeyboardOptions {
+            options: KeyboardOptions {
+                lock_windows: Some(false),
+                lock_alt_f4: false,
+                sleep: 0,
+                response: 1,
+            },
+        },
+        Change::Lighting {
+            lighting: Lighting {
+                mode: 11,
+                color: [255; 3],
+                colorful: true,
+                brightness: 5,
+                speed: 3,
+                direction: 0,
+            },
+            again: elsewhere,
+        },
+    ]
+}
+
 /// Що саме записати, як після цього виглядатиме копія й чи просять записати те саме ще раз.
+/// `factory` - скидання: чужих байтів у параметрах не лишати.
 fn plan(
     change: &Change,
     copy: &KeyboardDetails,
+    factory: bool,
 ) -> Result<(Vec<Session>, KeyboardDetails, bool), ErrorCode> {
     let mut next = copy.clone();
     let (sessions, again) = match change {
@@ -768,6 +879,15 @@ fn plan(
             next.macros = Some(macros);
             (sessions, false)
         }
+        Change::KeyboardOptions { options } => {
+            let raw = copy.options_raw.as_deref().filter(|_| !factory);
+            let sessions = protocol::options(options, raw)?;
+            next.options = Some(*options);
+            next.options_raw = Some(sessions[0].data[0][..protocol::OPTIONS].to_vec());
+            (sessions, false)
+        }
+        // Котра година, клавіатура не каже, тож ставимо щоразу, коли просять.
+        Change::KeyboardClock => (protocol::clock(local_time()), true),
         _ => return Err(ErrorCode::NotSupported),
     };
     Ok((sessions, next, again))
@@ -835,9 +955,20 @@ impl Device for Keyboard {
 
     fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
         change.check()?;
+        if *change == Change::ResetKeyboard {
+            return self.reset();
+        }
+        self.put(change, false)
+    }
+}
+
+impl Keyboard {
+    fn put(&mut self, change: &Change, factory: bool) -> Result<Written, ErrorCode> {
         let kind = change.write_kind().ok_or(ErrorCode::NotSupported)?;
         let mut before = self.copy.now.clone();
-        let (mut sessions, mut next, again) = plan(change, &before)?;
+        // Час у пам'ять не йде, тож обірваний запис нічого не псує й сліду не потребує.
+        let lasting = kind != WriteKind::KeyboardClock;
+        let (mut sessions, mut next, again) = plan(change, &before, factory)?;
         let unchanged = |k: &Self| {
             Ok(Written {
                 details: Some(k.details()),
@@ -871,7 +1002,7 @@ impl Device for Keyboard {
             return Err(ErrorCode::Unfinished);
         }
         // Що запис зітре, має бути прочитане й показане власникові.
-        if radio.is_none() && before.unsure.is_empty() {
+        if lasting && radio.is_none() && before.unsure.is_empty() {
             let now = if before.recalled {
                 match kind {
                     WriteKind::KeyboardMacros => {
@@ -891,7 +1022,7 @@ impl Device for Keyboard {
                 return Err(ErrorCode::Stale);
             }
             before = now;
-            (sessions, next, _) = plan(change, &before)?;
+            (sessions, next, _) = plan(change, &before, factory)?;
             // Підсвітку міняють і на самій клавіатурі, тож її можна записати ще раз. Призначень там
             // не змінити: прочитане щойно - це вони і є.
             let again = again && !matches!(change, Change::Keymap { .. });
@@ -900,18 +1031,20 @@ impl Device for Keyboard {
             }
         }
         if radio.is_some() && !sessions.iter().all(Session::fits_radio) {
-            return Err(ErrorCode::NeedCable);
+            return Err(ErrorCode::OnlyCable);
         }
-        if !is_known(kind, &before) && !before.unsure.contains(&kind) {
+        if lasting && !is_known(kind, &before) && !before.unsure.contains(&kind) {
             return Err(ErrorCode::NeedRead);
         }
         // Обрив живлення посеред запису теж має лишити слід, тому позначка лягає на диск до нього.
-        if !next.unsure.contains(&kind) {
+        if lasting && !next.unsure.contains(&kind) {
             next.unsure.push(kind);
         }
-        self.copy
-            .save(next.clone())
-            .map_err(|_| ErrorCode::CopyFailed)?;
+        if lasting {
+            self.copy
+                .save(next.clone())
+                .map_err(|_| ErrorCode::CopyFailed)?;
+        }
         let sent = match &mut radio {
             Some(radio) => self.send_radio(radio.as_mut(), &sessions),
             None => self.send(&sessions),
@@ -924,19 +1057,23 @@ impl Device for Keyboard {
                 return Err(ErrorCode::Interrupted);
             }
             // Клавіатура й не починала: у ній те, що було.
-            let _ = self.copy.save(before);
+            if lasting {
+                let _ = self.copy.save(before);
+            }
             return Err(error);
         }
         if matches!(kind, WriteKind::KeyboardLight | WriteKind::KeyboardPaint) {
             self.elsewhere = false;
         }
         next.unsure.retain(|k| *k != kind && !settles(kind, *k));
-        // Через донгл пам'ять не прочитати: є лише підтвердження кадрів.
-        if radio.is_none() {
+        // Через донгл пам'ять не прочитати: є лише підтвердження кадрів. Часу не прочитати ніяк.
+        if radio.is_none() && lasting {
             self.check(kind, &next)?;
         }
         // Не збереглося - лишиться позначка, і наступне "Застосувати" просто запише ще раз.
-        let _ = self.copy.save(next);
+        if lasting {
+            let _ = self.copy.save(next);
+        }
         Ok(Written {
             details: Some(self.details()),
             wrote: true,

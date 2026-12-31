@@ -6,14 +6,16 @@ import { Icon } from "./Icon";
 const first = (kind: WriteKind): Key => {
   if (kind === "keyboardBase" || kind === "keyboardFn") return "consent.first.keys";
   if (kind === "keyboardMacros") return "consent.first.macros";
+  if (kind === "keyboardOptions") return "consent.first.options";
+  if (kind === "keyboardClock") return "consent.first.clock";
   if (kind.startsWith("keyboard")) return "consent.first.keyboard";
   return kind.startsWith("mouse") ? "consent.first.mouse" : "consent.first.buds";
 };
 
 /** Питання перед першим записом нового типу, перед гучним звуком і перед поверненням кнопок. */
-type Props = { change: Change; connection: Connection | null; yes(): void; no(): void };
+type Props = { change: Change; connection: Connection | null; /** Скільки всього після скидання не повернути навіть із файлу. */ lost: number; yes(): void; no(): void };
 
-export function Ask({ change, connection, yes, no }: Props) {
+export function Ask({ change, connection, lost, yes, no }: Props) {
   const { t } = useText();
   const cancel = useRef<HTMLButtonElement>(null);
   // Фокус на безпечній відповіді: зайвий Enter нічого не запише.
@@ -24,7 +26,9 @@ export function Ask({ change, connection, yes, no }: Props) {
   const [text, button]: [string, Key] =
     change.type === "find"
       ? [t("consent.find"), "consent.find.yes"]
-      : change.type === "restoreButtons"
+      : change.type === "resetKeyboard"
+        ? [t("consent.reset") + (lost ? ` ${t("backup.lost", { n: lost })}` : ""), "consent.reset.yes"]
+        : change.type === "restoreButtons"
         ? [t("consent.restore"), "consent.restore.yes"]
         : [t(first(kind), { what: t(`kind.${kind}`) }) + over, "consent.write"];
   return (

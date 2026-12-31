@@ -5,14 +5,14 @@ import { Battery, DeviceState, Note, Tabs, Value } from "../components/controls"
 import { KeyboardPicture } from "../components/KeyboardPicture";
 import { errorKey, type Key, useText } from "../i18n";
 import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
-import { KeyboardTabs } from "./Keyboard";
+import { KEYBOARD_TABS, KeyboardTabs } from "./Keyboard";
 import { WheelTab } from "./Wheel";
 import { MouseButtons, MousePower } from "./Mouse";
 
 const TABS = {
   mouse: ["buttons", "power", "about"],
   buds: ["sound", "link", "about"],
-  keyboard: ["light", "paint", "keys", "macros", "wheel", "about"],
+  keyboard: ["light", "paint", "keys", "macros", "options", "wheel", "about"],
 } as const;
 type Tab = (typeof TABS)[keyof typeof TABS][number];
 
@@ -96,7 +96,7 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
       <Content device={device} tab={tab} snapshot={snapshot} set={p.set} />
       {device.kind === "keyboard" && (
         <fieldset disabled={!ready}>
-          <KeyboardTabs device={device} snapshot={snapshot} tab={tab === "light" || tab === "paint" || tab === "keys" || tab === "macros" ? tab : null} />
+          <KeyboardTabs device={device} snapshot={snapshot} tab={KEYBOARD_TABS.find((x) => x === tab) ?? null} />
         </fieldset>
       )}
       <div className="foot" hidden={tab === "wheel" || (d?.type === "keyboard" && tab !== "about")}>

@@ -557,9 +557,10 @@ impl Hub {
                 return Err(OTHER_BUTTON);
             }
         }
-        // Про гучний звук попереджаємо щоразу, про решту - перед першим записом такого типу.
+        // Про гучний звук і скидання попереджаємо щоразу, про решту - перед першим записом такого типу.
         let ask = match change {
             Change::Find { on } => *on,
+            Change::ResetKeyboard => true,
             _ => !known,
         };
         if ask && !confirmed {

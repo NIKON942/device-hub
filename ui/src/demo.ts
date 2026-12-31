@@ -84,6 +84,7 @@ const READY: Record<Kind, Omit<Device, "device" | "kind" | "link" | "error" | "r
       base: [],
       fnLayer: [],
       macros: [],
+      options: { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 },
       unsure: [],
     },
   },
@@ -156,6 +157,12 @@ function changed(details: Details, change: Change): Details {
         return { ...details, effect: change.lighting, glow: "effect", elsewhere: false };
       case "paint":
         return { ...details, paint: change.paint, glow: "paint", elsewhere: false };
+      case "keyboardOptions": {
+        const { type: _, ...options } = change;
+        return { ...details, options };
+      }
+      case "resetKeyboard":
+        return { ...details, base: [], fnLayer: [], macros: [], options: { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 }, effect: { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 }, glow: "effect" };
       case "macros":
         return { ...details, macros: change.macros };
       case "keymap":

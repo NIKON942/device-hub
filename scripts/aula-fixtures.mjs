@@ -113,6 +113,33 @@ const macros = [
   [macro(...Array.from({ length: 325 }, () => ({ type: "down", key: 0x04 })), ...Array.from({ length: 325 }, () => ({ type: "up", key: 0x04 })))],
 ];
 const EVENTS = { down: "KEY_DOWN", up: "KEY_UP", press: "MOUSE_DOWN", release: "MOUSE_UP" };
+const options = [
+  { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 },
+  { lockWindows: true, lockAltF4: false, sleep: 3, response: 5 },
+  { lockWindows: false, lockAltF4: true, sleep: 1, response: 2 },
+];
+const toolkitOptions = (o) => ({ winLock: +o.lockWindows, altTab: +o.lockWindows, altF4: +o.lockAltF4, sleep: o.sleep, response: o.response });
+// Рік, місяць, день, година, хвилина, секунда, день тижня від неділі.
+const clock = [
+  [26, 12, 31, 23, 59, 58, 4],
+  [27, 1, 3, 0, 5, 9, 0],
+];
+/** Драйвер бере поточний час сам, тож на час виклику підставляємо свій. */
+let turn = Promise.resolve();
+const at = (time, call) => (turn = turn.then(() => during(time, call)));
+async function during([y, mo, d, h, mi, s], call) {
+  const Real = globalThis.Date;
+  globalThis.Date = class extends Real {
+    constructor() {
+      super(2000 + y, mo - 1, d, h, mi, s);
+    }
+  };
+  try {
+    await call();
+  } finally {
+    globalThis.Date = Real;
+  }
+}
 const toolkitMacros = (list) =>
   list.map((m) => ({
     steps: m.steps.map((s) => (s.type === "pause" ? { kind: "delay", ms: s.ms } : { kind: EVENTS[s.type], code: s.key ?? s.button })),
@@ -130,12 +157,14 @@ const fixtures = {
   base: await all(keymaps, (d, m) => d.setKeymap("base", actions(m))),
   fn: await all(keymaps, (d, m) => d.setKeymap("fn", actions(m))),
   macros: await all(macros, (d, m) => d.setMacros(toolkitMacros(m))),
+  options: await all(options, (d, o) => d.setSettings(toolkitOptions(o))),
+  clock: await all(clock, (d, t) => at(t, () => d.syncTime())),
   readColors: hex(P.command(P.OP.USER_LIGHT_READ, 0, P.BLOCK / 64)),
   end: hex(P.command(P.OP.END)),
   battery: hex(P.dongleFrame(P.DONGLE_CMD.BATTERY, 0x01, 0)),
 };
 writeFileSync("crates/dev-aula/tests/toolkit.json", `${JSON.stringify(fixtures, null, 1)}\n`);
-console.log("effects", fixtures.effects.length, "paints", fixtures.paints.length, "keymaps", fixtures.base.length * 2, "macros", fixtures.macros.length);
+console.log("effects", fixtures.effects.length, "paints", fixtures.paints.length, "keymaps", fixtures.base.length * 2, "macros", fixtures.macros.length, "options", fixtures.options.length, "clock", fixtures.clock.length);
 
 // Розташування клавіш - спільні дані для програми й інтерфейсу. Назви коротші, ніж у драйвера AULA.
 const NAMES = {

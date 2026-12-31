@@ -67,6 +67,8 @@ pub struct Memory {
     pub bypassed: bool,
     /// Прошивка не віддає макросів, а решту пам'яті читає.
     pub no_macros: bool,
+    /// Останній установлений час.
+    pub clock: Vec<u8>,
     /// Стільки разів відмовить останній команді запису макросів.
     pub busy_last: usize,
 }
@@ -104,13 +106,19 @@ impl Memory {
                 all[..10].copy_from_slice(&[0x40, 0x30, 0, 0, 0x45, 0x0C, 0x0A, 0x80, 0x10, 0x01]);
                 return all;
             }
-            Stored::Settings => return vec![0; 64],
+            Stored::Settings => Write::Options,
             Stored::Light => Write::Light,
             Stored::Colors => Write::Colors,
             Stored::BaseKeys => Write::BaseKeys,
             Stored::FnKeys => Write::FnKeys,
             Stored::Macros => Write::Macros,
         };
+        if what == Stored::Settings && !self.flash.contains_key(&(write as u8)) {
+            let mut all = vec![0; 64];
+            (all[1], all[8]) = (1, 1);
+            all[62..].copy_from_slice(&[0xAA, 0x55]);
+            return all;
+        }
         // Стерта пам'ять - самі `FF`.
         let mut all = self.flash.get(&(write as u8)).cloned().unwrap_or_default();
         all.resize(usize::from(what.count()) * 64, 0xFF);
@@ -173,7 +181,10 @@ impl Memory {
                 Step::Data(op, p[8])
             }
             (Step::Begun, op, Some(w)) if w != Write::Macros => {
-                let expected = if w == Write::Light { 1 } else { 9 };
+                let expected = match w {
+                    Write::Light | Write::Options | Write::Clock => 1,
+                    _ => 9,
+                };
                 if p[8] != expected {
                     return Err(ErrorCode::BadReply);
                 }
@@ -185,12 +196,26 @@ impl Memory {
                     return Err(ErrorCode::BadReply);
                 }
                 let data = std::mem::take(&mut self.incoming);
+                if op == Write::Clock as u8 {
+                    self.clock = data;
+                    self.step = Step::Idle;
+                    if self.vague_end {
+                        reply[3] = 0xFF;
+                        self.step = Step::Data(op, 0);
+                        self.incoming = self.clock.clone();
+                    }
+                    self.reply = Some(reply);
+                    return Ok(());
+                }
                 if !self.stuck {
                     self.flash.insert(op, data);
                 }
                 self.writes += 1;
                 if op == Write::Macros as u8 {
                     Step::SavedMacros
+                } else if op == Write::Options as u8 {
+                    self.garbled |= std::mem::take(&mut self.garbled_after_write);
+                    Step::Idle
                 } else {
                     Step::Saved
                 }
@@ -254,7 +279,11 @@ impl Memory {
                 let write = Write::ALL.into_iter().find(|w| w.over_dongle() == command);
                 let write = write.expect("a known command");
                 let part = &f[3..3 + usize::from(f[1])];
-                if write == Write::Light {
+                if write == Write::Clock {
+                    self.clock = part.to_vec();
+                    return Some(reply);
+                }
+                if matches!(write, Write::Light | Write::Options) {
                     let mut all = [0; 64];
                     all[..part.len()].copy_from_slice(part);
                     self.flash.insert(write as u8, all.to_vec());

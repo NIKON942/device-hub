@@ -132,6 +132,15 @@ export type MacroStep =
   | { type: "press" | "release"; button: number }
   | { type: "pause"; ms: number }
   | { type: "other"; raw: [number, number, number, number] };
+export interface KeyboardOptions {
+  /** Win і Alt + Tab разом. `null` - заборонено щось одне, а що, джерела кажуть по-різному. */
+  lockWindows: boolean | null;
+  lockAltF4: boolean;
+  /** 0 - ніколи, 1 - 1 хв, 2 - 5 хв, 3 - 30 хв, інше - ще не записували. */
+  sleep: number;
+  /** 1-5, інше - ще не записували. */
+  response: number;
+}
 export interface Macro {
   /** Клавіатура її не зберігає, лише програма. */
   name: string;
@@ -159,6 +168,7 @@ export interface KeyboardDetails {
   fnLayer: KeyBind[] | null;
   /** За місцями. Порожнє місце - без кроків. */
   macros: Macro[] | null;
+  options: KeyboardOptions | null;
   /** Записи, що обірвалися. */
   unsure: WriteKind[];
 }
@@ -180,6 +190,8 @@ export type Change =
   | { type: "paint"; paint: Paint; again: boolean }
   | { type: "keymap"; layer: Layer; binds: KeyBind[]; again: boolean }
   | { type: "macros"; macros: Macro[] }
+  | ({ type: "keyboardOptions" } & KeyboardOptions)
+  | { type: "keyboardClock" | "resetKeyboard" }
   | { type: "connect" | "disconnect" | "takeSound" };
 
 /** Тип команди запису. Дії Windows його не мають: пристрою вони нічого не пишуть. */
@@ -200,6 +212,9 @@ export const WRITE_KINDS = {
   lighting: "keyboardLight",
   paint: "keyboardPaint",
   macros: "keyboardMacros",
+  keyboardOptions: "keyboardOptions",
+  keyboardClock: "keyboardClock",
+  resetKeyboard: "keyboardReset",
 } as const;
 export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS] | "keyboardBase" | "keyboardFn";
 

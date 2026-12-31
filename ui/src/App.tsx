@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Api, type Change, type Connection, type Device, type DeviceId, type Snapshot } from "./api";
+import { lost } from "./backup";
 import { ChangesOf } from "./changes";
 import { Ask } from "./components/Ask";
 import { Note } from "./components/controls";
@@ -68,8 +69,8 @@ export function App({ api }: { api: Api }) {
     (device: DeviceId, change: Change, confirmed: boolean, connection: Connection | null) => {
       setFailure(undefined);
       setAsked(undefined);
-      // Повернення початкових кнопок стирає нинішні, тому про нього питаємо завжди.
-      if (change.type === "restoreButtons" && !confirmed) return setAsked({ device, change, connection });
+      // Повернення початкових кнопок і скидання стирають нинішнє, тому про них питаємо завжди.
+      if ((change.type === "restoreButtons" || change.type === "resetKeyboard") && !confirmed) return setAsked({ device, change, connection });
       api.apply(device, change, confirmed, connection).catch((code: unknown) => (code === "consent" ? setAsked({ device, change, connection }) : setFailure(String(code))));
     },
     [api],
@@ -107,6 +108,7 @@ export function App({ api }: { api: Api }) {
     );
   };
 
+  const resettable = snapshot?.devices.find((d) => d.device === asked?.device)?.details;
   return (
     <LangContext value={lang}>
         <div className="app" style={{ gridTemplateColumns: `${width ?? saved}px 1fr` }}>
@@ -125,7 +127,7 @@ export function App({ api }: { api: Api }) {
             }}
           />
           <main className="page">
-            {asked && <Ask {...asked} yes={() => apply(asked.device, asked.change, true, asked.connection)} no={() => setAsked(undefined)} />}
+            {asked && <Ask {...asked} lost={resettable?.type === "keyboard" ? lost(resettable) : 0} yes={() => apply(asked.device, asked.change, true, asked.connection)} no={() => setAsked(undefined)} />}
             {failure && (
               <div role="alert">
                 <Note>{translate(lang, errorKey(failure))}</Note>
