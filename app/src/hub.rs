@@ -118,6 +118,8 @@ pub struct Snapshot {
     pub writes: BTreeMap<DeviceId, WriteStatus>,
     /// Комбінації, які вже тримає інша програма.
     pub hotkeys_taken: Vec<HotkeyAction>,
+    /// Клавіші дій миші, які вже тримає інша програма.
+    pub helpers_taken: Vec<u8>,
     pub wheel_state: WheelState,
     /// Запущено AutoHotkey: коліщатко може спрацьовувати двічі.
     pub autohotkey: bool,
@@ -139,6 +141,7 @@ struct Inner {
     /// Скільки змін пристрою ще не завершено.
     waiting: BTreeMap<DeviceId, usize>,
     hotkeys_taken: Vec<HotkeyAction>,
+    helpers_taken: Vec<u8>,
     wheel_state: WheelState,
     autohotkey: bool,
     /// Скільки прохань увімкнути звук ще в черзі.
@@ -186,6 +189,7 @@ impl Hub {
             writes: BTreeMap::new(),
             waiting: BTreeMap::new(),
             hotkeys_taken: Vec::new(),
+            helpers_taken: Vec::new(),
             wheel_state: WheelState::default(),
             autohotkey: false,
             find_queued: 0,
@@ -314,6 +318,7 @@ impl Hub {
             sim,
             writes: inner.writes.clone(),
             hotkeys_taken: inner.hotkeys_taken.clone(),
+            helpers_taken: inner.helpers_taken.clone(),
             wheel_state: inner.wheel_state,
             autohotkey: inner.autohotkey,
             ringing: inner.ringing(),
@@ -383,7 +388,8 @@ impl Hub {
             }
         }
         let mut next: Settings = serde_json::from_value(value).map_err(|_| "settings")?;
-        if !next.accept_themes(&self.settings()) {
+        // Зіпсоване відкидаємо цілим: мовчки прибраний макрос лишив би кнопку миші без дії.
+        if !next.accept_themes(&self.settings()) || !next.helpers.is_good() {
             return Err("settings");
         }
         self.change(|s| {
@@ -795,6 +801,21 @@ impl Hub {
         }
     }
 
+    pub fn set_helpers_taken(&self, taken: Vec<u8>) {
+        let changed = std::mem::replace(&mut self.inner().helpers_taken, taken.clone()) != taken;
+        if changed {
+            self.emit(Event::Changed);
+        }
+    }
+
+    /// Дії кнопок миші, які треба виконувати. Імітація справжніх клавіш не чіпає.
+    pub fn helpers_wanted(&self) -> Vec<hub_core::settings::Helper> {
+        if self.mode.is_sim() {
+            return vec![];
+        }
+        self.settings().helpers.list
+    }
+
     /// Чи мають дії коліщатка працювати зараз. `fullscreen` - активна програма займає весь екран.
     pub fn wheel_wanted(&self, fullscreen: bool) -> Result<Wheel, WheelState> {
         let inner = self.inner();
@@ -954,6 +975,32 @@ mod tests {
         hub.set_scenario(KEYBOARD, Scenario::Absent);
         wait(&hub, "absent", |s| link(s, KEYBOARD) == Link::Absent);
         assert_eq!(hub.wheel_wanted(false), Err(WheelState::NoKeyboard));
+    }
+
+    #[test]
+    fn a_bad_helper_changes_nothing() {
+        let (hub, _rx) = hub("helpers", "mouse");
+        let save = |key: u8, steps: Vec<serde_json::Value>| {
+            let action = json!({"type": "macro", "macro": {"name": "a", "steps": steps}});
+            let patch = json!({"helpers": {"list": [{"key": key, "action": action}]}});
+            hub.patch(patch.as_object().unwrap().clone())
+        };
+        let press = |n: usize| -> Vec<serde_json::Value> {
+            let kinds = ["down", "up"].into_iter().cycle();
+            kinds
+                .take(n * 2)
+                .map(|t| json!({"type": t, "key": 4}))
+                .collect()
+        };
+        save(0x73, press(500)).unwrap();
+        let before = hub.settings().helpers;
+        assert_eq!((before.list.len(), before.pause_fullscreen), (1, true));
+        for (key, steps) in [(0x73, press(501)), (0x04, press(1)), (0x72, vec![])] {
+            assert_eq!(save(key, steps), Err("settings"));
+        }
+        assert_eq!(hub.settings().helpers, before);
+        // Імітація справжніх клавіш не забирає.
+        assert!(hub.helpers_wanted().is_empty());
     }
 
     #[test]

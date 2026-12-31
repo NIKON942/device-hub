@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import type { Cell, Device, Link, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
 import { css, fromCss, type Rgb } from "../effects";
@@ -83,9 +83,21 @@ export function Tabs<T extends string>(p: { value: T; options: Choice<T>[]; onCh
   );
 }
 
+/** На закритому списку стрілка чи літера одразу вибрала б інше, а вибір часто пише в пристрій. Тому вони лише відкривають список. */
+function openList(e: KeyboardEvent<HTMLSelectElement>) {
+  const { key, ctrlKey, altKey, metaKey, currentTarget } = e;
+  if (ctrlKey || altKey || metaKey || !(key.length === 1 || /^(Arrow|Page|Home|End)/.test(key))) return;
+  e.preventDefault();
+  try {
+    currentTarget.showPicker();
+  } catch {
+    // Список лишається закритим: його відкриває й Alt зі стрілкою.
+  }
+}
+
 export function Select<T extends string>(p: { label: string; value: T; options: Choice<T>[]; disabled?: boolean; onChange(v: T): void }) {
   return (
-    <select className="key" aria-label={p.label} value={p.value} disabled={p.disabled} onChange={(e) => p.onChange(e.target.value as T)}>
+    <select className="key" aria-label={p.label} value={p.value} disabled={p.disabled} onKeyDown={openList} onChange={(e) => p.onChange(e.target.value as T)}>
       {p.options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}

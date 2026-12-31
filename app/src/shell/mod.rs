@@ -15,10 +15,11 @@ use crate::hub::{HotkeyAction, Hub, LiveState, Snapshot, WheelState};
 use crate::live::{Plan, Runner};
 use canvas::Canvas;
 use hub_actions::Hook;
+use hub_actions::play::{self, Player};
 use hub_core::DeviceId;
 use hub_core::battery::LowBattery;
 use hub_core::i18n::{t, tf};
-use hub_core::settings::{Hotkeys, Settings, Wheel};
+use hub_core::settings::{Helper, HelperAction, Hotkeys, Settings, Wheel};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -40,6 +41,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
+/// Від цього номера йдуть гарячі клавіші дій миші, до нього - навушників. У молодшому байті клавіша,
+/// вище - модифікатори.
+const HELPER: i32 = 0x100;
 /// Стан змінився: перемалювати.
 const UPDATE: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
@@ -47,6 +51,8 @@ const TRAY: u32 = WM_APP + 2;
 const BUTTONS: u32 = WM_APP + 3;
 /// Друга копія програми просить показати вікно.
 const SHOW: u32 = WM_APP + 4;
+/// Кнопка миші не змогла запустити програму.
+const LOST: u32 = WM_APP + 5;
 
 /// Подій про пристрої приходить багато підряд: чекаємо, доки вщухнуть.
 const REFRESH: usize = 1;
@@ -170,6 +176,10 @@ struct Shell {
     bar_hook: Cell<Option<HWINEVENTHOOK>>,
     /// Комбінації, зареєстровані зараз.
     hotkeys: Cell<Hotkeys>,
+    helpers: RefCell<Vec<Helper>>,
+    player: RefCell<Option<Player>>,
+    /// Програма завершується: нових дій не починаємо.
+    leaving: Cell<bool>,
     /// Перехоплення коліщатка й налаштування, з якими воно діє. Без потреби його немає зовсім.
     wheel: RefCell<Option<(Wheel, Hook)>>,
     /// Жива підсвітка й план, з яким її запущено.
@@ -230,6 +240,9 @@ fn run(
             buttons_read: Cell::new(None),
             bar_hook: Cell::new(None),
             hotkeys: Cell::default(),
+            helpers: RefCell::default(),
+            player: RefCell::default(),
+            leaving: Cell::default(),
             wheel: RefCell::new(None),
             live: RefCell::new(None),
             locked: Cell::new(false),
@@ -497,6 +510,75 @@ impl Shell {
         self.hub.set_hotkeys_taken(taken);
     }
 
+    fn register_helpers(&self) {
+        let wanted = self.hub.helpers_wanted();
+        if *self.helpers.borrow() == wanted {
+            return;
+        }
+        // Змінений чи прибраний макрос не має дограватися.
+        self.player.take();
+        let mut taken = Vec::new();
+        for old in self.helpers.replace(wanted.clone()) {
+            for held in 0..16 {
+                let id = HELPER * (held + 1) + i32::from(old.key);
+                // SAFETY: вікно наше, клавішу зареєстрували ми.
+                let _ = unsafe { UnregisterHotKey(Some(self.block), id) };
+            }
+        }
+        for helper in wanted {
+            // З усіма модифікаторами: їх може тримати власник або сам макрос, який треба спинити.
+            let done = (0..16).all(|held| {
+                let id = HELPER * (held + 1) + i32::from(helper.key);
+                let flags = MOD_NOREPEAT | HOT_KEY_MODIFIERS(held as u32);
+                // SAFETY: вікно наше.
+                helper.virtual_key().is_some_and(|code| unsafe {
+                    RegisterHotKey(Some(self.block), id, flags, code.into()).is_ok()
+                })
+            });
+            if !done {
+                taken.push(helper.key);
+            }
+        }
+        self.hub.set_helpers_taken(taken);
+    }
+
+    /// Кнопка миші надіслала свою клавішу.
+    fn help(&self, key: u8) {
+        if self.leaving.get() {
+            return;
+        }
+        let helpers = self.helpers.borrow();
+        let Some(helper) = helpers.iter().find(|h| h.key == key) else {
+            return;
+        };
+        match &helper.action {
+            HelperAction::Macro { r#macro: played } => {
+                // Попередній макрос спиняємо завжди, а повторне натискання лише це й робить.
+                let last = self.player.take();
+                let again = last.as_ref().is_some_and(|p| p.is_playing(key));
+                drop(last);
+                let paused =
+                    self.hub.settings().helpers.pause_fullscreen && taskbar::fullscreen_game();
+                if !again && !paused {
+                    *self.player.borrow_mut() = Some(Player::start(key, played.clone()));
+                }
+            }
+            HelperAction::Launch { path, args } => {
+                let (path, args) = (path.clone(), args.clone());
+                let block = self.block.0 as isize;
+                // Диск і оболонка можуть відповідати довго.
+                std::thread::spawn(move || {
+                    if !play::launch(&path, &args) {
+                        // SAFETY: лише повідомлення; якщо вікна вже немає, воно не дійде.
+                        let _ = unsafe {
+                            PostMessageW(Some(HWND(block as _)), LOST, WPARAM(0), LPARAM(0))
+                        };
+                    }
+                });
+            }
+        }
+    }
+
     /// Вмикає, міняє або знімає перехоплення коліщатка.
     fn arm_wheel(&self) {
         let state = match self.hub.wheel_wanted(taskbar::fullscreen_game()) {
@@ -555,6 +637,7 @@ impl Shell {
 
     fn update(&self) {
         self.register_hotkeys();
+        self.register_helpers();
         self.arm_wheel();
         self.arm_live();
         self.dock();
@@ -672,6 +755,9 @@ impl Shell {
         match action {
             Action::Refresh => self.hub.refresh(),
             Action::Quit => {
+                // Процес може скінчитися одразу, а натиснуті макросом клавіші треба відпустити.
+                self.leaving.set(true);
+                self.player.take();
                 // Значок прибираємо першим, інакше він лишиться в треї привидом.
                 self.tray.replace(Tray::new(HWND::default(), TRAY));
                 (self.act)(Action::Quit);
@@ -685,13 +771,20 @@ impl Shell {
             UPDATE => self.update(),
             BUTTONS => self.dock(),
             SHOW => (self.act)(Action::Open(Page::Devices)),
+            // Програму видалили чи перенесли: показуємо, де це виправити.
+            LOST => (self.act)(Action::Open(Page::Device(DeviceId::DEATHADDER))),
             TRAY => match lp.0 as u32 {
                 WM_LBUTTONUP => (self.act)(Action::Open(Page::Devices)),
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.show_popup(Popup::Menu, cursor()),
                 _ => {}
             },
             // Windows завершує сеанс: пункт меню "Вийти" вже ніхто не натисне.
-            WM_ENDSESSION if wp.0 != 0 => self.hub.quiet(),
+            WM_ENDSESSION if wp.0 != 0 => {
+                self.leaving.set(true);
+                self.player.take();
+                self.hub.quiet()
+            }
+            WM_HOTKEY if wp.0 >= HELPER as usize => self.help(wp.0 as u8),
             WM_HOTKEY => {
                 let action = match wp.0 {
                     1 => HotkeyAction::Connect,
@@ -720,7 +813,11 @@ impl Shell {
             }
             WM_WTSSESSION_CHANGE => {
                 match wp.0 as u32 {
-                    WTS_SESSION_LOCK => self.locked.set(true),
+                    WTS_SESSION_LOCK => {
+                        // Екран блокування клавіш від програм не приймає.
+                        self.player.take();
+                        self.locked.set(true)
+                    }
                     WTS_SESSION_UNLOCK => self.locked.set(false),
                     _ => return None,
                 }

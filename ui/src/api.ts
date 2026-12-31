@@ -299,6 +299,13 @@ export interface Live {
   darkDisplay: boolean;
 }
 
+/** Що програма робить сама, коли кнопка миші надсилає F13-F24. */
+export interface Helper {
+  /** HID usage. */
+  key: number;
+  action: { type: "macro"; macro: Macro } | { type: "launch"; path: string; args: string };
+}
+
 export interface Settings {
   /** `system` або назва однієї теми. */
   theme: string;
@@ -317,6 +324,7 @@ export interface Settings {
   consents: Partial<Record<DeviceId, Consents>>;
   hotkeys: { connect: Combo | null; noise: Combo | null };
   wheel: Wheel;
+  helpers: { pauseFullscreen: boolean; list: Helper[] };
   live: Live;
   /** Порожній список програма замінює типовим. */
   popup: PopupDevice[];
@@ -331,6 +339,8 @@ export interface Snapshot {
   /** Як закінчилася остання зміна пристрою. */
   writes: Partial<Record<DeviceId, { state: "pending" | "applied" | "failed"; error: string | null }>>;
   hotkeysTaken: ("connect" | "noise")[];
+  /** Клавіші дій миші, які тримає інша програма. */
+  helpersTaken: number[];
   wheelState: "off" | "on" | "noKeyboard" | "paused" | "failed" | "simulated";
   /** Запущено AutoHotkey. */
   autohotkey: boolean;
@@ -353,6 +363,8 @@ export interface Api {
   setScenario(device: DeviceId, scenario: Scenario): Promise<void>;
   /** Спливна панель картинкою PNG, намальована самою програмою. `null` у браузері. */
   popupPicture(scale: number): Promise<ArrayBuffer | null>;
+  /** Вікно вибору програми. `null` - передумали. */
+  pickProgram(): Promise<string | null>;
   onChange(call: () => void): () => void;
   onPage(call: (page: string) => void): () => void;
 }
@@ -371,6 +383,7 @@ const tauri: Api = {
   apply: (device, change, confirmed, connection) => invoke("apply_change", { device, change, confirmed, connection }),
   setScenario: (device, scenario) => invoke("set_scenario", { device, scenario }),
   popupPicture: (scale) => invoke("popup_picture", { scale }),
+  pickProgram: () => invoke("pick_program"),
   onChange: (call) => subscribe("changed", call),
   onPage: (call) => subscribe("page", call),
 };

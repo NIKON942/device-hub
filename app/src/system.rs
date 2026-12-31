@@ -119,6 +119,26 @@ pub fn stay_awake(on: bool) {
     unsafe { SetThreadExecutionState(wanted) };
 }
 
+/// Стандартне вікно вибору файлу. `None` - власник передумав.
+pub fn pick_program(owner: HWND) -> Option<String> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut path = [0u16; 1024];
+    let mut ask = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: w!("*.exe; *.lnk; *.bat; *.cmd\0*.exe;*.lnk;*.bat;*.cmd\0*.*\0*.*\0"),
+        lpstrFile: windows::core::PWSTR(path.as_mut_ptr()),
+        nMaxFile: path.len() as u32,
+        // Інакше вікно змінило б поточну папку програми, а від ярлика лишилася б ціль без параметрів.
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_NODEREFERENCELINKS,
+        ..Default::default()
+    };
+    // SAFETY: буфер і рядки живуть до кінця виклику, довжину вказано.
+    let picked = unsafe { GetOpenFileNameW(&mut ask) }.as_bool();
+    let end = path.iter().position(|c| *c == 0)?;
+    picked.then(|| String::from_utf16_lossy(&path[..end]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,11 +1,14 @@
 import { useState } from "react";
-import type { ButtonAction, ButtonState, Dpi, MouseDetails } from "../api";
+import type { ButtonAction, ButtonState, Dpi, MouseDetails, Snapshot } from "../api";
 import { useChanges } from "../changes";
+import { type Draft, Helpers, newHelper, type Pick, useHelperName } from "../components/Helpers";
 import { KeyCapture } from "../components/KeyCapture";
 import { Note, Row, Segments, Select, Unverified } from "../components/controls";
 import { type Callout, Drawing, mouseLayout, MousePicture, onMouse } from "../components/pictures";
 import { comboName, hex } from "../hid";
+import { isHelpers } from "../helpers";
 import { type Key, useText } from "../i18n";
+import type { Setter } from "./Buds";
 
 /** HID consumer usage. */
 export const MEDIA: [usage: number, key: Key][] = [
@@ -25,6 +28,8 @@ const CHOICES: ButtonAction[] = [
   { type: "disabled" },
 ];
 const KEYS = "keys";
+const OWN = ["macro", "launch"] as const;
+const HELPER = "helper:";
 
 const same = (a: ButtonAction, b: ButtonAction) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 const sorted = (a: ButtonAction) => Object.entries(a).sort(([x], [y]) => x.localeCompare(y));
@@ -49,10 +54,13 @@ function useActionName() {
   };
 }
 
-function ButtonChoice({ state }: { state: ButtonState }) {
+function ButtonChoice({ state, buttons, snapshot, busy, edit }: { state: ButtonState; buttons: ButtonState[]; snapshot: Snapshot; busy: boolean; edit(d: Draft): void }) {
   const { t } = useText();
   const { send } = useChanges();
   const name = useActionName();
+  const helperName = useHelperName();
+  const helpers = snapshot.settings.helpers.list;
+  const helper = helpers.find((h) => isHelpers(state.action, h));
   const [capturing, setCapturing] = useState(false);
   const label = t(`mouse.button.${state.button}`);
   const set = (action: ButtonAction) => send({ type: "button", button: state.button, action });
@@ -69,19 +77,27 @@ function ButtonChoice({ state }: { state: ButtonState }) {
     );
   }
   const at = CHOICES.findIndex((c) => same(c, state.action));
-  const own = at < 0 ? [{ value: "now", label: name(state.action, state.raw) }] : [];
+  const own = at < 0 && !helper ? [{ value: "now", label: name(state.action, state.raw) }] : [];
   return (
     <Select
       label={label}
-      value={at < 0 ? "now" : String(at)}
+      value={helper ? HELPER + helper.key : at < 0 ? "now" : String(at)}
       options={[
         ...own,
         ...CHOICES.map((c, i) => ({ value: String(i), label: name(c, []) })),
         { value: KEYS, label: `${t("button.keys")}...` },
+        ...helpers.map((h) => ({ value: HELPER + h.key, label: helperName(h) })),
+        // Одна дія за раз, і лише доки є вільна клавіша.
+        ...(busy || !newHelper(snapshot, buttons, "macro", "") ? [] : OWN).map((value) => ({ value, label: `${t(`helper.new.${value}`)}...` })),
       ]}
       onChange={(value) => {
         const action = CHOICES[Number(value)];
-        if (value === KEYS) setCapturing(true);
+        const type = OWN.find((o) => o === value);
+        if (type) {
+          const fresh = newHelper(snapshot, buttons, type, t("macro.default", { n: helpers.length + 1 }));
+          if (fresh) edit({ helper: fresh, button: state.button });
+        } else if (value.startsWith(HELPER)) set({ type: "key", modifiers: 0, usage: Number(value.slice(HELPER.length)) });
+        else if (value === KEYS) setCapturing(true);
         else if (action) set(action);
       }}
     />
@@ -215,18 +231,20 @@ function IdleRow({ mouse }: { mouse: MouseDetails }) {
   );
 }
 
-export function MouseButtons({ mouse, id }: { mouse: MouseDetails; id: string | null }) {
+export function MouseButtons({ mouse, id, snapshot, set, pick }: { mouse: MouseDetails; id: string | null; snapshot: Snapshot; set: Setter; pick: Pick }) {
   const { t } = useText();
   const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const layout = mouseLayout(id);
   const callouts = mouse.buttons.map((state): Callout => {
     const { side, top, point } = layout.buttons[state.button];
-    return { side, top, point: onMouse(layout, point), label: t(`mouse.button.${state.button}`), children: <ButtonChoice state={state} /> };
+    return { side, top, point: onMouse(layout, point), label: t(`mouse.button.${state.button}`), children: <ButtonChoice state={state} buttons={mouse.buttons} snapshot={snapshot} busy={!!draft} edit={setDraft} /> };
   });
   return (
     <>
       <Drawing picture={<MousePicture layout={layout} buttons={mouse.buttons.map((b) => b.button)} />} callouts={callouts} />
       {mouse.buttons.length === 0 ? <Note>{t("mouse.noButtons")}</Note> : <Unverified write="mouseButton" />}
+      <Helpers key={draft?.helper.key} snapshot={snapshot} set={set} pick={pick} buttons={mouse.buttons} draft={draft} edit={setDraft} />
       <div>
         <DpiRow mouse={mouse} first />
         {editing ? (

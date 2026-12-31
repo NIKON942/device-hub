@@ -62,7 +62,13 @@ export function App({ api }: { api: Api }) {
 
   const run = useCallback((command: Promise<void>) => {
     setFailure(undefined);
-    command.catch((code: unknown) => setFailure(String(code)));
+    return command.then(
+      () => true,
+      (code: unknown) => {
+        setFailure(String(code));
+        return false;
+      },
+    );
   }, []);
 
   const apply = useCallback(
@@ -139,7 +145,7 @@ export function App({ api }: { api: Api }) {
             {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} preview={setDraft} />}
             {device && (
                 <ChangesOf device={device} settings={snapshot.settings} send={send}>
-                  <DevicePage key={device.device} device={device} snapshot={snapshot} refresh={() => run(api.refresh())} set={set} />
+                  <DevicePage key={device.device} device={device} snapshot={snapshot} refresh={() => void run(api.refresh())} set={set} pick={api.pickProgram} />
                 </ChangesOf>
               )}
             </div>

@@ -61,6 +61,12 @@ fn set_scenario(hub: Hubs, device: DeviceId, scenario: Scenario) {
     hub.set_scenario(device, scenario);
 }
 
+/// Поза головним потоком: вікно вибору чекає на власника.
+#[tauri::command(async)]
+fn pick_program(window: tauri::WebviewWindow) -> Option<String> {
+    system::pick_program(window.hwnd().ok()?)
+}
+
 /// Картка блока в PNG: у налаштуваннях видно саме те, що намалює програма.
 #[tauri::command]
 fn popup_picture(hub: Hubs, scale: f32) -> tauri::ipc::Response {
@@ -98,7 +104,8 @@ fn main() -> ExitCode {
             set_autostart,
             apply_change,
             set_scenario,
-            popup_picture
+            popup_picture,
+            pick_program
         ])
         .on_window_event({
             let hub = hub.clone();

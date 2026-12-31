@@ -24,6 +24,7 @@ Other models are not supported, even similar ones.
 - assign seven buttons: clicks, key combinations, media, DPI
 - up to five DPI stages, X and Y separately
 - polling rate, sleep time, low battery threshold
+- macros and launching programs with a button: the mouse sends F13-F24 and the running program does the rest (not tested on the mouse yet)
 - restore the buttons as they were before the first change
 
 ![Mouse](docs/images/en/mouse.png)
@@ -83,7 +84,7 @@ To remove the program, turn off starting with Windows in its settings, quit it f
 
 The keyboard can be changed over the cable and over the dongle. Connect it with the cable the first time: other keyboards use the same dongle, so until then the program does not talk to it over the dongle. Over Bluetooth the mouse and keyboard do not accept settings, only the battery level is shown.
 
-Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys, wheel actions and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
+Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys, wheel actions, mouse button macros and launching, live lighting and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
 
 ### How the devices are protected
 

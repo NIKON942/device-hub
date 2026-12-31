@@ -6,6 +6,7 @@ import { KeyboardPicture } from "../components/KeyboardPicture";
 import { errorKey, type Key, useText } from "../i18n";
 import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
 import { KEYBOARD_TABS, KeyboardTabs } from "./Keyboard";
+import type { Pick } from "../components/Helpers";
 import { WheelTab } from "./Wheel";
 import { MouseButtons, MousePower } from "./Mouse";
 
@@ -45,7 +46,7 @@ function About({ device }: { device: Device }) {
   );
 }
 
-function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; snapshot: Snapshot; set: Setter }) {
+function Content({ device, tab, snapshot, set, pick }: { device: Device; tab: Tab; snapshot: Snapshot; set: Setter; pick: Pick }) {
   const { t } = useText();
   const d = device.details;
   if (tab === "about") return <About device={device} />;
@@ -57,7 +58,7 @@ function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; sna
   return (
     // Старі дані сонного пристрою видно, але змінити їх не можна.
     <fieldset disabled={device.link !== "ready"}>
-      {d?.type === "mouse" && (tab === "power" ? <MousePower mouse={d} /> : <MouseButtons mouse={d} id={device.id} />)}
+      {d?.type === "mouse" && (tab === "power" ? <MousePower mouse={d} /> : <MouseButtons mouse={d} id={device.id} snapshot={snapshot} set={set} pick={pick} />)}
       {d?.type === "buds" && <BudsSound buds={d} />}
       {device.kind === "keyboard" && !d && <KeyboardPicture />}
     </fieldset>
@@ -66,7 +67,7 @@ function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; sna
 
 const STORED: Record<Device["kind"], Key> = { mouse: "mouse.stored", buds: "buds.stored", keyboard: "keyboard.where" };
 
-export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): void; set: Setter }) {
+export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): void; set: Setter; pick: Pick }) {
   const { device, snapshot, refresh } = p;
   const { t, time } = useText();
   const { send, consents } = useChanges();
@@ -93,7 +94,7 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
         ))}
       {device.error && <Note>{t(errorKey(device.error))}</Note>}
       <WriteNote device={device} snapshot={snapshot} />
-      <Content device={device} tab={tab} snapshot={snapshot} set={p.set} />
+      <Content device={device} tab={tab} snapshot={snapshot} set={p.set} pick={p.pick} />
       {device.kind === "keyboard" && (
         <fieldset disabled={!ready}>
           <KeyboardTabs device={device} snapshot={snapshot} set={p.set} tab={KEYBOARD_TABS.find((x) => x === tab) ?? null} />

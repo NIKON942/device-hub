@@ -1,6 +1,7 @@
 //! Налаштування програми: один JSON із номером версії схеми та резервною копією.
 
 use crate::live::Live;
+use crate::macros::{MAX_REPEAT, Macro, MacroStep};
 use crate::sim::Mode;
 use crate::themes::{self, Theme};
 use crate::{Connection, DeviceId, DeviceKind, WriteKind};
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 /// 2 - згоди й панель за ID пристрою, а не за родиною.
@@ -57,6 +59,83 @@ pub struct Hotkeys {
     pub connect: Option<Hotkey>,
     /// Наступний режим шуму.
     pub noise: Option<Hotkey>,
+}
+
+/// Клавіші F13-F24: їх надсилає кнопка миші, а натискати на клавіатурі їх нема чим.
+const HELPER_KEYS: RangeInclusive<u8> = 0x68..=0x73;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum HelperAction {
+    Macro {
+        r#macro: Macro,
+    },
+    /// Відкрити файл, наче двічі клацнули по ньому.
+    Launch {
+        path: String,
+        #[serde(default)]
+        args: String,
+    },
+}
+
+/// Те, що програма робить сама, коли кнопка миші надсилає клавішу `key`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Helper {
+    pub key: u8,
+    pub action: HelperAction,
+}
+
+impl Helper {
+    pub fn is_good(&self) -> bool {
+        HELPER_KEYS.contains(&self.key)
+            && match &self.action {
+                HelperAction::Macro { r#macro: m } => {
+                    let restarts = |s: &MacroStep| matches!(s, MacroStep::Down { key } if HELPER_KEYS.contains(key));
+                    !m.steps.is_empty()
+                        && m.steps.len() <= 1000
+                        && (1..=MAX_REPEAT).contains(&m.repeat)
+                        && m.is_sound()
+                        && !m.steps.iter().any(restarts)
+                }
+                HelperAction::Launch { path, .. } => Path::new(path).is_absolute(),
+            }
+    }
+
+    /// Код клавіші Windows.
+    pub fn virtual_key(&self) -> Option<u16> {
+        let usage = self.key;
+        Hotkey {
+            modifiers: 0,
+            usage,
+        }
+        .virtual_key()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Helpers {
+    /// Макросів у грі на весь екран не відтворювати: античіт може вважати їх забороненими.
+    pub pause_fullscreen: bool,
+    pub list: Vec<Helper>,
+}
+
+impl Helpers {
+    pub fn is_good(&self) -> bool {
+        let mut keys: Vec<u8> = self.list.iter().map(|h| h.key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.len() == self.list.len() && self.list.iter().all(Helper::is_good)
+    }
+}
+
+impl Default for Helpers {
+    fn default() -> Self {
+        Self {
+            pause_fullscreen: true,
+            list: vec![],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +334,8 @@ pub struct Settings {
     pub consents: BTreeMap<DeviceId, Consents>,
     pub hotkeys: Hotkeys,
     pub wheel: Wheel,
+    /// Макроси й запуск програм кнопками миші.
+    pub helpers: Helpers,
     /// Жива підсвітка клавіатури.
     pub live: Live,
     pub popup: Vec<PopupDevice>,
@@ -277,6 +358,7 @@ impl Default for Settings {
             seen: vec![],
             consents: BTreeMap::new(),
             hotkeys: Hotkeys::default(),
+            helpers: Helpers::default(),
             wheel: Wheel::default(),
             live: Live::default(),
             popup: DeviceId::SUPPORTED.map(PopupDevice::new).to_vec(),
@@ -296,6 +378,12 @@ impl Settings {
         }
         // Межі ті самі, що в `SideEdge.tsx`: ширша панель не лишила б місця рисунку клавіатури.
         self.side_width = self.side_width.clamp(160, 280);
+        let mut used = vec![];
+        self.helpers.list.retain(|h| {
+            let good = h.is_good() && !used.contains(&h.key);
+            used.push(h.key);
+            good
+        });
         self.live.tidy();
         PopupDevice::tidy(&mut self.popup);
         self.tidy_themes();
@@ -457,6 +545,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn helpers_with_mistakes_are_dropped() {
+        use MacroStep::*;
+        let made = |key, steps| Helper {
+            key,
+            action: HelperAction::Macro {
+                r#macro: Macro {
+                    name: "m".into(),
+                    steps,
+                    repeat: 1,
+                },
+            },
+        };
+        let press = |key| vec![Down { key }, Up { key }];
+        let launch = |key, path: &str| Helper {
+            key,
+            action: HelperAction::Launch {
+                path: path.into(),
+                args: String::new(),
+            },
+        };
+        let mut s = Settings::default();
+        s.helpers.list = vec![
+            made(0x68, press(4)),
+            // Та сама клавіша вдруге, звичайна клавіша, залишена натиснутою, сам себе, порожній.
+            made(0x68, press(5)),
+            made(0x04, press(4)),
+            made(0x69, vec![Down { key: 4 }]),
+            made(0x6A, press(0x6A)),
+            made(0x6B, vec![]),
+            launch(0x6C, "notepad.exe"),
+            launch(0x73, r"C:\Example\app.exe"),
+        ];
+        s.tidy();
+        let left: Vec<u8> = s.helpers.list.iter().map(|h| h.key).collect();
+        assert_eq!(left, [0x68, 0x73]);
+        assert_eq!(s.helpers.list[1].virtual_key(), Some(0x87));
+    }
+
+    #[test]
     fn hotkeys_never_take_plain_typing() {
         let key = |modifiers, usage| Hotkey { modifiers, usage }.virtual_key();
         // Ctrl+Alt+B, Win+0, F13.
@@ -584,6 +711,7 @@ mod tests {
                 }),
                 noise: None,
             },
+            helpers: Helpers::default(),
             live: Live::default(),
             wheel: Wheel {
                 on: true,

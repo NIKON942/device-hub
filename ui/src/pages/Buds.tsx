@@ -178,7 +178,8 @@ function HotkeyRow({ name, snapshot, set }: { name: "connect" | "noise"; snapsho
   );
 }
 
-export type Setter = (patch: Parameters<Api["changeSettings"]>[0]) => void;
+/** `false` - не збережено, причину програма вже показала. */
+export type Setter = (patch: Parameters<Api["changeSettings"]>[0]) => Promise<boolean>;
 
 export function BudsLink({ device, snapshot, set }: { device: Device; snapshot: Snapshot; set: Setter }) {
   const { t } = useText();

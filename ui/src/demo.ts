@@ -193,6 +193,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       consents: {},
       hotkeys: { connect: null, noise: null },
       live: { mode: "off", scheme: "rainbow", animation: "wave", color: [0, 160, 255], brightness: 5, speed: 3, sensitivity: 3, darkLocked: false, darkDisplay: false },
+      helpers: { pauseFullscreen: true, list: [] },
       wheel: { on: false, turn: "volume", press: "screenshot", altTurn: "tracks", ctrlTurn: "arrows", shiftTurn: "scroll", ctrlAltTurn: "desktops", pauseFullscreen: true },
       popup: POPUP,
     },
@@ -202,6 +203,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     progress: {},
     liveState: "off",
     hotkeysTaken: [],
+    helpersTaken: [],
     wheelState: "off",
     autohotkey: false,
     ringing: false,
@@ -225,6 +227,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     refresh: () => change({}),
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
     popupPicture: async () => null,
+    pickProgram: async () => "C:\\Example\\app.exe",
     setAutostart: (autostart) => change({ autostart }),
     apply: async (id, asked, confirmed, connection) => {
       const kind = kindOf(id);

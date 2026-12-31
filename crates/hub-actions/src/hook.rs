@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Позначка на клавішах, які натиснула ця програма ("DHub").
-const OURS: usize = 0x4448_7562;
+pub(crate) const OURS: usize = 0x4448_7562;
 
 thread_local! {
     static LISTENER: RefCell<Option<(Decider, Sender<Job>)>> = const { RefCell::new(None) };
@@ -126,7 +126,7 @@ fn work(inbox: &Receiver<Job>) {
 }
 
 /// Одним викликом: між цими клавішами Windows не вставить натиснутих власником.
-fn send(all: &[INPUT]) {
+pub(crate) fn send(all: &[INPUT]) {
     // SAFETY: масив чинний до кінця виклику, розмір елемента правильний.
     unsafe { SendInput(all, size_of::<INPUT>() as i32) };
 }

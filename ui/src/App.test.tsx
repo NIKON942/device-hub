@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { freeKey, goodHelper } from "./helpers";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
@@ -687,6 +688,39 @@ test("власні кольори не губить чернетку ефект�
   await screen.findByText(uk["keyboard.stored"]);
   tab(uk["tab.light"]);
   expect(screen.getByText(uk["effect.7"]).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("миша: макрос і запуск програми стають на кнопку через вільну F-клавішу", async () => {
+  const api = await start();
+  const settings = vi.spyOn(api, "changeSettings");
+  const apply = vi.spyOn(api, "apply");
+  go(uk["device.mouse"]);
+  const button = uk["mouse.button.back"];
+  // Нічого не пропонуємо, доки власник сам не вибрав дію на кнопці.
+  expect(screen.queryByText(uk["helper.title"])).toBeNull();
+  choose(button, `${uk["helper.new.launch"]}...`);
+  expect(screen.getByText(`Для кнопки: ${button}`)).toBeTruthy();
+  const save = () => screen.getByText(uk["consent.write"]) as HTMLButtonElement;
+  expect(save().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(uk["helper.path"]), { target: { value: "notepad.exe" } });
+  expect(save().disabled).toBe(true);
+  fireEvent.click(screen.getByText(uk["helper.browse"]));
+  await waitFor(() => expect(save().disabled).toBe(false));
+  fireEvent.click(save());
+  const helper = { key: 0x73, action: { type: "launch", path: "C:\\Example\\app.exe", args: "" } };
+  expect(settings.mock.calls.at(-1)![0]).toMatchObject({ helpers: { list: [helper] } });
+  await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]).toEqual({ type: "button", button: "back", action: { type: "key", modifiers: 0, usage: 0x73 } }));
+  // Дію вже можна вибрати й для іншої кнопки.
+  await waitFor(() => expect(screen.getAllByText("Запуск: app.exe").length).toBeGreaterThan(0));
+});
+
+test("вільна клавіша для дії миші: зайнятих не беремо, макрос не запускає сам себе", () => {
+  const list = [{ key: 0x73, action: { type: "launch" as const, path: "C:\\a.exe", args: "" } }];
+  const hotkeys = { connect: { modifiers: 0, usage: 0x72 }, noise: null };
+  const buttons = [{ button: "back" as const, action: { type: "key" as const, modifiers: 1, usage: 0x71 }, raw: [] }];
+  expect(freeKey({ helpers: { pauseFullscreen: true, list }, hotkeys }, buttons)).toBe(0x70);
+  const made = (key: number) => ({ key: 0x70, action: { type: "macro" as const, macro: { name: "", repeat: 1, steps: [{ type: "down" as const, key }, { type: "up" as const, key }] } } });
+  expect([made(4), made(0x68)].map(goodHelper)).toEqual([true, false]);
 });
 
 test("жива підсвітка: спершу перевірка, потім усе застосовується одразу", async () => {
