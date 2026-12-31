@@ -1,4 +1,4 @@
-//! Миша Razer DeathAdder V2 X HyperSpeed. Поки лише читання: інших команд у крейті немає.
+//! Миша Razer DeathAdder V2 X HyperSpeed. Записи перелічено в `protocol::Write`, інших у крейті немає.
 
 mod device;
 mod hid;
@@ -17,7 +17,7 @@ pub const PID: u16 = 0x009C;
 pub fn mouse(journal: Journal, sim: Option<SimHandle>) -> Mouse {
     match sim {
         Some(handle) => Mouse::new(
-            Box::new(sim::SimPort(handle)),
+            Box::new(sim::SimPort::new(handle)),
             journal,
             std::time::Duration::ZERO,
         ),

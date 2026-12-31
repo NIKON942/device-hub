@@ -2,14 +2,17 @@
 //! Про конкретні протоколи тут нічого немає, вони у крейтах `dev-*`.
 
 pub mod battery;
+pub mod change;
 pub mod conflicts;
 pub mod i18n;
 pub mod journal;
 pub mod model;
+pub mod originals;
 pub mod settings;
 pub mod sim;
 pub mod worker;
 
+pub use change::{Change, WriteKind};
 pub use model::*;
 
 /// Секунди від початку епохи Unix.

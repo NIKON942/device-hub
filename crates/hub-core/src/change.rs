@@ -1,0 +1,289 @@
+//! Зміни, які можна попросити зробити. Самі байти команд - у крейтах `dev-*`.
+
+use crate::{
+    ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, MouseButton,
+    NoiseMode, Side, Tap, TapAction,
+};
+use serde::{Deserialize, Serialize};
+
+pub const DPI_RANGE: std::ops::RangeInclusive<u16> = 100..=14000;
+pub const MAX_STAGES: usize = 5;
+pub const POLLING: [u16; 3] = [125, 500, 1000];
+/// Секунди.
+pub const IDLE_RANGE: std::ops::RangeInclusive<u16> = 60..=900;
+/// Відсотки.
+pub const THRESHOLD_RANGE: std::ops::RangeInclusive<u8> = 5..=25;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "type"
+)]
+pub enum Change {
+    Stages {
+        stages: Vec<Dpi>,
+        active: usize,
+    },
+    Polling {
+        hz: u16,
+    },
+    Idle {
+        seconds: u16,
+    },
+    LowThreshold {
+        percent: u8,
+    },
+    Button {
+        button: MouseButton,
+        action: ButtonAction,
+    },
+    /// Початкові призначення. Список підставляє програма зі збереженого файлу, а не інтерфейс.
+    RestoreButtons {
+        #[serde(skip)]
+        saved: Vec<ButtonState>,
+    },
+    Noise {
+        mode: NoiseMode,
+    },
+    /// Режими, які по черзі вмикає утримання.
+    HoldCycle {
+        modes: Vec<NoiseMode>,
+    },
+    Equalizer {
+        preset: Equalizer,
+    },
+    Gesture {
+        side: Side,
+        tap: Tap,
+        action: TapAction,
+    },
+    WearDetection {
+        on: bool,
+    },
+    GameMode {
+        on: bool,
+    },
+    /// Гучний звук у навушниках, щоб їх знайти.
+    Find {
+        on: bool,
+    },
+    /// Далі дії Windows: команд навушникам вони не надсилають.
+    Connect,
+    Disconnect,
+    TakeSound,
+}
+
+/// Тип команди запису. Для кожного типу потрібна окрема згода на перший запис.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WriteKind {
+    MouseStages,
+    MousePolling,
+    MouseIdle,
+    MouseThreshold,
+    MouseButton,
+    BudsNoise,
+    BudsHold,
+    BudsEqualizer,
+    BudsGesture,
+    BudsWear,
+    BudsGame,
+    BudsFind,
+}
+
+impl WriteKind {
+    pub const ALL: [WriteKind; 12] = [
+        WriteKind::MouseStages,
+        WriteKind::MousePolling,
+        WriteKind::MouseIdle,
+        WriteKind::MouseThreshold,
+        WriteKind::MouseButton,
+        WriteKind::BudsNoise,
+        WriteKind::BudsHold,
+        WriteKind::BudsEqualizer,
+        WriteKind::BudsGesture,
+        WriteKind::BudsWear,
+        WriteKind::BudsGame,
+        WriteKind::BudsFind,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            WriteKind::MouseStages => "mouseStages",
+            WriteKind::MousePolling => "mousePolling",
+            WriteKind::MouseIdle => "mouseIdle",
+            WriteKind::MouseThreshold => "mouseThreshold",
+            WriteKind::MouseButton => "mouseButton",
+            WriteKind::BudsNoise => "budsNoise",
+            WriteKind::BudsHold => "budsHold",
+            WriteKind::BudsEqualizer => "budsEqualizer",
+            WriteKind::BudsGesture => "budsGesture",
+            WriteKind::BudsWear => "budsWear",
+            WriteKind::BudsGame => "budsGame",
+            WriteKind::BudsFind => "budsFind",
+        }
+    }
+}
+
+impl Change {
+    /// `None` - дія Windows, а не команда пристрою.
+    pub fn write_kind(&self) -> Option<WriteKind> {
+        Some(match self {
+            Change::Stages { .. } => WriteKind::MouseStages,
+            Change::Polling { .. } => WriteKind::MousePolling,
+            Change::Idle { .. } => WriteKind::MouseIdle,
+            Change::LowThreshold { .. } => WriteKind::MouseThreshold,
+            Change::Button { .. } | Change::RestoreButtons { .. } => WriteKind::MouseButton,
+            Change::Noise { .. } => WriteKind::BudsNoise,
+            Change::HoldCycle { .. } => WriteKind::BudsHold,
+            Change::Equalizer { .. } => WriteKind::BudsEqualizer,
+            Change::Gesture { .. } => WriteKind::BudsGesture,
+            Change::WearDetection { .. } => WriteKind::BudsWear,
+            Change::GameMode { .. } => WriteKind::BudsGame,
+            Change::Find { .. } => WriteKind::BudsFind,
+            Change::Connect | Change::Disconnect | Change::TakeSound => return None,
+        })
+    }
+
+    pub fn device(&self) -> DeviceKind {
+        match self.write_kind() {
+            Some(
+                WriteKind::MouseStages
+                | WriteKind::MousePolling
+                | WriteKind::MouseIdle
+                | WriteKind::MouseThreshold
+                | WriteKind::MouseButton,
+            ) => DeviceKind::Mouse,
+            _ => DeviceKind::Buds,
+        }
+    }
+
+    /// Чи припустимі самі значення. Перевіряється до черги пристрою і ще раз перед кодуванням.
+    pub fn check(&self) -> Result<(), ErrorCode> {
+        let good = match self {
+            Change::Stages { stages, active } => {
+                (1..=MAX_STAGES).contains(&stages.len())
+                    && *active < stages.len()
+                    && stages
+                        .iter()
+                        .all(|s| DPI_RANGE.contains(&s.x) && DPI_RANGE.contains(&s.y))
+            }
+            Change::Polling { hz } => POLLING.contains(hz),
+            Change::Idle { seconds } => IDLE_RANGE.contains(seconds),
+            Change::LowThreshold { percent } => THRESHOLD_RANGE.contains(percent),
+            Change::Button { action, .. } => *action != ButtonAction::Other,
+            Change::HoldCycle { modes } => !modes.is_empty(),
+            Change::Gesture { action, .. } => *action != TapAction::Other,
+            _ => true,
+        };
+        if good {
+            Ok(())
+        } else {
+            Err(ErrorCode::Invalid)
+        }
+    }
+
+    /// Чи є в збережених початкових даних значення, яке ця зміна затре.
+    pub fn is_saved_in(&self, original: &Details) -> bool {
+        match (self, original) {
+            // Разом із рівнями змінюється й діюче значення.
+            (Change::Stages { .. }, Details::Mouse(m)) => !m.stages.is_empty() && m.dpi.is_some(),
+            (Change::Polling { .. }, Details::Mouse(m)) => m.polling_hz.is_some(),
+            (Change::Idle { .. }, Details::Mouse(m)) => m.idle_seconds.is_some(),
+            (Change::LowThreshold { .. }, Details::Mouse(m)) => m.low_percent.is_some(),
+            (Change::Button { button, .. }, Details::Mouse(m)) => m.button(*button).is_some(),
+            (Change::RestoreButtons { .. }, Details::Mouse(m)) => !m.buttons.is_empty(),
+            (Change::Noise { .. }, Details::Buds(b)) => b.noise.is_some(),
+            (Change::HoldCycle { .. }, Details::Buds(b)) => b.hold_cycle.is_some(),
+            (Change::Equalizer { .. }, Details::Buds(b)) => b.equalizer.is_some(),
+            (Change::Gesture { side, tap, .. }, Details::Buds(b)) => {
+                b.gestures.iter().any(|g| (g.side, g.tap) == (*side, *tap))
+            }
+            (Change::WearDetection { .. }, Details::Buds(b)) => b.wear_detection.is_some(),
+            (Change::GameMode { .. }, Details::Buds(b)) => b.game_mode.is_some(),
+            // Звук пошуку нічого не затирає.
+            (Change::Find { .. }, Details::Buds(_)) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Без лівого кліку мишею вже не поправиш помилку, тому він має лишитися хоч на одній кнопці.
+/// Верхні не рахуємо: їхні коди для цієї моделі не підтверджено, кнопки за ними може й не бути.
+pub fn keeps_left_click(buttons: &[ButtonState]) -> bool {
+    let left = ButtonAction::Click {
+        button: Click::Left,
+    };
+    let sure = [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Wheel,
+        MouseButton::Forward,
+        MouseButton::Back,
+    ];
+    buttons
+        .iter()
+        .any(|b| b.action == left && sure.contains(&b.button))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(value: serde_json::Value) -> Change {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn the_interface_can_ask_for_every_change() {
+        let change =
+            parse(json!({"type": "stages", "stages": [{"x": 800, "y": 900}], "active": 0}));
+        assert_eq!(change.write_kind(), Some(WriteKind::MouseStages));
+        let key = json!({"type": "button", "button": "forward",
+            "action": {"type": "key", "modifiers": 3, "usage": 16}});
+        assert_eq!(parse(key).device(), DeviceKind::Mouse);
+        let noise = parse(json!({"type": "noise", "mode": "off"}));
+        assert_eq!(noise.device(), DeviceKind::Buds);
+        assert_eq!(parse(json!({"type": "connect"})).write_kind(), None);
+        // Список для відновлення інтерфейс підсунути не може.
+        let restore = parse(json!({"type": "restoreButtons", "saved": [1]}));
+        assert_eq!(restore, Change::RestoreButtons { saved: vec![] });
+    }
+
+    #[test]
+    fn values_outside_the_limits_are_refused() {
+        let dpi = |x| Dpi { x, y: 800 };
+        let stages = |list: &[u16], active| Change::Stages {
+            stages: list.iter().map(|x| dpi(*x)).collect(),
+            active,
+        };
+        assert!(stages(&[100, 14000], 1).check().is_ok());
+        for bad in [
+            stages(&[], 0),
+            stages(&[99], 0),
+            stages(&[14001], 0),
+            stages(&[800], 1),
+            stages(&[800; 6], 0),
+            Change::Polling { hz: 250 },
+            Change::Idle { seconds: 59 },
+            Change::Idle { seconds: 901 },
+            Change::LowThreshold { percent: 26 },
+            Change::HoldCycle { modes: vec![] },
+            Change::Button {
+                button: MouseButton::Back,
+                action: ButtonAction::Other,
+            },
+        ] {
+            assert_eq!(bad.check(), Err(ErrorCode::Invalid), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn write_kinds_match_their_ids() {
+        for kind in WriteKind::ALL {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.id());
+        }
+    }
+}

@@ -2,11 +2,11 @@
 
 use super::canvas::{BLOCK, BODY, Canvas, Icon, SMALL, TITLE, text_width};
 use super::palette::Palette;
-use crate::hub::Snapshot;
+use crate::hub::{Snapshot, WriteState};
 use crate::system::local_time;
 use hub_core::i18n::{t, tf};
 use hub_core::settings::Lang;
-use hub_core::{Cell, Connection, Details, DeviceKind, DeviceState, Link, Part};
+use hub_core::{Cell, Change, Connection, Details, DeviceKind, DeviceState, Link, NoiseMode, Part};
 use tiny_skia::Color;
 
 pub const BLOCK_HEIGHT: f32 = 40.0;
@@ -123,8 +123,33 @@ pub fn summary(snapshot: &Snapshot) -> String {
 pub enum Action {
     /// Відкрити вікно на сторінці.
     Open(&'static str),
+    /// Зробити активним рівень DPI за його місцем.
+    Stage(usize),
+    Noise(NoiseMode),
+    Connect,
+    Disconnect,
     Refresh,
     Quit,
+}
+
+impl Action {
+    /// Зміна пристрою та сторінка, де про неї можна спитати. `None` - дія самої програми.
+    pub fn change(self, snapshot: &Snapshot) -> Option<(Change, &'static str)> {
+        let buds = DeviceKind::Buds.id();
+        Some(match self {
+            Action::Stage(active) => {
+                let Some(Details::Mouse(m)) = &device(snapshot, DeviceKind::Mouse)?.details else {
+                    return None;
+                };
+                let stages = m.stages.clone();
+                (Change::Stages { stages, active }, DeviceKind::Mouse.id())
+            }
+            Action::Noise(mode) => (Change::Noise { mode }, buds),
+            Action::Connect => (Change::Connect, buds),
+            Action::Disconnect => (Change::Disconnect, buds),
+            Action::Open(_) | Action::Refresh | Action::Quit => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,11 +158,23 @@ pub enum Popup {
     Menu,
 }
 
-/// Рядок, який можна вибрати: верх і висота всередині панелі.
+/// Те, що можна вибрати: місце всередині панелі.
 pub struct Item {
-    pub top: f32,
-    pub height: f32,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
     pub action: Action,
+    look: Look,
+}
+
+enum Look {
+    /// Пункт меню.
+    Line(String),
+    /// Рядок картки з назвою пристрою.
+    Device(DeviceKind),
+    /// Клавіша; натиснута - вибране значення.
+    Key { label: String, pressed: bool },
 }
 
 pub struct Panel {
@@ -157,35 +194,101 @@ const CARD_ROW: f32 = 48.0;
 const CARD_PADDING: f32 = 8.0;
 const MENU_PADDING: f32 = 5.0;
 
-pub fn panel(popup: Popup) -> Panel {
-    let (width, padding, row, actions) = match popup {
-        Popup::Card => (
-            CARD_WIDTH,
-            CARD_PADDING,
-            CARD_ROW,
-            DeviceKind::ALL.map(|k| Action::Open(k.id())).to_vec(),
-        ),
-        Popup::Menu => (
-            MENU_WIDTH,
-            MENU_PADDING,
-            MENU_ROW,
-            MENU.map(|(_, a)| a).to_vec(),
-        ),
+const KEY: f32 = 28.0;
+const KEY_LINE: f32 = 34.0;
+const KEY_GAP: f32 = 5.0;
+
+pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
+    let lang = snapshot.settings.language;
+    let (width, padding) = match popup {
+        Popup::Card => (CARD_WIDTH, CARD_PADDING),
+        Popup::Menu => (MENU_WIDTH, MENU_PADDING),
     };
-    let height = actions.len() as f32 * row + 2.0 * padding;
-    let items = actions
-        .into_iter()
-        .enumerate()
-        .map(|(i, action)| Item {
-            top: padding + i as f32 * row,
-            height: row,
-            action,
-        })
-        .collect();
+    let mut items = Vec::new();
+    let mut top = padding;
+    let row = |top, height, action, look| Item {
+        left: padding,
+        top,
+        width: width - 2.0 * padding,
+        height,
+        action,
+        look,
+    };
+    match popup {
+        Popup::Menu => {
+            for (text, action) in MENU {
+                items.push(row(top, MENU_ROW, action, Look::Line(t(lang, text))));
+                top += MENU_ROW;
+            }
+        }
+        Popup::Card => {
+            for kind in DeviceKind::ALL {
+                items.push(row(
+                    top,
+                    CARD_ROW,
+                    Action::Open(kind.id()),
+                    Look::Device(kind),
+                ));
+                top += CARD_ROW;
+                for keys in device(snapshot, kind).map_or(vec![], |d| card_keys(d, lang)) {
+                    let step = (width - 32.0 + KEY_GAP) / keys.len() as f32;
+                    for (i, (label, pressed, action)) in keys.into_iter().enumerate() {
+                        items.push(Item {
+                            left: 16.0 + i as f32 * step,
+                            top,
+                            width: step - KEY_GAP,
+                            height: KEY,
+                            action,
+                            look: Look::Key { label, pressed },
+                        });
+                    }
+                    top += KEY_LINE;
+                }
+            }
+        }
+    }
     Panel {
         width,
-        height,
+        height: top + padding,
         items,
+    }
+}
+
+type Key = (String, bool, Action);
+
+/// Прозорість із голосом лише показуємо: чи підтримують її ці навушники, не підтверджено.
+const OFFERED: [NoiseMode; 3] = [
+    NoiseMode::Cancelling,
+    NoiseMode::Off,
+    NoiseMode::Transparency,
+];
+
+/// Клавіші під рядком пристрою, по лініях.
+fn card_keys(state: &DeviceState, lang: Lang) -> Vec<Vec<Key>> {
+    let connect = |key, action| vec![(t(lang, key), false, action)];
+    match (&state.details, state.link) {
+        (Some(Details::Mouse(m)), Link::Ready) if !m.stages.is_empty() => {
+            let stage = |(i, s): (usize, &hub_core::Dpi)| {
+                (s.x.to_string(), m.active_stage == Some(i), Action::Stage(i))
+            };
+            vec![m.stages.iter().enumerate().map(stage).collect()]
+        }
+        (Some(Details::Buds(b)), Link::Ready) => {
+            let mut lines = Vec::new();
+            if b.noise.is_some() {
+                let key = |m: &NoiseMode| {
+                    let label = t(lang, &format!("noise.{}", m.id()));
+                    (label, b.noise == Some(*m), Action::Noise(*m))
+                };
+                lines.extend(OFFERED.chunks(2).map(|c| c.iter().map(key).collect()));
+            }
+            lines.push(connect("buds.disconnect", Action::Disconnect));
+            lines
+        }
+        (_, Link::Absent) if state.kind == DeviceKind::Buds => {
+            vec![connect("buds.connect", Action::Connect)]
+        }
+        _ => vec![],
     }
 }
 
@@ -193,10 +296,9 @@ impl Panel {
     /// Який рядок під точкою вікна разом із полем тіні.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (x, y) = (x - SHADOW, y - SHADOW);
-        let inside = (0.0..self.width).contains(&x);
-        self.items
-            .iter()
-            .position(|i| inside && (i.top..i.top + i.height).contains(&y))
+        self.items.iter().position(|i| {
+            (i.left..i.left + i.width).contains(&x) && (i.top..i.top + i.height).contains(&y)
+        })
     }
 }
 
@@ -207,11 +309,7 @@ pub fn popup(
     light: bool,
     hover: Option<usize>,
 ) -> Canvas {
-    let (panel, palette, lang) = (
-        panel(popup),
-        Palette::get(light),
-        snapshot.settings.language,
-    );
+    let (panel, palette) = (panel(popup, snapshot), Palette::get(light));
     let (w, h) = (panel.width, panel.height);
     let mut c = Canvas::new(w + 2.0 * SHADOW, h + 2.0 * SHADOW, scale);
     // Тінь 0 6px 16px: кілька шарів, що разом дають м'який край.
@@ -242,35 +340,47 @@ pub fn popup(
     );
     c.rounded(SHADOW, SHADOW, w, h, CARD_RADIUS, palette.panel);
     for (i, item) in panel.items.iter().enumerate() {
-        let top = SHADOW + item.top;
-        if hover == Some(i) {
-            let side = if popup == Popup::Card {
-                CARD_PADDING
-            } else {
-                MENU_PADDING
-            };
-            c.rounded(
-                SHADOW + side,
-                top,
-                w - 2.0 * side,
-                item.height,
-                RADIUS,
-                palette.line,
-            );
+        let (left, top, hover) = (SHADOW + item.left, SHADOW + item.top, hover == Some(i));
+        let (w, h) = (item.width, item.height);
+        if hover && !matches!(item.look, Look::Key { .. }) {
+            c.rounded(left, top, w, h, RADIUS, palette.line);
         }
-        match popup {
-            Popup::Menu => c.text(
-                &t(lang, MENU[i].0),
-                SHADOW + 15.0,
-                top,
-                item.height,
-                BODY,
-                palette.text,
-            ),
-            Popup::Card => {
-                if let Some(state) = device(snapshot, DeviceKind::ALL[i]) {
+        match &item.look {
+            Look::Line(text) => c.text(text, SHADOW + 15.0, top, h, BODY, palette.text),
+            Look::Device(kind) => {
+                if let Some(state) = device(snapshot, *kind) {
                     card_row(&mut c, state, snapshot, &palette, top);
                 }
+            }
+            Look::Key { label, pressed } => {
+                let (cap, edge, text, down) = if *pressed {
+                    (palette.accent, palette.accent_edge, palette.on, 1.0)
+                } else {
+                    (palette.cap, palette.edge, palette.text, 0.0)
+                };
+                if hover {
+                    // Та сама обводка, що й фокус клавіатури у вікні.
+                    c.rounded(
+                        left - 2.0,
+                        top - 2.0,
+                        w + 4.0,
+                        h + 5.0,
+                        RADIUS + 2.0,
+                        palette.accent,
+                    );
+                    c.rounded(
+                        left - 1.0,
+                        top - 1.0,
+                        w + 2.0,
+                        h + 3.0,
+                        RADIUS + 1.0,
+                        palette.panel,
+                    );
+                }
+                c.rounded(left, top + 2.0, w, h, RADIUS, edge);
+                c.rounded(left, top + down, w, h, RADIUS, cap);
+                let middle = left + (w - text_width(label, BODY)) / 2.0;
+                c.text(label, middle, top + down, h, BODY, text);
             }
         }
     }
@@ -285,14 +395,12 @@ fn card_row(c: &mut Canvas, state: &DeviceState, snapshot: &Snapshot, palette: &
         .clone()
         .unwrap_or_else(|| t(lang, &format!("device.{}", state.kind.id())));
     c.text(&name, left, top + 6.0, 18.0, TITLE, palette.text);
-    c.text(
-        &card_detail(state, lang),
-        left,
-        top + 25.0,
-        16.0,
-        SMALL,
-        palette.muted,
-    );
+    let (detail, color) = match snapshot.writes.get(&state.kind).map(|w| w.state) {
+        Some(WriteState::Failed) => (t(lang, "write.failedShort"), palette.warn),
+        Some(WriteState::Pending) => (t(lang, "write.pending"), palette.muted),
+        _ => (card_detail(state, lang), palette.muted),
+    };
+    c.text(&detail, left, top + 25.0, 16.0, SMALL, color);
     let color = match state.lowest() {
         Some(cell) if is_low(&cell, snapshot) => palette.warn,
         _ => palette.text,
@@ -391,6 +499,9 @@ mod tests {
             autostart: false,
             conflicts: vec![],
             sim: None,
+            writes: Default::default(),
+            hotkeys_taken: vec![],
+            ringing: false,
         }
     }
 
@@ -451,6 +562,18 @@ mod tests {
                     );
                 }
             }
+            let mut s = snapshot("mouse,buds,keyboard", lang);
+            if let Some(Details::Mouse(m)) = &mut s.devices[0].details {
+                m.stages.iter_mut().for_each(|s| s.x = 14000);
+            }
+            for item in panel(Popup::Card, &s).items {
+                if let Look::Key { label, .. } = &item.look {
+                    assert!(text_width(label, BODY) + 8.0 <= item.width, "{label}");
+                }
+            }
+            for key in ["write.failedShort", "write.pending"] {
+                assert!(text_width(&t(lang, key), SMALL) <= CARD_WIDTH - 32.0);
+            }
             for (key, _) in MENU {
                 assert!(text_width(&t(lang, key), BODY) <= MENU_WIDTH - 30.0);
             }
@@ -459,11 +582,40 @@ mod tests {
 
     #[test]
     fn rows_answer_to_clicks() {
-        let menu = panel(Popup::Menu);
+        let s = snapshot("mouse,buds,keyboard", Lang::Uk);
+        let menu = panel(Popup::Menu, &s);
         assert_eq!(menu.hit(SHADOW + 20.0, SHADOW + 10.0), Some(0));
         assert_eq!(menu.items[3].action, Action::Quit);
         assert_eq!(menu.hit(5.0, SHADOW + 10.0), None);
         assert_eq!(menu.hit(SHADOW + 20.0, 5.0), None);
+    }
+
+    #[test]
+    fn card_keys_change_the_device_they_belong_to() {
+        let actions = |s: &Snapshot| -> Vec<Action> {
+            let all = panel(Popup::Card, s).items;
+            all.into_iter().map(|i| i.action).collect()
+        };
+        let s = snapshot("mouse,buds,keyboard", Lang::Uk);
+        let all = actions(&s);
+        // Три рядки, п'ять рівнів, три режими та "Відключити".
+        assert_eq!(all.len(), 12);
+        let stage = Action::Stage(1).change(&s).unwrap();
+        assert!(
+            matches!(stage, (Change::Stages { active: 1, stages }, "mouse") if stages.len() == 5)
+        );
+        assert!(all.contains(&Action::Noise(NoiseMode::Transparency)));
+        // Сонну мишу не змінюємо, від'єднані навушники можна лише під'єднати.
+        let s = snapshot("mouse:asleep,buds:absent", Lang::Uk);
+        assert_eq!(
+            actions(&s),
+            [
+                Action::Open("mouse"),
+                Action::Open("buds"),
+                Action::Connect,
+                Action::Open("keyboard")
+            ]
+        );
     }
 
     /// Малюнки для перевірки очима: `cargo test -p device-hub pictures -- --ignored`.

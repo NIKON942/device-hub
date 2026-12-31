@@ -4,22 +4,64 @@ use crate::system;
 use hub_core::battery::{LowBattery, LowBatteryWatch};
 use hub_core::conflicts::{self, Conflict};
 use hub_core::journal::Journal;
-use hub_core::settings::{Settings, Store};
+use hub_core::settings::{Hotkey, Settings, Store};
 use hub_core::sim::{Mode, Scenario};
 use hub_core::worker::{Device, Pace, Worker};
-use hub_core::{Details, DeviceKind, DeviceState};
+use hub_core::{
+    ButtonAction, Change, Details, DeviceKind, DeviceState, ErrorCode, Link, NoiseMode, WriteKind,
+    originals,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 const MAX_THRESHOLDS: usize = 3;
+/// Гучний звук пошуку не має лишитися ввімкненим, якщо про нього забули.
+const FIND_TIME: Duration = Duration::from_secs(20);
+/// Скільки разів програма сама вимикає звук: перша спроба й два повтори (CLAUDE.md, правило 5).
+const STOP_TRIES: u8 = 3;
+/// Скільки після цього ще перепитувати навушники, що не відповідають.
+const FIND_WATCH: Duration = Duration::from_secs(60);
+/// Як часто під час пошуку перевіряти, чи не вдягнули навушник.
+const FIND_CHECK: Duration = Duration::from_secs(3);
+/// Скільки чекати на вимкнення звуку перед виходом: у черзі може бути ціле читання.
+const QUIET_TIME: Duration = Duration::from_secs(30);
+/// Коди, яких немає серед `ErrorCode`: чому програма не почала запис.
+const CONSENT: &str = "consent";
+const OTHER_BUTTON: &str = "otherButton";
+const NOT_SAVED: &str = "notSaved";
 
 /// Що змінилося. Слухач лише перемальовує, стан бере зі `snapshot`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Changed,
     Low(LowBattery),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WriteState {
+    Pending,
+    Applied,
+    Failed,
+}
+
+/// Як закінчилася остання зміна пристрою.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteStatus {
+    pub state: WriteState,
+    pub error: Option<ErrorCode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HotkeyAction {
+    Connect,
+    Noise,
 }
 
 #[derive(Clone, Serialize)]
@@ -31,6 +73,11 @@ pub struct Snapshot {
     pub conflicts: Vec<Conflict>,
     /// Сценарії імітації. `None` - пристрої справжні.
     pub sim: Option<BTreeMap<DeviceKind, Scenario>>,
+    pub writes: BTreeMap<DeviceKind, WriteStatus>,
+    /// Комбінації, які вже тримає інша програма.
+    pub hotkeys_taken: Vec<HotkeyAction>,
+    /// Навушники, мабуть, дзвонять. Самі вони цього не кажуть.
+    pub ringing: bool,
 }
 
 struct Inner {
@@ -40,6 +87,24 @@ struct Inner {
     low: LowBatteryWatch,
     /// Автозапуск в імітації: справжній реєстр не чіпаємо.
     sim_autostart: bool,
+    writes: BTreeMap<DeviceKind, WriteStatus>,
+    /// Скільки змін пристрою ще не завершено.
+    waiting: BTreeMap<DeviceKind, usize>,
+    hotkeys_taken: Vec<HotkeyAction>,
+    /// Скільки прохань увімкнути звук ще в черзі.
+    find_queued: u32,
+    /// Команда ввімкнення могла дійти, а вимкнення ще не підтверджено.
+    sounding: bool,
+    /// Скільки спроб вимкнути звук лишилося. Кожне прохання власника дає їх наново.
+    stops_left: u8,
+    /// Власник просить відключити, але спершу має стихнути звук.
+    leaving: bool,
+}
+
+impl Inner {
+    fn ringing(&self) -> bool {
+        self.sounding || self.find_queued > 0
+    }
 }
 
 type Listener = Box<dyn Fn(Event) + Send + Sync>;
@@ -55,7 +120,9 @@ pub struct Hub {
 /// Папка даних. `HUB_DATA_DIR` - для перевірок, імітація має власну, щоб не зачепити справжні налаштування.
 pub fn data_dir(mode: &Mode) -> PathBuf {
     if let Some(dir) = std::env::var_os("HUB_DATA_DIR") {
-        return dir.into();
+        let dir = PathBuf::from(dir);
+        // Початкові значення з імітації не мають стати початковими для справжнього пристрою.
+        return if mode.is_sim() { dir.join("sim") } else { dir };
     }
     let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("DeviceHub");
     if mode.is_sim() {
@@ -77,6 +144,13 @@ impl Hub {
             conflicts: Vec::new(),
             low: LowBatteryWatch::default(),
             sim_autostart: false,
+            writes: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            hotkeys_taken: Vec::new(),
+            find_queued: 0,
+            sounding: false,
+            stops_left: 0,
+            leaving: false,
         };
         Self {
             mode,
@@ -122,6 +196,8 @@ impl Hub {
     }
 
     fn received(&self, state: DeviceState) {
+        // Те, що було до першого запису, має лежати у файлі ще до нього.
+        let _ = self.keep_original(&state);
         let recognised = matches!(&state.details, Some(Details::Keyboard(k)) if k.confirmed);
         let low = {
             let mut inner = self.inner();
@@ -162,6 +238,9 @@ impl Hub {
             autostart,
             conflicts: inner.conflicts.clone(),
             sim,
+            writes: inner.writes.clone(),
+            hotkeys_taken: inner.hotkeys_taken.clone(),
+            ringing: inner.ringing(),
         }
     }
 
@@ -198,6 +277,9 @@ impl Hub {
             let mut next = inner.settings.clone();
             edit(&mut next);
             tidy(&mut next.low_thresholds);
+            for key in [&mut next.hotkeys.connect, &mut next.hotkeys.noise] {
+                *key = key.filter(|k: &Hotkey| k.virtual_key().is_some());
+            }
             if next == inner.settings {
                 return Ok(());
             }
@@ -218,7 +300,9 @@ impl Hub {
         for (key, new) in patch {
             // Службові поля інтерфейс не змінює, незнайомі - помилка.
             match value.get_mut(&key) {
-                Some(old) if !["schema", "keyboardSeen"].contains(&key.as_str()) => *old = new,
+                Some(old) if !["schema", "keyboardSeen", "consents"].contains(&key.as_str()) => {
+                    *old = new;
+                }
                 _ => return Err("settings"),
             }
         }
@@ -226,6 +310,7 @@ impl Hub {
         self.change(|s| {
             *s = Settings {
                 keyboard_seen: s.keyboard_seen,
+                consents: std::mem::take(&mut s.consents),
                 ..next
             }
         })
@@ -253,6 +338,294 @@ impl Hub {
         Ok(())
     }
 
+    fn keep_original(&self, state: &DeviceState) -> Result<(), ()> {
+        let (Link::Ready, Some(id), Some(details)) = (state.link, &state.id, &state.details) else {
+            return Ok(());
+        };
+        if state.kind == DeviceKind::Keyboard {
+            return Ok(());
+        }
+        originals::keep(self.store.folder(), state.kind, id, details).map_err(|_| ())
+    }
+
+    /// Ставить зміну в чергу пристрою. `confirmed` - власник щойно погодився саме на неї.
+    /// Помилка тут означає, що до пристрою нічого не пішло; як закінчився запис, видно у `writes`.
+    pub fn apply(
+        self: &Arc<Self>,
+        mut change: Change,
+        confirmed: bool,
+    ) -> Result<(), &'static str> {
+        if change == (Change::Find { on: false }) {
+            self.inner().stops_left = STOP_TRIES;
+        }
+        match (&change, change.write_kind()) {
+            // Гучний звук вимикаємо за будь-яких умов.
+            (Change::Find { on: false }, _) | (_, None) => {}
+            (_, Some(write)) => self.allow(&mut change, write, confirmed)?,
+        }
+        if change == Change::Disconnect && self.is_ringing() {
+            // Саме відключення поставить у чергу `finished`.
+            self.inner().leaving = true;
+            return self.apply(Change::Find { on: false }, false);
+        }
+        self.enqueue(change)
+    }
+
+    /// Без умов: їх перевіряє `apply`.
+    fn enqueue(self: &Arc<Self>, change: Change) -> Result<(), &'static str> {
+        let kind = change.device();
+        change.check().map_err(ErrorCode::code)?;
+        let worker = self
+            .workers
+            .get()
+            .and_then(|w| w.get(&kind))
+            .ok_or(ErrorCode::Io.code())?;
+        {
+            let mut inner = self.inner();
+            let waiting = inner.waiting.entry(kind).or_default();
+            *waiting += 1;
+            if *waiting == 1 {
+                let status = WriteStatus {
+                    state: WriteState::Pending,
+                    error: None,
+                };
+                inner.writes.insert(kind, status);
+            }
+            inner.find_queued += u32::from(change == Change::Find { on: true });
+        }
+        self.emit(Event::Changed);
+        let hub = Arc::downgrade(self);
+        worker.change(change.clone(), move |result| {
+            if let Some(hub) = hub.upgrade() {
+                hub.finished(&change, result);
+            }
+        });
+        Ok(())
+    }
+
+    /// Усі умови, без яких команда запису не йде до пристрою (CLAUDE.md, правила безпеки).
+    fn allow(
+        &self,
+        change: &mut Change,
+        write: WriteKind,
+        confirmed: bool,
+    ) -> Result<(), &'static str> {
+        let kind = change.device();
+        self.check_conflicts();
+        let (state, conflict, known) = {
+            let inner = self.inner();
+            (
+                inner.devices[&kind].clone(),
+                inner.conflicts.iter().any(|c| c.kind == kind),
+                inner.settings.consents.contains(&write),
+            )
+        };
+        if conflict {
+            return Err(ErrorCode::Conflict.code());
+        }
+        let (Some(id), Some(details)) = (&state.id, &state.details) else {
+            return Err(ErrorCode::NotFound.code());
+        };
+        self.keep_original(&state).map_err(|()| NOT_SAVED)?;
+        let original = originals::load(self.store.folder(), kind, id).ok_or(NOT_SAVED)?;
+        if let (Change::RestoreButtons { saved }, Details::Mouse(m)) = (&mut *change, &original) {
+            saved.clone_from(&m.buttons);
+        }
+        if !change.is_saved_in(&original) {
+            return Err(NOT_SAVED);
+        }
+        // Відновлення торкнулося б і кнопки муту.
+        if matches!(change, Change::RestoreButtons { .. }) && !known {
+            return Err(OTHER_BUTTON);
+        }
+        // Кнопка зі своєю дією, як-от мут у Discord, не може бути першою, на якій пробують запис.
+        if let (Change::Button { button, .. }, Details::Mouse(m), false) =
+            (&*change, details, known)
+        {
+            let plain = matches!(
+                m.button(*button).map(|b| b.action),
+                Some(
+                    ButtonAction::Click { .. }
+                        | ButtonAction::DpiUp
+                        | ButtonAction::DpiDown
+                        | ButtonAction::DpiCycle
+                )
+            );
+            if !plain {
+                return Err(OTHER_BUTTON);
+            }
+        }
+        // Про гучний звук попереджаємо щоразу, про решту - перед першим записом такого типу.
+        let ask = match change {
+            Change::Find { on } => *on,
+            _ => !known,
+        };
+        if ask && !confirmed {
+            return Err(CONSENT);
+        }
+        Ok(())
+    }
+
+    fn finished(self: &Arc<Self>, change: &Change, result: Result<bool, ErrorCode>) {
+        let kind = change.device();
+        // Без справжнього запису команда лишається неперевіреною.
+        if let (Ok(true), Some(write)) = (result, change.write_kind()) {
+            let _ = self.change(|s| {
+                if !s.consents.contains(&write) {
+                    s.consents.push(write);
+                }
+            });
+        }
+        let mut next = None;
+        {
+            let mut inner = self.inner();
+            let waiting = inner.waiting.entry(kind).or_default();
+            *waiting = waiting.saturating_sub(1);
+            let last = *waiting == 0;
+            match result {
+                Err(error) => {
+                    let status = WriteStatus {
+                        state: WriteState::Failed,
+                        error: Some(error),
+                    };
+                    inner.writes.insert(kind, status);
+                }
+                // Під'єднання видно зі стану самого пристрою.
+                Ok(_) if last && change.write_kind().is_none() => {
+                    inner.writes.remove(&kind);
+                }
+                Ok(_) if last => {
+                    if let Some(status) = inner.writes.get_mut(&kind)
+                        && status.state == WriteState::Pending
+                    {
+                        status.state = WriteState::Applied;
+                    }
+                }
+                Ok(_) => {}
+            }
+            // Команди завершуються в тому самому порядку, в якому стояли в черзі. Відключення звук
+            // не доводить: якщо вимкнути не вдалося, повторимо після повернення навушників.
+            match (change, result) {
+                (Change::Find { on: true }, _) => {
+                    inner.find_queued = inner.find_queued.saturating_sub(1);
+                    if matches!(result, Ok(_) | Err(ErrorCode::Timeout | ErrorCode::Io)) {
+                        inner.sounding = true;
+                        inner.stops_left = STOP_TRIES;
+                    }
+                }
+                (Change::Find { on: false }, Ok(_)) => inner.sounding = false,
+                // Навушників немає: команда не пішла, спроба не рахується.
+                (Change::Find { on: false }, Err(ErrorCode::NotFound)) => {}
+                (Change::Find { on: false }, Err(_)) => {
+                    inner.stops_left = inner.stops_left.saturating_sub(1);
+                }
+                _ => {}
+            }
+            if inner.leaving && *change == (Change::Find { on: false }) {
+                let again = !matches!(result, Ok(_) | Err(ErrorCode::NotFound));
+                next = if again && inner.stops_left > 0 {
+                    Some(Change::Find { on: false })
+                } else {
+                    inner.leaving = false;
+                    Some(Change::Disconnect)
+                };
+            }
+        }
+        if let Some(next) = next {
+            let _ = self.enqueue(next);
+        }
+        self.emit(Event::Changed);
+        if *change == (Change::Find { on: true }) && self.is_ringing() {
+            let hub = Arc::downgrade(self);
+            std::thread::spawn(move || {
+                let start = Instant::now();
+                loop {
+                    std::thread::sleep(FIND_CHECK);
+                    match hub.upgrade().filter(|h| h.is_ringing()) {
+                        Some(hub) => hub.watch_sound(start.elapsed()),
+                        None => return,
+                    }
+                }
+            });
+        }
+    }
+
+    /// Вимикає звук, коли вийшов час, навушник вдягли або попередня спроба не вдалася. Пробує, лише
+    /// коли навушники на зв'язку, тож спроби не витрачаються, поки їх немає.
+    fn watch_sound(self: &Arc<Self>, elapsed: Duration) {
+        let buds = DeviceKind::Buds;
+        let (link, busy, left) = {
+            let inner = self.inner();
+            let busy = inner.waiting.get(&buds).is_some_and(|n| *n > 0);
+            (inner.devices[&buds].link, busy, inner.stops_left)
+        };
+        if busy || left == 0 {
+            return;
+        }
+        let due = elapsed >= FIND_TIME || left < STOP_TRIES || self.is_worn();
+        if link == Link::Ready && due {
+            let _ = self.enqueue(Change::Find { on: false });
+        } else if link != Link::Absent
+            && elapsed < FIND_WATCH
+            && let Some(worker) = self.workers.get().and_then(|w| w.get(&buds))
+        {
+            worker.refresh();
+        }
+    }
+
+    fn is_ringing(&self) -> bool {
+        self.inner().ringing()
+    }
+
+    fn is_worn(&self) -> bool {
+        matches!(
+            &self.inner().devices[&DeviceKind::Buds].details,
+            Some(Details::Buds(b)) if b.worn == Some(true)
+        )
+    }
+
+    /// Перед виходом: без програми звук пошуку вже ніхто не вимкне.
+    pub fn quiet(self: &Arc<Self>) {
+        let Some(worker) = self.workers.get().and_then(|w| w.get(&DeviceKind::Buds)) else {
+            return;
+        };
+        let start = Instant::now();
+        for _ in 0..STOP_TRIES {
+            let left = QUIET_TIME.saturating_sub(start.elapsed());
+            if !self.is_ringing() || left.is_zero() {
+                return;
+            }
+            let (done, wait) = channel();
+            let hub = self.clone();
+            let off = Change::Find { on: false };
+            worker.change(off.clone(), move |result| {
+                hub.finished(&off, result);
+                let _ = done.send(());
+            });
+            let _ = wait.recv_timeout(left);
+        }
+    }
+
+    pub fn hotkey(self: &Arc<Self>, action: HotkeyAction) -> Result<(), &'static str> {
+        let state = self.inner().devices[&DeviceKind::Buds].clone();
+        let change = match (action, &state.details) {
+            (HotkeyAction::Connect, _) if state.link == Link::Ready => Change::Disconnect,
+            (HotkeyAction::Connect, _) => Change::Connect,
+            (HotkeyAction::Noise, Some(Details::Buds(b))) => Change::Noise {
+                mode: next_noise(b.noise, b.hold_cycle.as_deref()),
+            },
+            (HotkeyAction::Noise, _) => return Err(ErrorCode::NotFound.code()),
+        };
+        self.apply(change, false)
+    }
+
+    pub fn set_hotkeys_taken(&self, taken: Vec<HotkeyAction>) {
+        let changed = std::mem::replace(&mut self.inner().hotkeys_taken, taken.clone()) != taken;
+        if changed {
+            self.emit(Event::Changed);
+        }
+    }
+
     /// Змінює сценарій імітації. Для справжніх пристроїв нічого не робить.
     pub fn set_scenario(&self, kind: DeviceKind, scenario: Scenario) {
         let Some(handle) = self.mode.sim(kind) else {
@@ -266,6 +639,18 @@ impl Hub {
     }
 }
 
+/// Наступний режим серед тих, які перемикає й утримання на навушнику.
+fn next_noise(now: Option<NoiseMode>, cycle: Option<&[NoiseMode]>) -> NoiseMode {
+    // Прозорість із голосом програма не вмикає.
+    let mut modes = cycle.unwrap_or_default().to_vec();
+    modes.retain(|m| *m != NoiseMode::TransparencyVoice);
+    if modes.len() < 2 {
+        modes = vec![NoiseMode::Cancelling, NoiseMode::Transparency];
+    }
+    let at = modes.iter().position(|m| Some(*m) == now);
+    modes[at.map_or(0, |i| (i + 1) % modes.len())]
+}
+
 /// Пороги: від більшого до меншого, без повторів і крайніх значень.
 fn tidy(thresholds: &mut Vec<u8>) {
     thresholds.retain(|t| (1..=90).contains(t));
@@ -277,8 +662,8 @@ fn tidy(thresholds: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::Link;
     use hub_core::settings::Theme;
+    use hub_core::{Click, MouseButton, MouseDetails};
     use serde_json::json;
     use std::path::Path;
     use std::sync::mpsc::{Receiver, channel};
@@ -374,5 +759,301 @@ mod tests {
         let (hub, _rx) = hub("autostart", "none");
         hub.set_autostart(true).unwrap();
         assert!(hub.snapshot().autostart);
+    }
+
+    fn mouse(s: &Snapshot) -> &MouseDetails {
+        s.devices
+            .iter()
+            .find_map(|d| match &d.details {
+                Some(Details::Mouse(m)) => Some(m),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn write_state(s: &Snapshot, kind: DeviceKind) -> Option<WriteState> {
+        s.writes.get(&kind).map(|w| w.state)
+    }
+
+    const MOUSE: DeviceKind = DeviceKind::Mouse;
+    const ORIGINAL: &str = "original-mouse-1532-009C.json";
+    const HZ: Change = Change::Polling { hz: 500 };
+
+    #[test]
+    fn the_first_write_of_each_kind_needs_a_yes() {
+        let (hub, _rx) = hub("consent", "mouse");
+        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        assert_eq!(hub.apply(HZ, false), Err(CONSENT));
+        assert_eq!(write_state(&hub.snapshot(), MOUSE), None);
+        hub.apply(HZ, true).unwrap();
+        let s = wait(&hub, "applied", |s| {
+            write_state(s, MOUSE) == Some(WriteState::Applied)
+        });
+        assert_eq!(mouse(&s).polling_hz, Some(500));
+        assert_eq!(s.settings.consents, [WriteKind::MousePolling]);
+        // Далі той самий тип не питає, а інший - питає.
+        hub.apply(Change::Polling { hz: 125 }, false).unwrap();
+        assert_eq!(hub.apply(Change::Idle { seconds: 60 }, false), Err(CONSENT));
+        // Інтерфейс не може дати згоду через налаштування.
+        let patch = json!({"consents": ["mouseIdle"]});
+        assert!(hub.patch(patch.as_object().unwrap().clone()).is_err());
+    }
+
+    #[test]
+    fn a_failed_write_gives_no_consent_and_says_why() {
+        let (hub, _rx) = hub("failed", "mouse:refusing");
+        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        hub.apply(HZ, true).unwrap();
+        let s = wait(&hub, "failed", |s| {
+            write_state(s, MOUSE) == Some(WriteState::Failed)
+        });
+        assert_eq!(s.writes[&MOUSE].error, Some(ErrorCode::NotSupported));
+        assert!(s.settings.consents.is_empty());
+        assert_eq!(mouse(&s).polling_hz, Some(1000));
+        assert_eq!(hub.apply(HZ, false), Err(CONSENT));
+    }
+
+    #[test]
+    fn the_mute_button_is_not_the_first_to_change_and_originals_return() {
+        let (hub, _rx) = hub("buttons", "mouse");
+        let before = wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        let off = |button| Change::Button {
+            button,
+            action: ButtonAction::Click {
+                button: Click::Middle,
+            },
+        };
+        // Бокова передня в імітації має комбінацію клавіш.
+        assert_eq!(
+            hub.apply(off(MouseButton::Forward), true),
+            Err(OTHER_BUTTON)
+        );
+        let applied = |what| {
+            wait(&hub, what, |s| {
+                write_state(s, MOUSE) == Some(WriteState::Applied)
+            })
+        };
+        hub.apply(off(MouseButton::Back), true).unwrap();
+        applied("back");
+        hub.apply(off(MouseButton::Forward), false).unwrap();
+        let s = applied("forward");
+        assert_ne!(mouse(&s).buttons, mouse(&before).buttons);
+        // Початкове лежить у файлі, тому повертається й після перезапуску програми.
+        assert!(hub.store.folder().join(ORIGINAL).exists());
+        hub.apply(Change::RestoreButtons { saved: vec![] }, false)
+            .unwrap();
+        assert_eq!(mouse(&applied("restored")).buttons, mouse(&before).buttons);
+    }
+
+    /// Згода на те саме значення нічого не перевірила, тому й нічого не дозволяє.
+    #[test]
+    fn a_change_that_wrote_nothing_does_not_unlock_the_mute_button() {
+        let (hub, _rx) = hub("same", "mouse");
+        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        let back = Change::Button {
+            button: MouseButton::Back,
+            action: ButtonAction::Click {
+                button: Click::Back,
+            },
+        };
+        hub.apply(back, true).unwrap();
+        let s = wait(&hub, "same", |s| {
+            write_state(s, MOUSE) == Some(WriteState::Applied)
+        });
+        assert!(s.settings.consents.is_empty());
+        let restore = Change::RestoreButtons { saved: vec![] };
+        assert_eq!(hub.apply(restore, true), Err(OTHER_BUTTON));
+    }
+
+    #[test]
+    fn simulated_data_has_its_own_folder() {
+        assert!(data_dir(&Mode::parse("none").unwrap()).ends_with("sim"));
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_original_cannot_be_kept() {
+        let (hub, _rx) = hub("not-saved", "mouse");
+        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        std::fs::write(hub.store.folder().join(ORIGINAL), "{ oops").unwrap();
+        assert_eq!(hub.apply(HZ, true), Err(NOT_SAVED));
+        assert_eq!(hub.apply(Change::Connect, false), Ok(()));
+    }
+
+    #[test]
+    fn earbuds_connect_and_change_modes_with_hotkeys() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("hotkeys", "buds:absent");
+        wait(&hub, "absent", |s| link(s, buds) == Link::Absent);
+        assert_eq!(hub.hotkey(HotkeyAction::Noise), Err("notFound"));
+        hub.hotkey(HotkeyAction::Connect).unwrap();
+        let s = wait(&hub, "ready", |s| {
+            link(s, buds) == Link::Ready && s.writes.is_empty()
+        });
+        assert!(s.settings.consents.is_empty());
+        assert_eq!(hub.hotkey(HotkeyAction::Noise), Err(CONSENT));
+        hub.apply(
+            Change::Noise {
+                mode: NoiseMode::Off,
+            },
+            true,
+        )
+        .unwrap();
+        wait(&hub, "off", |s| {
+            write_state(s, buds) == Some(WriteState::Applied)
+        });
+        hub.hotkey(HotkeyAction::Noise).unwrap();
+        hub.hotkey(HotkeyAction::Connect).unwrap();
+        wait(&hub, "gone", |s| link(s, buds) == Link::Absent);
+    }
+
+    #[test]
+    fn the_noise_hotkey_follows_the_hold_cycle() {
+        use NoiseMode::{Cancelling, Off, Transparency};
+        let cycle = [Cancelling, Off];
+        assert_eq!(next_noise(Some(Cancelling), Some(&cycle)), Off);
+        assert_eq!(next_noise(Some(Off), Some(&cycle)), Cancelling);
+        assert_eq!(next_noise(Some(Transparency), Some(&cycle)), Cancelling);
+        assert_eq!(next_noise(Some(Cancelling), Some(&[Off])), Transparency);
+        assert_eq!(next_noise(None, None), Cancelling);
+    }
+
+    #[test]
+    fn the_loud_sound_asks_every_time_and_stops_before_quitting() {
+        let (hub, _rx) = hub("find", "buds:refusing");
+        wait(&hub, "buds", |s| link(s, DeviceKind::Buds) == Link::Ready);
+        let find = |on| Change::Find { on };
+        for _ in 0..2 {
+            assert_eq!(hub.apply(find(true), false), Err(CONSENT));
+            hub.apply(find(true), true).unwrap();
+            // Вихід одразу після прохання: звук ще в черзі, але вже має бути вимкнений.
+            assert!(hub.is_ringing());
+            hub.quiet();
+            assert!(!hub.is_ringing());
+        }
+    }
+
+    #[test]
+    fn the_sound_stops_despite_broken_data_and_before_disconnecting() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("find-stop", "buds:refusing");
+        wait(&hub, "buds", |s| link(s, buds) == Link::Ready);
+        hub.apply(Change::Find { on: true }, true).unwrap();
+        wait(&hub, "ringing", |s| {
+            write_state(s, buds) == Some(WriteState::Applied)
+        });
+        let original = hub.store.folder().join("original-buds-063810.json");
+        std::fs::write(original, "{ oops").unwrap();
+        hub.apply(Change::Disconnect, false).unwrap();
+        let s = wait(&hub, "gone", |s| link(s, buds) == Link::Absent);
+        assert!(!s.ringing);
+        // У вухах звук не вмикається й не вважається ввімкненим.
+        hub.set_scenario(buds, Scenario::Ready);
+        wait(&hub, "back", |s| link(s, buds) == Link::Ready);
+    }
+
+    #[test]
+    fn a_refused_sound_is_not_ringing() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("find-worn", "buds");
+        wait(&hub, "buds", |s| link(s, buds) == Link::Ready);
+        hub.apply(Change::Find { on: true }, true).unwrap();
+        let s = wait(&hub, "failed", |s| {
+            write_state(s, buds) == Some(WriteState::Failed)
+        });
+        assert_eq!(s.writes[&buds].error, Some(ErrorCode::InEar));
+        assert!(!s.ringing);
+    }
+
+    /// Зайве вимкнення в черзі не має скасувати захист нового звуку.
+    #[test]
+    fn a_new_sound_after_two_stops_is_still_guarded() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("find-again", "buds:refusing");
+        wait(&hub, "buds", |s| link(s, buds) == Link::Ready);
+        for on in [true, false, false, true] {
+            hub.apply(Change::Find { on }, true).unwrap();
+            assert!(!on || hub.is_ringing());
+        }
+        let done = |s: &Snapshot| write_state(s, buds) == Some(WriteState::Applied);
+        assert!(wait(&hub, "all", done).ringing);
+        // Час ще не вийшов, потім вийшов.
+        hub.watch_sound(Duration::ZERO);
+        assert!(hub.is_ringing());
+        hub.watch_sound(FIND_TIME);
+        wait(&hub, "silent", |s| !s.ringing);
+    }
+
+    /// Навушники зникли, не підтвердивши вимкнення: вимикаємо, щойно вони повернулися.
+    #[test]
+    fn the_sound_is_stopped_once_the_earbuds_return() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("find-lost", "buds:refusing");
+        wait(&hub, "buds", |s| link(s, buds) == Link::Ready);
+        hub.apply(Change::Find { on: true }, true).unwrap();
+        wait(&hub, "on", |s| {
+            write_state(s, buds) == Some(WriteState::Applied)
+        });
+        hub.set_scenario(buds, Scenario::Absent);
+        wait(&hub, "lost", |s| link(s, buds) == Link::Absent);
+        hub.apply(Change::Disconnect, false).unwrap();
+        // Вимкнути не вдалося, а відключення пройшло: звук усе ще вважаємо ввімкненим.
+        wait(&hub, "both done", |s| write_state(s, buds).is_none());
+        hub.watch_sound(FIND_TIME);
+        assert!(hub.is_ringing());
+        hub.set_scenario(buds, Scenario::Refusing);
+        wait(&hub, "back", |s| link(s, buds) == Link::Ready);
+        hub.watch_sound(FIND_TIME);
+        wait(&hub, "silent", |s| !s.ringing);
+    }
+
+    /// Зв'язок збоїть, хоча Windows вважає навушники під'єднаними: сама програма пробує не більше
+    /// трьох разів, а прохання власника діє завжди.
+    #[test]
+    fn the_program_stops_the_sound_at_most_three_times_by_itself() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("find-limit", "buds:refusing");
+        wait(&hub, "buds", |s| link(s, buds) == Link::Ready);
+        hub.apply(Change::Find { on: true }, true).unwrap();
+        wait(&hub, "on", |s| {
+            write_state(s, buds) == Some(WriteState::Applied)
+        });
+        let left = || hub.inner().stops_left;
+        assert_eq!(left(), STOP_TRIES);
+        hub.set_scenario(buds, Scenario::Busy);
+        wait(&hub, "failed", |s| link(s, buds) == Link::Failed);
+        // Поки зв'язку немає, спроби не витрачаються.
+        hub.watch_sound(FIND_TIME);
+        assert_eq!((left(), hub.is_ringing()), (STOP_TRIES, true));
+        for n in (0..STOP_TRIES).rev() {
+            hub.enqueue(Change::Find { on: false }).unwrap();
+            wait(&hub, "tried", |_| left() == n);
+        }
+        hub.set_scenario(buds, Scenario::Refusing);
+        wait(&hub, "back", |s| link(s, buds) == Link::Ready);
+        hub.watch_sound(FIND_TIME);
+        assert_eq!(hub.inner().waiting[&buds], 0);
+        assert!(hub.is_ringing());
+        hub.apply(Change::Find { on: false }, false).unwrap();
+        wait(&hub, "silent", |s| !s.ringing);
+    }
+
+    /// Відключення чекає, доки звук стихне: далі вимкнути його вже не вийде. Три невдалі спроби, і
+    /// прохання власника все одно виконується.
+    #[test]
+    fn disconnecting_waits_for_the_sound_to_stop() {
+        let buds = DeviceKind::Buds;
+        let (hub, _rx) = hub("find-leave", "buds:refusing");
+        wait(&hub, "buds", |s| link(s, buds) == Link::Ready);
+        hub.apply(Change::Find { on: true }, true).unwrap();
+        wait(&hub, "on", |s| {
+            write_state(s, buds) == Some(WriteState::Applied)
+        });
+        hub.set_scenario(buds, Scenario::Busy);
+        wait(&hub, "failed", |s| link(s, buds) == Link::Failed);
+        hub.apply(Change::Disconnect, false).unwrap();
+        wait(&hub, "gone", |s| link(s, buds) == Link::Absent);
+        let inner = hub.inner();
+        assert_eq!((inner.stops_left, inner.leaving), (0, false));
+        assert!(inner.ringing());
     }
 }

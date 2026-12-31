@@ -1,5 +1,6 @@
 //! Налаштування програми: один JSON із номером версії схеми та резервною копією.
 
+use crate::WriteKind;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -26,6 +27,40 @@ pub enum Lang {
     En,
 }
 
+/// Комбінація клавіш у кодах HID: біти модифікаторів (Ctrl 1, Shift 2, Alt 4, Win 8) і клавіша.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hotkey {
+    pub modifiers: u8,
+    pub usage: u8,
+}
+
+impl Hotkey {
+    /// Код клавіші Windows. `None`, якщо таку комбінацію не можна забирати в інших програм.
+    pub fn virtual_key(self) -> Option<u16> {
+        let key = match self.usage {
+            0x04..=0x1D => u16::from(self.usage - 0x04) + 0x41,
+            0x1E..=0x26 => u16::from(self.usage - 0x1E) + 0x31,
+            0x27 => 0x30,
+            0x3A..=0x45 => u16::from(self.usage - 0x3A) + 0x70,
+            0x68..=0x73 => u16::from(self.usage - 0x68) + 0x7C,
+            _ => return None,
+        };
+        // Самі лише Shift чи клавіша без нічого - це звичайний набір тексту. F13-F24 вільні.
+        let good = self.modifiers < 0x10 && (self.modifiers & 0x0D != 0 || self.usage >= 0x68);
+        good.then_some(key)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hotkeys {
+    /// Під'єднати або від'єднати навушники.
+    pub connect: Option<Hotkey>,
+    /// Наступний режим шуму.
+    pub noise: Option<Hotkey>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -40,6 +75,9 @@ pub struct Settings {
     pub low_thresholds: Vec<u8>,
     /// Клавіатуру вже бачили через кабель, тож донгл можна вважати її донглом.
     pub keyboard_seen: bool,
+    /// Типи запису, на які власник погодився і які пристрій уже підтвердив.
+    pub consents: Vec<WriteKind>,
+    pub hotkeys: Hotkeys,
 }
 
 impl Default for Settings {
@@ -53,6 +91,8 @@ impl Default for Settings {
             low_battery: true,
             low_thresholds: vec![20, 10],
             keyboard_seen: false,
+            consents: vec![],
+            hotkeys: Hotkeys::default(),
         }
     }
 }
@@ -127,6 +167,17 @@ fn read(path: &Path) -> Read {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotkeys_never_take_plain_typing() {
+        let key = |modifiers, usage| Hotkey { modifiers, usage }.virtual_key();
+        // Ctrl+Alt+B, Win+0, F13.
+        assert_eq!(key(5, 0x05), Some(0x42));
+        assert_eq!((key(8, 0x27), key(0, 0x68)), (Some(0x30), Some(0x7C)));
+        for (modifiers, usage) in [(0, 0x05), (2, 0x05), (0, 0x3A), (1, 0x28), (0x11, 0x05)] {
+            assert_eq!(key(modifiers, usage), None);
+        }
+    }
 
     /// Папка у `target`, щоб тести нічого не лишали поза проєктом.
     fn store(name: &str) -> Store {

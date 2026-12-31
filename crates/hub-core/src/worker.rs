@@ -1,6 +1,7 @@
 //! Один потік на пристрій. Він єдиний звертається до пристрою, тому дві команди водночас неможливі.
 
-use crate::{DeviceKind, DeviceState, ErrorCode, Link, Reading, unix_now};
+use crate::{Change, Details, DeviceKind, DeviceState, ErrorCode, Link, Reading, unix_now};
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -11,16 +12,40 @@ pub trait Device: Send {
     fn kind(&self) -> DeviceKind;
     /// Повне читання. Може тривати секунди: виконується в потоці пристрою.
     fn read(&mut self) -> Result<Reading, ErrorCode>;
+    /// Одна зміна: прочитати поточне, записати, якщо воно інше, перечитати й порівняти.
+    fn write(&mut self, _change: &Change) -> Result<Written, ErrorCode> {
+        Err(ErrorCode::NotSupported)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// Подробиці з перечитаним значенням. `None` - стан треба прочитати цілком.
+    pub details: Option<Details>,
+    /// Чи пішла команда запису. `false`, якщо в пристрої вже було таке саме значення.
+    pub wrote: bool,
 }
 
 /// Одне читання. Замок спільний для всієї програми: навіть якщо старий потік пристрою ще не
 /// завершився, новий чекає на нього. Збій у коді пристрою стає звичайною помилкою.
 pub fn read(device: &mut dyn Device) -> Result<Reading, ErrorCode> {
+    alone(device, |d| d.read())
+}
+
+fn write(device: &mut dyn Device, change: &Change) -> Result<Written, ErrorCode> {
+    change.check()?;
+    alone(device, |d| d.write(change))
+}
+
+fn alone<T>(
+    device: &mut dyn Device,
+    talk: impl FnOnce(&mut dyn Device) -> Result<T, ErrorCode>,
+) -> Result<T, ErrorCode> {
     static BUSY: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
     let _guard = BUSY[device.kind() as usize]
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    catch_unwind(AssertUnwindSafe(|| device.read())).unwrap_or(Err(ErrorCode::Io))
+    catch_unwind(AssertUnwindSafe(|| talk(device))).unwrap_or(Err(ErrorCode::Io))
 }
 
 /// Як часто перевіряти без подій від Windows.
@@ -46,8 +71,11 @@ impl Default for Pace {
     }
 }
 
+type Done = Box<dyn FnOnce(Result<bool, ErrorCode>) + Send>;
+
 enum Command {
     Refresh,
+    Change(Change, Done),
     Stop,
 }
 
@@ -67,6 +95,7 @@ impl Worker {
         let body = move || {
             let mut state = DeviceState::new(device.kind());
             let mut again = AGAIN;
+            let mut queue = VecDeque::new();
             loop {
                 let result = read(device.as_mut());
                 let before = state.clone();
@@ -74,11 +103,31 @@ impl Worker {
                 if state != before {
                     report(state.clone());
                 }
-                let settling = again > 0 && state.link != Link::Ready;
-                match wait(&inbox, state.link, settling, pace) {
-                    Wake::Stop => return,
-                    Wake::Event => again = AGAIN,
-                    Wake::Time => again = if settling { again - 1 } else { 0 },
+                loop {
+                    let settling = again > 0 && state.link != Link::Ready;
+                    match wait(&inbox, &mut queue, state.link, settling, pace) {
+                        Wake::Stop => return,
+                        Wake::Event => again = AGAIN,
+                        Wake::Time => again = if settling { again - 1 } else { 0 },
+                        Wake::Change(change, done) => {
+                            let result = write(device.as_mut(), &change);
+                            let wrote = result.as_ref().map(|w| w.wrote).map_err(|e| *e);
+                            if let Ok(Written {
+                                details: Some(details),
+                                ..
+                            }) = result
+                            {
+                                state.details = Some(details);
+                                report(state.clone());
+                                done(wrote);
+                                continue;
+                            }
+                            // Після невдачі показуємо те, що пристрій має насправді.
+                            done(wrote);
+                            again = AGAIN;
+                        }
+                    }
+                    break;
                 }
             }
         };
@@ -93,17 +142,36 @@ impl Worker {
     pub fn refresh(&self) {
         let _ = self.commands.send(Command::Refresh);
     }
+
+    /// Стає в чергу. `done` викликається з потоку пристрою один раз, коли зміну підтверджено або
+    /// вона не вдалася; `Ok(false)` - таке значення вже було, запису не знадобилося. Сам потік
+    /// невдалий запис не повторює.
+    pub fn change(
+        &self,
+        change: Change,
+        done: impl FnOnce(Result<bool, ErrorCode>) + Send + 'static,
+    ) {
+        let _ = self.commands.send(Command::Change(change, Box::new(done)));
+    }
 }
 
 enum Wake {
     Event,
+    Change(Change, Done),
     Time,
     Stop,
 }
 
 /// Чекає прохання або часу наступної перевірки.
-fn wait(inbox: &Receiver<Command>, link: Link, settling: bool, pace: Pace) -> Wake {
+fn wait(
+    inbox: &Receiver<Command>,
+    queue: &mut VecDeque<Command>,
+    link: Link,
+    settling: bool,
+    pace: Pace,
+) -> Wake {
     let first = match link {
+        _ if !queue.is_empty() => queue.pop_front().ok_or(RecvTimeoutError::Timeout),
         _ if settling => inbox.recv_timeout(pace.settle),
         Link::Absent => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
         Link::Ready => inbox.recv_timeout(pace.ready),
@@ -113,12 +181,14 @@ fn wait(inbox: &Receiver<Command>, link: Link, settling: bool, pace: Pace) -> Wa
         Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => Wake::Stop,
         Err(RecvTimeoutError::Timeout) => Wake::Time,
         Ok(Command::Refresh) => {
-            if inbox.try_iter().any(|c| matches!(c, Command::Stop)) {
-                Wake::Stop
-            } else {
-                Wake::Event
+            queue.extend(inbox.try_iter());
+            if queue.iter().any(|c| matches!(c, Command::Stop)) {
+                return Wake::Stop;
             }
+            queue.retain(|c| !matches!(c, Command::Refresh));
+            Wake::Event
         }
+        Ok(Command::Change(change, done)) => Wake::Change(change, done),
     }
 }
 
@@ -138,7 +208,7 @@ mod tests {
     const LONG: Duration = Duration::from_secs(5);
 
     /// Віддає задані відповіді по черзі, остання повторюється. `None` - паніка в коді пристрою.
-    struct Script(Mutex<Vec<Step>>);
+    struct Script(Mutex<Vec<Step>>, Vec<Change>);
     type Step = Option<Result<Reading, ErrorCode>>;
 
     impl Device for Script {
@@ -156,6 +226,20 @@ mod tests {
             };
             next.expect("scripted panic")
         }
+        /// Вдається лише частота: решта змін - відмова.
+        fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
+            self.1.push(change.clone());
+            match change {
+                Change::Polling { hz } => Ok(Written {
+                    details: Some(Details::Mouse(crate::MouseDetails {
+                        polling_hz: Some(*hz),
+                        ..Default::default()
+                    })),
+                    wrote: true,
+                }),
+                _ => Err(ErrorCode::Refused),
+            }
+        }
     }
 
     fn run(
@@ -163,7 +247,7 @@ mod tests {
         pace: Pace,
     ) -> (Worker, Receiver<DeviceState>) {
         let (tx, rx) = channel();
-        let device = Script(Mutex::new(script));
+        let device = Script(Mutex::new(script), vec![]);
         let worker = Worker::spawn(Box::new(device), pace, move |s| {
             let _ = tx.send(s);
         });
@@ -219,6 +303,33 @@ mod tests {
         let (_w, rx) = run(vec![absent(), absent(), Some(Ok(reading(5)))], pace);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Absent);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
+    }
+
+    #[test]
+    fn changes_wait_in_the_queue_and_none_is_lost() {
+        let (w, rx) = run(vec![Some(Ok(reading(5)))], NEVER);
+        let (tx, results) = channel();
+        let ask = |change: Change| {
+            let tx = tx.clone();
+            w.change(change, move |r| tx.send(r).unwrap());
+        };
+        w.refresh();
+        ask(Change::Polling { hz: 500 });
+        w.refresh();
+        ask(Change::Idle { seconds: 60 });
+        // Неприпустиме значення до пристрою не доходить.
+        ask(Change::Idle { seconds: 5 });
+        let next = || results.recv_timeout(LONG).unwrap();
+        assert_eq!(
+            [next(), next(), next()],
+            [Ok(true), Err(ErrorCode::Refused), Err(ErrorCode::Invalid)]
+        );
+        let states: Vec<_> = rx.try_iter().collect();
+        assert!(
+            states.iter().any(
+                |s| matches!(&s.details, Some(Details::Mouse(m)) if m.polling_hz == Some(500))
+            )
+        );
     }
 
     #[test]

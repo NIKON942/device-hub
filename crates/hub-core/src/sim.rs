@@ -23,15 +23,18 @@ pub enum Scenario {
     Absent,
     /// Канал тримає інша програма.
     Busy,
+    /// Читається, але змінити нічого не дає: миша не підтримує запис, навушники не у вухах.
+    Refusing,
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 5] = [
+    pub const ALL: [Scenario; 6] = [
         Scenario::Ready,
         Scenario::Low,
         Scenario::Asleep,
         Scenario::Absent,
         Scenario::Busy,
+        Scenario::Refusing,
     ];
 
     pub fn id(self) -> &'static str {
@@ -41,6 +44,7 @@ impl Scenario {
             Scenario::Asleep => "asleep",
             Scenario::Absent => "absent",
             Scenario::Busy => "busy",
+            Scenario::Refusing => "refusing",
         }
     }
 }

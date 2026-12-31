@@ -154,12 +154,55 @@ fn describe(state: &DeviceState, lang: Lang) -> String {
                 .polling_hz
                 .map(|hz| tf(lang, "mouse.hz", &[("hz", &hz.to_string())]));
             row("mouse.polling", hz.unwrap_or_else(|| t("about.unknown")));
+            let idle = m.idle_seconds.map(|s| s.to_string());
+            row("cli.idle", idle.unwrap_or_else(|| t("about.unknown")));
+            let low = m
+                .low_percent
+                .map(|p| tf(lang, "battery.percent", &[("percent", &p.to_string())]));
+            row("mouse.threshold", low.unwrap_or_else(|| t("about.unknown")));
+            if m.buttons.is_empty() {
+                row("cli.buttons", t("about.unknown"));
+            }
+            // Байти видно завжди: за ними перевіряють, чи правильно програма зрозуміла призначення.
+            for b in &m.buttons {
+                let raw: Vec<String> = b.raw.iter().map(|x| format!("{x:02X}")).collect();
+                let name = format!("mouse.button.{}", b.button.id());
+                row(&name, format!("{}  {:?}", raw.join(" "), b.action));
+            }
         }
         Some(Details::Buds(b)) => {
             let mode = b
                 .noise
                 .map_or("about.unknown".into(), |n| format!("noise.{}", n.id()));
             row("noise.title", t(&mode));
+            let yes = |on: Option<bool>| {
+                t(match on {
+                    Some(true) => "cli.yes",
+                    Some(false) => "cli.no",
+                    None => "about.unknown",
+                })
+            };
+            let equalizer = b.equalizer.map(|e| t(&format!("equalizer.{}", e.id())));
+            row(
+                "equalizer.title",
+                equalizer.unwrap_or_else(|| t("about.unknown")),
+            );
+            row("buds.wear", yes(b.wear_detection));
+            row("buds.game", yes(b.game_mode));
+            row("cli.worn", yes(b.worn));
+            row("buds.sound", yes(b.sound));
+            let cycle = b.hold_cycle.iter().flatten();
+            let cycle: Vec<String> = cycle.map(|m| t(&format!("noise.{}", m.id()))).collect();
+            row("buds.hold", cycle.join(", "));
+            for g in &b.gestures {
+                let name = format!("gesture.{}.{}", g.side.id(), g.tap.id());
+                let rows: Vec<_> = g
+                    .rows
+                    .iter()
+                    .map(|[b, c]| format!("{b:02X}:{c:02X}"))
+                    .collect();
+                row(&name, format!("{}  {:?}", rows.join(" "), g.action));
+            }
         }
         Some(Details::Keyboard(k)) => {
             row(

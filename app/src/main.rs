@@ -7,8 +7,8 @@ mod system;
 mod window;
 
 use hub::{Event, Hub, Snapshot};
-use hub_core::DeviceKind;
 use hub_core::sim::{Mode, Scenario};
+use hub_core::{Change, DeviceKind};
 use shell::Action;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -41,6 +41,12 @@ fn change_settings(
 #[tauri::command]
 fn set_autostart(hub: Hubs, on: bool) -> Result<(), &'static str> {
     hub.set_autostart(on)
+}
+
+/// Помилка означає, що до пристрою нічого не пішло. Код `consent` - спершу спитати власника.
+#[tauri::command]
+fn apply_change(hub: Hubs, change: Change, confirmed: bool) -> Result<(), &'static str> {
+    hub.apply(change, confirmed)
 }
 
 #[tauri::command]
@@ -77,6 +83,7 @@ fn main() -> ExitCode {
             refresh,
             change_settings,
             set_autostart,
+            apply_change,
             set_scenario
         ])
         .on_window_event({
@@ -121,8 +128,12 @@ fn start(app: &AppHandle, name: &str, hub: &Arc<Hub>) {
         let (app, hub) = (app.clone(), hub.clone());
         move |action| match action {
             Action::Open(page) => open_window(&app, &hub, page),
-            Action::Quit => app.exit(0),
-            Action::Refresh => hub.refresh(),
+            Action::Quit => {
+                hub.quiet();
+                app.exit(0);
+            }
+            // Решту виконує сам потік блока.
+            _ => {}
         }
     };
     shell::spawn(name, hub.clone(), remote.clone(), act);

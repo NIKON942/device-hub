@@ -1,10 +1,14 @@
 //! Справжні навушники: спарені пристрої Windows, канал RFCOMM через Winsock, події під'єднання.
 
+use crate::audio::{Audio, Paired};
 use crate::device::{Port, Transport};
 use hub_core::ErrorCode;
 use std::sync::Once;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice};
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationUpdate, DeviceWatcher};
+use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::Devices::Bluetooth::*;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -17,6 +21,11 @@ const SERVICES: [GUID; 2] = [
     GUID::from_u128(0x00001107_D102_11E1_9B23_00025B00A5A5),
 ];
 const RECEIVE_MS: u32 = 50;
+/// Після ввімкнення радіо драйверам потрібен час.
+const RADIO_PAUSE: Duration = Duration::from_secs(2);
+const CONNECT_TIME: Duration = Duration::from_secs(20);
+const CONNECT_AGAIN: Duration = Duration::from_secs(6);
+const DISCONNECT_TIME: Duration = Duration::from_secs(8);
 
 pub struct RfcommPort;
 
@@ -26,7 +35,7 @@ impl Port for RfcommPort {
             return Err(ErrorCode::BluetoothOff);
         }
         // До непід'єднаних не стукаємо: спроба триває довго й будить радіо даремно.
-        let address = connected_enco().ok_or(ErrorCode::NotFound)?;
+        let address = enco(true).ok_or(ErrorCode::NotFound)?.address;
         let mut last = ErrorCode::Io;
         for service in SERVICES {
             match connect_to(address, service) {
@@ -35,12 +44,100 @@ impl Port for RfcommPort {
                 Err(WSAEADDRNOTAVAIL) => {}
                 Err(WSAECONNREFUSED | WSAEADDRINUSE | WSAEACCES) => last = ErrorCode::ChannelBusy,
                 Err(WSAETIMEDOUT | WSAEHOSTDOWN | WSAEHOSTUNREACH | WSAENETUNREACH) => {
-                    return Err(ErrorCode::NotFound);
+                    // Windows ще вважає їх під'єднаними: це збій зв'язку, а не відсутність.
+                    return Err(match enco(true) {
+                        Some(_) => ErrorCode::Timeout,
+                        None => ErrorCode::NotFound,
+                    });
                 }
                 Err(_) => {}
             }
         }
         Err(last)
+    }
+
+    fn connect(&self) -> Result<(), ErrorCode> {
+        if !radio_on() {
+            turn_radio_on()?;
+            sleep(RADIO_PAUSE);
+        }
+        let device = enco(false).ok_or(ErrorCode::NotFound)?;
+        let audio = Audio::new().map_err(windows_error)?;
+        let start = Instant::now();
+        let mut asked: Option<Instant> = None;
+        while !audio.is_connected(&device).map_err(windows_error)? {
+            if start.elapsed() > CONNECT_TIME {
+                return Err(ErrorCode::Timeout);
+            }
+            if asked.is_none_or(|at| at.elapsed() > CONNECT_AGAIN) {
+                audio.request_connect(&device).map_err(windows_error)?;
+                asked = Some(Instant::now());
+            }
+            sleep(Duration::from_millis(500));
+        }
+        // Windows зазвичай і сама перемикає вихід, тож невдача тут не скасовує під'єднання.
+        let _ = audio.make_default(&device);
+        Ok(())
+    }
+
+    /// Bluetooth лишається ввімкненим: ним можуть працювати інші пристрої.
+    fn disconnect(&self) -> Result<(), ErrorCode> {
+        let Some(device) = enco(true) else {
+            return Ok(());
+        };
+        let audio = Audio::new().map_err(windows_error)?;
+        audio.request_disconnect(&device).map_err(windows_error)?;
+        let start = Instant::now();
+        while audio.is_connected(&device).map_err(windows_error)? {
+            if start.elapsed() > DISCONNECT_TIME {
+                return Err(ErrorCode::Timeout);
+            }
+            sleep(Duration::from_millis(300));
+        }
+        Ok(())
+    }
+
+    fn has_sound(&self) -> Option<bool> {
+        Audio::new().ok()?.is_default(&enco(true)?).ok()
+    }
+
+    fn take_sound(&self) -> Result<(), ErrorCode> {
+        let device = enco(true).ok_or(ErrorCode::NotFound)?;
+        let audio = Audio::new().map_err(windows_error)?;
+        if audio.make_default(&device).map_err(windows_error)? {
+            Ok(())
+        } else {
+            Err(ErrorCode::NotFound)
+        }
+    }
+}
+
+fn windows_error(_: windows::core::Error) -> ErrorCode {
+    ErrorCode::Io
+}
+
+fn turn_radio_on() -> Result<(), ErrorCode> {
+    let allowed = Radio::RequestAccessAsync()
+        .and_then(|wait| wait.join())
+        .map_err(windows_error)?;
+    if allowed != RadioAccessStatus::Allowed {
+        return Err(ErrorCode::BluetoothOff);
+    }
+    let radios = Radio::GetRadiosAsync()
+        .and_then(|wait| wait.join())
+        .map_err(windows_error)?;
+    let ours = radios
+        .into_iter()
+        .find(|r| r.Kind() == Ok(RadioKind::Bluetooth))
+        .ok_or(ErrorCode::BluetoothOff)?;
+    let done = ours
+        .SetStateAsync(RadioState::On)
+        .and_then(|wait| wait.join())
+        .map_err(windows_error)?;
+    if done == RadioAccessStatus::Allowed {
+        Ok(())
+    } else {
+        Err(ErrorCode::BluetoothOff)
     }
 }
 
@@ -60,11 +157,13 @@ fn radio_on() -> bool {
     true
 }
 
-/// Адреса під'єднаних зараз навушників Enco.
-fn connected_enco() -> Option<u64> {
+/// Спарені навушники Enco: під'єднані зараз або будь-які.
+fn enco(connected: bool) -> Option<Paired> {
     let params = BLUETOOTH_DEVICE_SEARCH_PARAMS {
         dwSize: size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
         fReturnConnected: true.into(),
+        fReturnRemembered: (!connected).into(),
+        fReturnAuthenticated: (!connected).into(),
         ..Default::default()
     };
     let mut info = BLUETOOTH_DEVICE_INFO {
@@ -81,9 +180,12 @@ fn connected_enco() -> Option<u64> {
                 .iter()
                 .position(|c| *c == 0)
                 .unwrap_or(info.szName.len());
-            let name = String::from_utf16_lossy(&info.szName[..end]).to_lowercase();
-            if name.contains("enco") && info.fConnected.as_bool() {
-                found = Some(info.Address.Anonymous.ullLong);
+            let name = String::from_utf16_lossy(&info.szName[..end]);
+            if name.to_lowercase().contains("enco") && (info.fConnected.as_bool() || !connected) {
+                found = Some(Paired {
+                    address: info.Address.Anonymous.ullLong,
+                    name,
+                });
             }
             if found.is_some() || BluetoothFindNextDevice(find, &mut info).is_err() {
                 break;

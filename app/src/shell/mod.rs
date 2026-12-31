@@ -11,11 +11,11 @@ pub use palette::Palette;
 pub use taskbar::apps_are_light;
 pub use views::Action;
 
-use crate::hub::Hub;
+use crate::hub::{HotkeyAction, Hub};
 use canvas::Canvas;
 use hub_core::battery::LowBattery;
 use hub_core::i18n::{t, tf};
-use hub_core::settings::Theme;
+use hub_core::settings::{Hotkeys, Theme};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -143,6 +143,8 @@ struct Shell {
     buttons_read: Cell<Option<Instant>>,
     /// Хук на рух самої панелі: прив'язаний до потоку Провідника, після його перезапуску новий.
     bar_hook: Cell<Option<HWINEVENTHOOK>>,
+    /// Комбінації, зареєстровані зараз.
+    hotkeys: Cell<Hotkeys>,
 }
 
 /// Просить уже запущену копію показати вікно.
@@ -195,6 +197,7 @@ fn run(
             right_closed: Cell::new(false),
             buttons_read: Cell::new(None),
             bar_hook: Cell::new(None),
+            hotkeys: Cell::default(),
         };
         SHELL.with(|s| drop(s.set(shell)));
         remote.0.window.store(block.0 as isize, Ordering::Release);
@@ -414,7 +417,40 @@ impl Shell {
         self.remote.read_buttons();
     }
 
+    /// Гарячі клавіші належать цьому потоку, тому реєструє їх він.
+    fn register_hotkeys(&self) {
+        let wanted = self.hub.settings().hotkeys;
+        if self.hotkeys.replace(wanted) == wanted {
+            return;
+        }
+        let mut taken = Vec::new();
+        for (action, key) in [
+            (HotkeyAction::Connect, wanted.connect),
+            (HotkeyAction::Noise, wanted.noise),
+        ] {
+            let id = action as i32 + 1;
+            // SAFETY: вікно наше; зняти незареєстровану комбінацію безпечно.
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.block), id);
+                let Some((key, code)) = key.and_then(|k| Some((k, k.virtual_key()?))) else {
+                    continue;
+                };
+                let mut flags = MOD_NOREPEAT;
+                for (bit, flag) in [(1, MOD_CONTROL), (2, MOD_SHIFT), (4, MOD_ALT), (8, MOD_WIN)] {
+                    if key.modifiers & bit != 0 {
+                        flags |= flag;
+                    }
+                }
+                if RegisterHotKey(Some(self.block), id, flags, code.into()).is_err() {
+                    taken.push(action);
+                }
+            }
+        }
+        self.hub.set_hotkeys_taken(taken);
+    }
+
     fn update(&self) {
+        self.register_hotkeys();
         self.dock();
         self.refresh_tray();
         if self.open.borrow().is_some() {
@@ -505,9 +541,10 @@ impl Shell {
                 let mut rect = RECT::default();
                 // SAFETY: вікно наше.
                 let _ = unsafe { GetWindowRect(self.popup, &mut rect) };
+                // Картка росте вгору: її низ стоїть над панеллю завдань.
                 POINT {
                     x: rect.left,
-                    y: rect.top,
+                    y: rect.bottom - size.cy,
                 }
             }
         };
@@ -525,6 +562,14 @@ impl Shell {
     }
 
     fn run_action(&self, action: Action) {
+        if let Some((change, page)) = action.change(&self.hub.snapshot()) {
+            // Картка лишається відкритою й показує, чим закінчилося. Питання - лише у вікні.
+            if self.hub.apply(change, false).is_err() {
+                self.close_popup();
+                (self.act)(Action::Open(page));
+            }
+            return;
+        }
         self.close_popup();
         match action {
             Action::Refresh => self.hub.refresh(),
@@ -547,6 +592,17 @@ impl Shell {
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.show_popup(Popup::Menu, cursor()),
                 _ => {}
             },
+            // Windows завершує сеанс: пункт меню "Вийти" вже ніхто не натисне.
+            WM_ENDSESSION if wp.0 != 0 => self.hub.quiet(),
+            WM_HOTKEY => {
+                let action = match wp.0 {
+                    1 => HotkeyAction::Connect,
+                    _ => HotkeyAction::Noise,
+                };
+                if self.hub.hotkey(action).is_err() {
+                    (self.act)(Action::Open("buds"));
+                }
+            }
             WM_TIMER => {
                 // SAFETY: таймер наш і разовий.
                 let _ = unsafe { KillTimer(Some(self.block), wp.0) };
@@ -667,7 +723,7 @@ impl Shell {
 
     fn on_popup(&self, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         let kind = self.open.borrow().as_ref().map(|o| o.kind)?;
-        let panel = views::panel(kind);
+        let panel = views::panel(kind, &self.hub.snapshot());
         let hover = |to: Option<usize>| {
             let changed = self
                 .open
@@ -701,8 +757,10 @@ impl Shell {
                 VK_ESCAPE => {
                     self.close_popup();
                 }
-                VK_DOWN => hover(Some(current.map_or(0, |i| (i + 1) % count))),
-                VK_UP => hover(Some(current.map_or(count - 1, |i| (i + count - 1) % count))),
+                VK_DOWN | VK_RIGHT => hover(Some(current.map_or(0, |i| (i + 1) % count))),
+                VK_UP | VK_LEFT => {
+                    hover(Some(current.map_or(count - 1, |i| (i + count - 1) % count)))
+                }
                 VK_RETURN | VK_SPACE => {
                     if let Some(i) = current {
                         self.run_action(panel.items[i].action);

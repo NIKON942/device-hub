@@ -47,7 +47,7 @@ fn simulated(scenario: Scenario) -> Result<Vec<Usb>, ErrorCode> {
         Scenario::Absent => Ok(vec![]),
         Scenario::Asleep => Err(ErrorCode::Asleep),
         Scenario::Busy => Err(ErrorCode::Conflict),
-        Scenario::Ready | Scenario::Low => Ok(vec![Usb {
+        Scenario::Ready | Scenario::Low | Scenario::Refusing => Ok(vec![Usb {
             id: CABLE,
             release: 0x0110,
         }]),

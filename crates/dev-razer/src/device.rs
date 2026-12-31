@@ -1,7 +1,13 @@
-use crate::protocol::{Answer, Arguments, Query, Report, decode, is_read};
+use crate::protocol::{
+    Answer, Arguments, Query, Report, Write, decode, encode_action, is_known_write, is_read,
+};
+use hub_core::change::keeps_left_click;
 use hub_core::journal::{Access, Journal};
-use hub_core::worker::Device;
-use hub_core::{Cell, Connection, Details, DeviceKind, ErrorCode, MouseDetails, Part, Reading};
+use hub_core::worker::{Device, Written};
+use hub_core::{
+    ButtonState, Cell, Change, Connection, Details, DeviceKind, Dpi, ErrorCode, MouseButton,
+    MouseDetails, Part, Reading,
+};
 use std::time::{Duration, Instant};
 
 /// Відкрите з'єднання з мишею.
@@ -23,6 +29,9 @@ pub struct Mouse {
     journal: Journal,
     reply_delay: Duration,
     deadline: Duration,
+    /// Останнє прочитане: запис змінює в ньому лише перечитане поле.
+    last: Option<MouseDetails>,
+    wrote: std::cell::Cell<bool>,
 }
 
 impl Mouse {
@@ -32,17 +41,43 @@ impl Mouse {
             journal,
             reply_delay,
             deadline: DEADLINE,
+            last: None,
+            wrote: Default::default(),
         }
     }
 
     fn ask(&self, link: &mut dyn Transport, query: Query) -> Result<Arguments, ErrorCode> {
         let request = query.encode();
-        // Другий захист після самого `Query`: запис не має дійти до миші, доки його не дозволено.
+        // Другий захист після самого `Query`: читання не може виявитися записом.
         if !is_read(&request) {
             return Err(ErrorCode::NotSupported);
         }
-        self.journal.add(DeviceKind::Mouse, Access::Read, &request);
-        link.send(&request)?;
+        self.exchange(link, Access::Read, &request)
+    }
+
+    /// Один запис, без повторів. Що саме збереглося, покаже перечитування.
+    fn tell(&self, link: &mut dyn Transport, write: &Write) -> Result<(), ErrorCode> {
+        let request = write.encode()?;
+        // Другий захист після самого `Write`: лише команди з дозволеного переліку.
+        if is_read(&request) || !is_known_write(&request) {
+            return Err(ErrorCode::NotSupported);
+        }
+        self.wrote.set(true);
+        match self.exchange(link, Access::Write, &request) {
+            // Відповідь зіпсована, а запис міг відбутися: вирішить перечитування.
+            Ok(_) | Err(ErrorCode::BadReply) => Ok(()),
+            Err(other) => Err(other),
+        }
+    }
+
+    fn exchange(
+        &self,
+        link: &mut dyn Transport,
+        access: Access,
+        request: &Report,
+    ) -> Result<Arguments, ErrorCode> {
+        self.journal.add(DeviceKind::Mouse, access, request);
+        link.send(request)?;
         let start = Instant::now();
         let mut pause = self.reply_delay;
         let mut foreign = false;
@@ -50,7 +85,7 @@ impl Mouse {
             std::thread::sleep(pause);
             pause = (pause * 8 / 5).clamp(Duration::from_millis(1), MAX_PAUSE);
             let reply = link.receive()?;
-            let answer = decode(query, &reply);
+            let answer = decode(request, &reply);
             if answer != Answer::Pending {
                 self.journal.add(DeviceKind::Mouse, Access::Reply, &reply);
             }
@@ -69,11 +104,152 @@ impl Mouse {
     }
 }
 
+impl Mouse {
+    fn stages(&self, link: &mut dyn Transport) -> Result<(Vec<Dpi>, Option<usize>), ErrorCode> {
+        self.ask(link, Query::DpiStages)?.stages()
+    }
+
+    fn button(
+        &self,
+        link: &mut dyn Transport,
+        button: MouseButton,
+    ) -> Result<ButtonState, ErrorCode> {
+        self.ask(link, Query::Button(button))?.button(button)
+    }
+
+    /// Призначення кнопок, які є в миші. Миша, що не знає цієї команди, отримує лише один запит.
+    fn buttons(&self, link: &mut dyn Transport) -> Result<Vec<ButtonState>, ErrorCode> {
+        let mut found = Vec::new();
+        for button in MouseButton::ALL {
+            match self.button(link, button) {
+                Ok(state) => found.push(state),
+                // Такої кнопки немає.
+                Err(ErrorCode::Refused | ErrorCode::BadReply) => {}
+                // Решту вже прочитано, тож мовчання про кнопки не робить мишу недоступною.
+                Err(ErrorCode::NotSupported | ErrorCode::Conflict) => break,
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Записує призначення, якщо воно інше, і повертає перечитане.
+    fn put_button(
+        &self,
+        link: &mut dyn Transport,
+        button: MouseButton,
+        raw: [u8; 7],
+    ) -> Result<ButtonState, ErrorCode> {
+        let now = self.button(link, button)?;
+        if now.raw == raw {
+            return Ok(now);
+        }
+        self.tell(link, &Write::Button(button, raw))?;
+        let now = self.button(link, button)?;
+        if now.raw == raw {
+            Ok(now)
+        } else {
+            Err(ErrorCode::NotApplied)
+        }
+    }
+
+    /// Просте значення: прочитати, записати, якщо інше, перечитати й порівняти.
+    fn put<T: PartialEq>(
+        &self,
+        link: &mut dyn Transport,
+        (query, write): (Query, Write),
+        get: fn(&Arguments) -> Result<T, ErrorCode>,
+        wanted: T,
+    ) -> Result<Option<T>, ErrorCode> {
+        if get(&self.ask(link, query)?)? != wanted {
+            self.tell(link, &write)?;
+            if get(&self.ask(link, query)?)? != wanted {
+                return Err(ErrorCode::NotApplied);
+            }
+        }
+        Ok(Some(wanted))
+    }
+
+    fn apply(&self, change: &Change, m: &mut MouseDetails) -> Result<(), ErrorCode> {
+        let mut link = self.port.open()?;
+        let link = link.as_mut();
+        match change {
+            Change::Stages { stages, active } => {
+                let wanted = (stages.clone(), Some(*active));
+                if self.stages(link)? != wanted {
+                    self.tell(link, &Write::Stages(stages.clone(), *active))?;
+                    if self.stages(link)? != wanted {
+                        return Err(ErrorCode::NotApplied);
+                    }
+                }
+                (m.stages, m.active_stage) = wanted;
+                // Рівні лише збережено: діюче значення змінює окрема команда.
+                let dpi = stages[*active];
+                m.dpi = self.put(link, (Query::Dpi, Write::Dpi(dpi)), Arguments::dpi, dpi)?;
+            }
+            Change::Polling { hz } => {
+                let pair = (Query::PollingRate, Write::PollingRate(*hz));
+                m.polling_hz = self.put(link, pair, Arguments::polling_hz, *hz)?;
+            }
+            Change::Idle { seconds } => {
+                let pair = (Query::Idle, Write::Idle(*seconds));
+                m.idle_seconds = self.put(link, pair, Arguments::idle_seconds, *seconds)?;
+            }
+            Change::LowThreshold { percent } => {
+                let pair = (Query::LowThreshold, Write::LowThreshold(*percent));
+                m.low_percent = self.put(link, pair, Arguments::low_percent, *percent)?;
+            }
+            Change::Button { button, action } => {
+                let raw = encode_action(*action).ok_or(ErrorCode::Invalid)?;
+                self.put_buttons(link, m, &[(*button, raw)])?;
+            }
+            Change::RestoreButtons { saved } => {
+                let all: Vec<_> = saved.iter().map(|b| (b.button, b.raw)).collect();
+                self.put_buttons(link, m, &all)?;
+            }
+            _ => return Err(ErrorCode::NotSupported),
+        }
+        Ok(())
+    }
+
+    fn put_buttons(
+        &self,
+        link: &mut dyn Transport,
+        m: &mut MouseDetails,
+        wanted: &[(MouseButton, [u8; 7])],
+    ) -> Result<(), ErrorCode> {
+        let mut after = m.buttons.clone();
+        // Спершу кнопки, які отримують лівий клік: він не зникає навіть посередині списку.
+        let mut order = wanted.to_vec();
+        order.sort_by_key(|(_, raw)| *raw != LEFT_CLICK);
+        for (button, raw) in &order {
+            let state = after
+                .iter_mut()
+                .find(|b| b.button == *button)
+                .ok_or(ErrorCode::NotSupported)?;
+            state.raw = *raw;
+            state.action = crate::protocol::decode_action(*raw);
+        }
+        if !keeps_left_click(&after) {
+            return Err(ErrorCode::Invalid);
+        }
+        for (button, raw) in order {
+            let state = self.put_button(link, button, raw)?;
+            if let Some(b) = m.buttons.iter_mut().find(|b| b.button == button) {
+                *b = state;
+            }
+        }
+        Ok(())
+    }
+}
+
+const LEFT_CLICK: [u8; 7] = [1, 1, 1, 0, 0, 0, 0];
+
 /// Незрозуміла відповідь на другорядний запит не стирає решту прочитаного.
 fn optional<T>(result: Result<T, ErrorCode>) -> Result<Option<T>, ErrorCode> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(ErrorCode::NotSupported | ErrorCode::BadReply) => Ok(None),
+        Err(ErrorCode::NotSupported | ErrorCode::Refused | ErrorCode::BadReply) => Ok(None),
         Err(other) => Err(other),
     }
 }
@@ -84,8 +260,11 @@ impl Device for Mouse {
     }
 
     fn read(&mut self) -> Result<Reading, ErrorCode> {
+        // Старі дані не для запису: за ними перевіряємо, чи лишився лівий клік.
+        self.last = None;
         let mut link = self.port.open()?;
-        let mut ask = |query| self.ask(link.as_mut(), query);
+        let link = link.as_mut();
+        let mut ask = |query| self.ask(link, query);
         // Заряд першим: якщо миша спить, далі не питаємо.
         let percent = ask(Query::Battery)?.battery_percent()?;
         let firmware = optional(ask(Query::Firmware).and_then(|a| a.firmware()))?;
@@ -93,6 +272,20 @@ impl Device for Mouse {
         let stages = optional(ask(Query::DpiStages).and_then(|a| a.stages()))?;
         let (stages, active_stage) = stages.unwrap_or_default();
         let polling_hz = optional(ask(Query::PollingRate).and_then(|a| a.polling_hz()))?;
+        let idle_seconds = optional(ask(Query::Idle).and_then(|a| a.idle_seconds()))?;
+        let low_percent = optional(ask(Query::LowThreshold).and_then(|a| a.low_percent()))?;
+        let serial = optional(ask(Query::Serial).and_then(|a| a.serial()))?;
+        let details = MouseDetails {
+            dpi,
+            stages,
+            active_stage,
+            polling_hz,
+            idle_seconds,
+            low_percent,
+            serial,
+            buttons: self.buttons(link)?,
+        };
+        self.last = Some(details.clone());
         Ok(Reading {
             connection: Connection::Dongle,
             model: "DeathAdder V2 X HyperSpeed".into(),
@@ -107,12 +300,22 @@ impl Device for Mouse {
                 })
                 .into_iter()
                 .collect(),
-            details: Details::Mouse(MouseDetails {
-                dpi,
-                stages,
-                active_stage,
-                polling_hz,
-            }),
+            details: Details::Mouse(details),
+        })
+    }
+
+    fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
+        if self.last.is_none() {
+            self.read()?;
+        }
+        // Після невдачі не відомо, що саме записалося, тому забираємо: наступний раз прочитаємо.
+        let mut details = self.last.take().ok_or(ErrorCode::BadReply)?;
+        self.wrote.set(false);
+        self.apply(change, &mut details)?;
+        self.last = Some(details.clone());
+        Ok(Written {
+            details: Some(Details::Mouse(details)),
+            wrote: self.wrote.get(),
         })
     }
 }
@@ -122,6 +325,7 @@ mod tests {
     use super::*;
     use crate::protocol::reply;
     use hub_core::sim::{Scenario, SimHandle};
+    use hub_core::{ButtonAction, Click};
 
     fn read(scenario: Scenario) -> (Result<Reading, ErrorCode>, Journal) {
         let journal = Journal::default();
@@ -146,7 +350,13 @@ mod tests {
             (Some(1600), 5, Some(1000))
         );
         assert_eq!(mouse.active_stage.map(|i| mouse.stages[i].x), Some(1600));
-        assert_eq!(journal.counts(), (5, 0));
+        assert_eq!(
+            (mouse.idle_seconds, mouse.low_percent),
+            (Some(300), Some(15))
+        );
+        // Верхню кнопку з кодом 60 ця миша не має.
+        assert_eq!(mouse.buttons.len(), 7);
+        assert_eq!(journal.counts(), (16, 0));
     }
 
     #[test]
@@ -166,7 +376,7 @@ mod tests {
             Ok(())
         }
         fn receive(&mut self) -> Result<Report, ErrorCode> {
-            Ok(reply(Query::Battery, 1, &[]))
+            Ok(reply(&Query::Battery.encode(), 1, &[]))
         }
     }
     impl Port for Silent {
@@ -188,15 +398,12 @@ mod tests {
     struct OnlyBattery(Query);
     impl Transport for OnlyBattery {
         fn send(&mut self, report: &Report) -> Result<(), ErrorCode> {
-            self.0 = Query::ALL
-                .into_iter()
-                .find(|q| q.encode() == *report)
-                .unwrap();
+            self.0 = Query::all().find(|q| q.encode() == *report).unwrap();
             Ok(())
         }
         fn receive(&mut self) -> Result<Report, ErrorCode> {
             let status = if self.0 == Query::Battery { 2 } else { 5 };
-            Ok(reply(self.0, status, &[0, 255]))
+            Ok(reply(&self.0.encode(), status, &[0, 255]))
         }
     }
     impl Port for OnlyBattery {
@@ -217,6 +424,204 @@ mod tests {
         let Details::Mouse(m) = r.details else {
             panic!()
         };
-        assert_eq!((m.dpi, m.stages.len(), m.polling_hz), (None, 0, None));
+        assert_eq!(m, MouseDetails::default());
+    }
+
+    const DPI: Dpi = Dpi { x: 800, y: 900 };
+
+    fn sim(scenario: Scenario) -> (Mouse, Journal, SimHandle) {
+        let (journal, handle) = (Journal::default(), SimHandle::new(Scenario::Ready));
+        let mut mouse = crate::mouse(journal.clone(), Some(handle.clone()));
+        mouse.deadline = Duration::from_millis(30);
+        mouse.read().unwrap();
+        handle.set(scenario);
+        (mouse, journal, handle)
+    }
+
+    fn write(mouse: &mut Mouse, change: Change) -> Result<MouseDetails, ErrorCode> {
+        match mouse.write(&change)?.details {
+            Some(Details::Mouse(m)) => Ok(m),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn button(button: MouseButton, action: ButtonAction) -> Change {
+        Change::Button { button, action }
+    }
+
+    #[test]
+    fn every_change_is_written_once_read_back_and_kept() {
+        let key = ButtonAction::Key {
+            modifiers: 3,
+            usage: 0x10,
+        };
+        let changes = [
+            Change::Stages {
+                stages: vec![DPI, Dpi { x: 1600, y: 1600 }],
+                active: 0,
+            },
+            Change::Polling { hz: 500 },
+            Change::Idle { seconds: 600 },
+            Change::LowThreshold { percent: 20 },
+            button(MouseButton::Back, key),
+        ];
+        let (mut mouse, journal, _) = sim(Scenario::Ready);
+        let mut last = None;
+        for change in &changes {
+            last = Some(write(&mut mouse, change.clone()).unwrap());
+        }
+        let m = last.unwrap();
+        assert_eq!((m.dpi, m.active_stage), (Some(DPI), Some(0)));
+        assert_eq!(
+            (m.polling_hz, m.idle_seconds, m.low_percent),
+            (Some(500), Some(600), Some(20))
+        );
+        assert_eq!(m.button(MouseButton::Back).unwrap().action, key);
+        // Рівні - це дві команди: збережені рівні й діюче значення.
+        assert_eq!(journal.counts().1, 6);
+        // Свіже читання бачить те саме.
+        let Details::Mouse(again) = mouse.read().unwrap().details else {
+            panic!()
+        };
+        assert_eq!(again, m);
+        // Повтор без змін нічого не записує.
+        for change in changes {
+            write(&mut mouse, change).unwrap();
+        }
+        assert_eq!(journal.counts().1, 6);
+    }
+
+    #[test]
+    fn each_write_is_surrounded_by_reads() {
+        let (mut mouse, journal, _) = sim(Scenario::Ready);
+        let before = journal.entries().len();
+        write(&mut mouse, Change::Polling { hz: 125 }).unwrap();
+        let kinds: Vec<_> = journal.entries()[before..]
+            .iter()
+            .map(|e| e.access)
+            .collect();
+        use Access::{Read, Reply, Write};
+        assert_eq!(kinds, [Read, Reply, Write, Reply, Read, Reply]);
+    }
+
+    #[test]
+    fn a_failed_write_is_not_repeated() {
+        for (scenario, error, writes) in [
+            (Scenario::Refusing, ErrorCode::NotSupported, 1),
+            (Scenario::Asleep, ErrorCode::Asleep, 0),
+            (Scenario::Absent, ErrorCode::NotFound, 0),
+            (Scenario::Busy, ErrorCode::Conflict, 0),
+        ] {
+            let (mut mouse, journal, _) = sim(scenario);
+            let result = write(&mut mouse, Change::Polling { hz: 125 });
+            assert_eq!((result, journal.counts().1), (Err(error), writes));
+        }
+    }
+
+    #[test]
+    fn left_click_never_disappears() {
+        let (mut mouse, journal, _) = sim(Scenario::Ready);
+        let left = ButtonAction::Click {
+            button: Click::Left,
+        };
+        let off = button(MouseButton::Left, ButtonAction::Disabled);
+        assert_eq!(write(&mut mouse, off.clone()), Err(ErrorCode::Invalid));
+        assert_eq!(journal.counts().1, 0);
+        // Коли лівий клік є деінде, ліву кнопку змінити можна.
+        write(&mut mouse, button(MouseButton::Back, left)).unwrap();
+        write(&mut mouse, off).unwrap();
+    }
+
+    #[test]
+    fn original_buttons_come_back_byte_for_byte() {
+        let (mut mouse, journal, _) = sim(Scenario::Ready);
+        let Details::Mouse(original) = mouse.read().unwrap().details else {
+            panic!()
+        };
+        write(
+            &mut mouse,
+            button(MouseButton::Back, ButtonAction::Disabled),
+        )
+        .unwrap();
+        // Кнопка з дією, якої програма не розуміє, теж повертається.
+        write(
+            &mut mouse,
+            button(MouseButton::Forward, ButtonAction::DpiUp),
+        )
+        .unwrap();
+        let saved = original.buttons.clone();
+        let m = write(&mut mouse, Change::RestoreButtons { saved }).unwrap();
+        assert_eq!(m.buttons, original.buttons);
+        // Записано лише дві змінені кнопки.
+        assert_eq!(journal.counts().1, 4);
+    }
+
+    /// Каже "добре", але значення не змінює.
+    struct Stubborn(Report);
+    impl Transport for Stubborn {
+        fn send(&mut self, report: &Report) -> Result<(), ErrorCode> {
+            self.0 = *report;
+            Ok(())
+        }
+        fn receive(&mut self) -> Result<Report, ErrorCode> {
+            Ok(reply(&self.0, 2, &[1]))
+        }
+    }
+    impl Port for Stubborn {
+        fn open(&self) -> Result<Box<dyn Transport>, ErrorCode> {
+            Ok(Box::new(Stubborn([0; 90])))
+        }
+    }
+
+    #[test]
+    fn an_accepted_but_ignored_write_is_reported() {
+        let journal = Journal::default();
+        let mut mouse = Mouse::new(Box::new(Stubborn([0; 90])), journal.clone(), Duration::ZERO);
+        mouse.last = Some(MouseDetails::default());
+        let result = write(&mut mouse, Change::Polling { hz: 500 });
+        assert_eq!(
+            (result, journal.counts().1),
+            (Err(ErrorCode::NotApplied), 1)
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_before_the_first_reading() {
+        let journal = Journal::default();
+        let handle = SimHandle::new(Scenario::Ready);
+        let mut mouse = crate::mouse(journal.clone(), Some(handle));
+        let same = mouse.write(&Change::Polling { hz: 1000 }).unwrap();
+        assert!(!same.wrote);
+        assert_eq!(journal.counts().1, 0);
+        assert!(mouse.write(&Change::Polling { hz: 500 }).unwrap().wrote);
+        assert!(journal.entries()[0].access == Access::Read);
+    }
+
+    /// Запис відбувся, а перечитати не вдалося: далі лівий клік рахуємо за свіжими даними.
+    #[test]
+    fn the_left_click_check_does_not_trust_data_from_before_a_failure() {
+        let (mut mouse, _, handle) = sim(Scenario::Ready);
+        let click = |button| ButtonAction::Click { button };
+        write(&mut mouse, button(MouseButton::Back, click(Click::Left))).unwrap();
+        let stale = mouse.last.clone();
+        write(&mut mouse, button(MouseButton::Back, click(Click::Middle))).unwrap();
+        mouse.last = stale;
+        handle.set(Scenario::Asleep);
+        assert!(mouse.read().is_err());
+        let off = button(MouseButton::Left, ButtonAction::Disabled);
+        assert_eq!(write(&mut mouse, off.clone()), Err(ErrorCode::Asleep));
+        handle.set(Scenario::Ready);
+        assert_eq!(write(&mut mouse, off), Err(ErrorCode::Invalid));
+    }
+
+    #[test]
+    fn a_left_click_on_an_unconfirmed_top_button_does_not_count() {
+        let (mut mouse, _, _) = sim(Scenario::Ready);
+        let left = ButtonAction::Click {
+            button: Click::Left,
+        };
+        write(&mut mouse, button(MouseButton::TopFront, left)).unwrap();
+        let off = button(MouseButton::Left, ButtonAction::Disabled);
+        assert_eq!(write(&mut mouse, off), Err(ErrorCode::Invalid));
     }
 }

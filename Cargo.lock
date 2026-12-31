@@ -540,6 +540,7 @@ dependencies = [
  "buds-core",
  "hub-core",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

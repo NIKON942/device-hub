@@ -44,11 +44,23 @@ pub enum ErrorCode {
     BadReply,
     /// Bluetooth вимкнений.
     BluetoothOff,
+    /// Пристрій відповів, що команду не виконав.
+    Refused,
+    /// Навушники не у вухах, тому режим не змінюють.
+    NotWorn,
+    /// Навушники у вухах: гучний звук пошуку вмикати не можна.
+    InEar,
+    /// Навушники не сказали, чи вони у вухах.
+    WearUnknown,
+    /// Команду надіслано, але пристрій віддає інше значення.
+    NotApplied,
+    /// Неприпустиме значення.
+    Invalid,
     Io,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 9] = [
+    pub const ALL: [ErrorCode; 15] = [
         ErrorCode::NotFound,
         ErrorCode::Asleep,
         ErrorCode::ChannelBusy,
@@ -57,6 +69,12 @@ impl ErrorCode {
         ErrorCode::NotSupported,
         ErrorCode::BadReply,
         ErrorCode::BluetoothOff,
+        ErrorCode::Refused,
+        ErrorCode::NotWorn,
+        ErrorCode::InEar,
+        ErrorCode::WearUnknown,
+        ErrorCode::NotApplied,
+        ErrorCode::Invalid,
         ErrorCode::Io,
     ];
 
@@ -70,6 +88,12 @@ impl ErrorCode {
             ErrorCode::NotSupported => "notSupported",
             ErrorCode::BadReply => "badReply",
             ErrorCode::BluetoothOff => "bluetoothOff",
+            ErrorCode::Refused => "refused",
+            ErrorCode::NotWorn => "notWorn",
+            ErrorCode::InEar => "inEar",
+            ErrorCode::WearUnknown => "wearUnknown",
+            ErrorCode::NotApplied => "notApplied",
+            ErrorCode::Invalid => "invalid",
             ErrorCode::Io => "io",
         }
     }
@@ -117,15 +141,99 @@ pub struct Cell {
     pub charging: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dpi {
     pub x: u16,
     pub y: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// Кнопки миші. Коди - у `dev-razer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Wheel,
+    /// Передня з двох за коліщатком.
+    TopFront,
+    TopBack,
+    /// Єдина кнопка DPI: у частини мишей замість двох верхніх.
+    TopSingle,
+    Forward,
+    Back,
+}
+
+impl MouseButton {
+    pub const ALL: [MouseButton; 8] = [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Wheel,
+        MouseButton::TopFront,
+        MouseButton::TopBack,
+        MouseButton::TopSingle,
+        MouseButton::Forward,
+        MouseButton::Back,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            MouseButton::Left => "left",
+            MouseButton::Right => "right",
+            MouseButton::Wheel => "wheel",
+            MouseButton::TopFront => "topFront",
+            MouseButton::TopBack => "topBack",
+            MouseButton::TopSingle => "topSingle",
+            MouseButton::Forward => "forward",
+            MouseButton::Back => "back",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Click {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum ButtonAction {
+    Disabled,
+    Click {
+        button: Click,
+    },
+    /// Коди HID: біти модифікаторів і клавіша.
+    Key {
+        modifiers: u8,
+        usage: u8,
+    },
+    /// HID consumer usage.
+    Media {
+        usage: u16,
+    },
+    DpiUp,
+    DpiDown,
+    DpiCycle,
+    /// Призначення, якого програма не розуміє. Самі байти лишаються в `ButtonState::raw`.
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ButtonState {
+    pub button: MouseButton,
+    pub action: ButtonAction,
+    /// Як це зберігає миша: з цих байтів повертають початкове призначення.
+    pub raw: [u8; 7],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct MouseDetails {
     /// `None`, якщо миша не змогла відповісти.
     pub dpi: Option<Dpi>,
@@ -133,9 +241,22 @@ pub struct MouseDetails {
     /// Місце активного рівня в `stages`.
     pub active_stage: Option<usize>,
     pub polling_hz: Option<u16>,
+    /// Через скільки секунд спокою миша засинає.
+    pub idle_seconds: Option<u16>,
+    /// Заряд, за якого сама миша попереджає світлодіодом.
+    pub low_percent: Option<u8>,
+    pub serial: Option<String>,
+    /// Порожньо, якщо миша не віддає призначень.
+    pub buttons: Vec<ButtonState>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+impl MouseDetails {
+    pub fn button(&self, button: MouseButton) -> Option<&ButtonState> {
+        self.buttons.iter().find(|b| b.button == button)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoiseMode {
     Cancelling,
@@ -162,25 +283,169 @@ impl NoiseMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BudsDetails {
-    pub noise: Option<NoiseMode>,
+pub enum Equalizer {
+    NatureBalance,
+    BassBoost,
+    ClearVocals,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+impl Equalizer {
+    pub const ALL: [Equalizer; 3] = [
+        Equalizer::NatureBalance,
+        Equalizer::BassBoost,
+        Equalizer::ClearVocals,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Equalizer::NatureBalance => "natureBalance",
+            Equalizer::BassBoost => "bassBoost",
+            Equalizer::ClearVocals => "clearVocals",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn id(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tap {
+    Single,
+    Double,
+    Triple,
+    LongHold,
+}
+
+impl Tap {
+    pub fn id(self) -> &'static str {
+        match self {
+            Tap::Single => "single",
+            Tap::Double => "double",
+            Tap::Triple => "triple",
+            Tap::LongHold => "longHold",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TapAction {
+    None,
+    PlayPause,
+    Previous,
+    Next,
+    Assistant,
+    VolumeUp,
+    VolumeDown,
+    SwitchDevice,
+    GameMode,
+    /// Дія, якої програма не знає: її код лишається в `Gesture::code`.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gesture {
+    pub side: Side,
+    pub tap: Tap,
+    pub action: TapAction,
+    /// Кнопка й код дії кожного рядка таблиці: один жест буває в кількох.
+    pub rows: Vec<[u8; 2]>,
+    /// Дії, які ця модель дозволяє для цього жесту.
+    pub options: Vec<TapAction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BudsDetails {
+    pub noise: Option<NoiseMode>,
+    /// Режими, які по черзі вмикає утримання.
+    pub hold_cycle: Option<Vec<NoiseMode>>,
+    pub equalizer: Option<Equalizer>,
+    pub gestures: Vec<Gesture>,
+    /// Пауза, коли навушник вийнято.
+    pub wear_detection: Option<bool>,
+    pub game_mode: Option<bool>,
+    /// Чи є хоч один навушник у вусі. `None`, якщо про якийсь із двох нічого не відомо.
+    pub worn: Option<bool>,
+    /// Чи йде звук Windows на ці навушники.
+    pub sound: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardDetails {
     /// Донгл спільний для багатьох клавіатур: `false`, доки цю не бачили через кабель.
     pub confirmed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Details {
     Mouse(MouseDetails),
     Buds(BudsDetails),
     Keyboard(KeyboardDetails),
+}
+
+impl Details {
+    /// Дописує лише те, чого ще не було. `true`, якщо щось додано.
+    pub fn fill(&mut self, from: &Details) -> bool {
+        fn put<T: Clone>(to: &mut Option<T>, from: &Option<T>) {
+            if to.is_none() {
+                to.clone_from(from);
+            }
+        }
+        let before = self.clone();
+        match (&mut *self, from) {
+            (Details::Mouse(to), Details::Mouse(from)) => {
+                if to.stages.is_empty() {
+                    to.stages.clone_from(&from.stages);
+                    to.active_stage = from.active_stage;
+                }
+                put(&mut to.dpi, &from.dpi);
+                put(&mut to.polling_hz, &from.polling_hz);
+                put(&mut to.idle_seconds, &from.idle_seconds);
+                put(&mut to.low_percent, &from.low_percent);
+                put(&mut to.serial, &from.serial);
+                for b in &from.buttons {
+                    if to.button(b.button).is_none() {
+                        to.buttons.push(*b);
+                    }
+                }
+            }
+            (Details::Buds(to), Details::Buds(from)) => {
+                put(&mut to.noise, &from.noise);
+                put(&mut to.hold_cycle, &from.hold_cycle);
+                put(&mut to.equalizer, &from.equalizer);
+                put(&mut to.wear_detection, &from.wear_detection);
+                put(&mut to.game_mode, &from.game_mode);
+                for g in &from.gestures {
+                    let same = |x: &Gesture| (x.side, x.tap) == (g.side, g.tap);
+                    if !to.gestures.iter().any(same) {
+                        to.gestures.push(g.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        *self != before
+    }
 }
 
 /// Одне вдале читання пристрою.
