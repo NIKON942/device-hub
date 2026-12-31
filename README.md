@@ -2,7 +2,7 @@
 
 English | [Українська](README.uk.md)
 
-One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and an AULA keyboard in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program does not go online.
+One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and an AULA keyboard in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program goes online only when you press "Check for updates".
 
 ![Home page](docs/images/en/devices.png)
 
@@ -183,7 +183,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
 - The keyboard has no side strip control yet. The strip next to Home/End cannot be controlled from a computer.
-- The program does not look for updates.
+- The program does not check for updates by itself or install them. The button in the settings asks GitHub for the latest release and opens its page.
 - Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
 - The keyboard blocks Win and Alt + Tab only together.
 - The time on the keyboard screen is set only with a button, not on connection: the command may stop a GIF.

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Api, type DeviceId, type Scenario, type Snapshot, kindOf } from "../api";
+import { type Api, type DeviceId, type Scenario, type Snapshot, type Update, kindOf } from "../api";
 import { Row, Segments, Select, Switch, Tabs, Value } from "../components/controls";
 import { type Key, useText } from "../i18n";
 import type { Draft } from "../theme";
@@ -42,6 +42,44 @@ export function SettingsPage(props: Props) {
       {tab === "themes" && <ThemeSettings {...props} />}
       {tab === "popup" && <PopupSettings {...props} />}
     </>
+  );
+}
+
+/** Сама програма нічого не перевіряє й не встановлює: лише відповідь на кнопку. */
+function Updates({ version, api, run }: { version: string } & Pick<Props, "api" | "run">) {
+  const { t } = useText();
+  const [found, setFound] = useState<Update | "busy">();
+  const check = async () => {
+    setFound("busy");
+    try {
+      setFound(await api.checkUpdate());
+    } catch (error) {
+      setFound(undefined);
+      throw error;
+    }
+  };
+  const text = () => {
+    if (!found) return t("update.now", { version });
+    if (found === "busy") return t("update.busy");
+    return found.state === "newer" ? t("update.newer", { version: found.version, now: version }) : t(`update.${found.state}`, { version });
+  };
+  return (
+    <Row label={t("update.title")}>
+      <div className="seg">
+        <span className="muted" role="status">
+          {text()}
+        </span>
+        {typeof found === "object" && found.state === "newer" ? (
+          <button className="key" onClick={() => run(api.openRelease())}>
+            {t("update.open")}
+          </button>
+        ) : (
+          <button className="key" disabled={found === "busy"} onClick={() => run(check())}>
+            {t("update.check")}
+          </button>
+        )}
+      </div>
+    </Row>
   );
 }
 
@@ -99,6 +137,7 @@ function Main({ snapshot, api, run }: Props) {
             onChange={(v) => set({ lowThresholds: v.split(",").map(Number) })}
           />
         </Row>
+        <Updates version={snapshot.version} api={api} run={run} />
       </div>
       <section>
         <div className="head" style={{ marginTop: 20 }}>

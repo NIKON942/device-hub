@@ -128,6 +128,7 @@ pub struct Snapshot {
     /// Скільки відсотків картинки вже на екрані клавіатури.
     pub progress: BTreeMap<DeviceId, u8>,
     pub live_state: LiveState,
+    pub version: &'static str,
 }
 
 struct Inner {
@@ -324,6 +325,7 @@ impl Hub {
             ringing: inner.ringing(),
             progress: inner.progress.clone(),
             live_state: inner.live_state,
+            version: crate::update::VERSION,
         }
     }
 

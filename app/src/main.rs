@@ -5,6 +5,7 @@ mod hub;
 mod live;
 mod shell;
 mod system;
+mod update;
 mod window;
 
 use hub::{Event, Hub, Snapshot};
@@ -67,6 +68,17 @@ fn pick_program(window: tauri::WebviewWindow) -> Option<String> {
     system::pick_program(window.hwnd().ok()?)
 }
 
+/// Поза головним потоком: чекає на мережу.
+#[tauri::command(async)]
+fn check_update() -> Result<update::Update, &'static str> {
+    update::check()
+}
+
+#[tauri::command(async)]
+fn open_release() -> Result<(), &'static str> {
+    update::open_page()
+}
+
 /// Картка блока в PNG: у налаштуваннях видно саме те, що намалює програма.
 #[tauri::command]
 fn popup_picture(hub: Hubs, scale: f32) -> tauri::ipc::Response {
@@ -105,7 +117,9 @@ fn main() -> ExitCode {
             apply_change,
             set_scenario,
             popup_picture,
-            pick_program
+            pick_program,
+            check_update,
+            open_release
         ])
         .on_window_event({
             let hub = hub.clone();

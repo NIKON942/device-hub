@@ -222,6 +222,28 @@ test("невдала зміна показує помилку словами", a
   expect((await screen.findByRole("alert")).textContent).toBe(uk["error.autostart"]);
 });
 
+test("оновлення: GitHub питаємо лише за кнопкою, відкриваємо лише сторінку", async () => {
+  const api = demo();
+  const check = vi.spyOn(api, "checkUpdate").mockResolvedValue({ state: "newer", version: "9.8.7" });
+  const open = vi.spyOn(api, "openRelease");
+  await start(api);
+  go(uk["nav.settings"]);
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: uk["update.check"] }));
+  expect(await screen.findByText(/9\.8\.7/)).toBeTruthy();
+  expect([check.mock.calls.length, open.mock.calls.length]).toEqual([1, 0]);
+  fireEvent.click(screen.getByRole("button", { name: uk["update.open"] }));
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test("оновлення: після помилки можна спитати ще раз", async () => {
+  await start({ ...demo(), checkUpdate: () => Promise.reject("update") });
+  go(uk["nav.settings"]);
+  fireEvent.click(screen.getByRole("button", { name: uk["update.check"] }));
+  expect((await screen.findByRole("alert")).textContent).toBe(uk["error.update"]);
+  expect(screen.getByRole("button", { name: uk["update.check"] }).matches(":disabled")).toBe(false);
+});
+
 test("стара відповідь не затирає новішу", async () => {
   const api = demo();
   const first = await api.snapshot();

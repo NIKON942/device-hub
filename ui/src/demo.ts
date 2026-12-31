@@ -198,6 +198,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       popup: POPUP,
     },
     autostart: false,
+    version: "0.1.0",
     conflicts: [],
     writes: {},
     progress: {},
@@ -227,6 +228,8 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     refresh: () => change({}),
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
     popupPicture: async () => null,
+    checkUpdate: async () => ({ state: "none" }),
+    openRelease: async () => {},
     pickProgram: async () => "C:\\Example\\app.exe",
     setAutostart: (autostart) => change({ autostart }),
     apply: async (id, asked, confirmed, connection) => {

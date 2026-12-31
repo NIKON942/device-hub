@@ -349,7 +349,10 @@ export interface Snapshot {
   /** Скільки відсотків картинки вже на екрані клавіатури. */
   progress: Partial<Record<DeviceId, number>>;
   liveState: "off" | "on" | "dark" | "unchecked" | "noCable" | "taken" | "unfinished" | "failed";
+  version: string;
 }
+
+export type Update = { state: "none" | "latest" } | { state: "newer"; version: string };
 
 export interface Api {
   snapshot(): Promise<Snapshot>;
@@ -365,6 +368,10 @@ export interface Api {
   popupPicture(scale: number): Promise<ArrayBuffer | null>;
   /** Вікно вибору програми. `null` - передумали. */
   pickProgram(): Promise<string | null>;
+  /** Питає GitHub про останній реліз. Лише за натисканням кнопки. */
+  checkUpdate(): Promise<Update>;
+  /** Відкриває сторінку релізу в браузері. */
+  openRelease(): Promise<void>;
   onChange(call: () => void): () => void;
   onPage(call: (page: string) => void): () => void;
 }
@@ -384,6 +391,8 @@ const tauri: Api = {
   setScenario: (device, scenario) => invoke("set_scenario", { device, scenario }),
   popupPicture: (scale) => invoke("popup_picture", { scale }),
   pickProgram: () => invoke("pick_program"),
+  checkUpdate: () => invoke("check_update"),
+  openRelease: () => invoke("open_release"),
   onChange: (call) => subscribe("changed", call),
   onPage: (call) => subscribe("page", call),
 };

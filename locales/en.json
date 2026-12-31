@@ -561,5 +561,15 @@
   "helper.unused": "Not assigned",
   "helper.pause": "Do not play macros while a game is full screen",
   "helper.taken": "Another program already uses some of these keys, so the action will not run. Create it again to use another key.",
-  "helper.bad": "This macro cannot be saved: at most {n} steps, no F13-F24, and every pressed key must be released."
+  "helper.bad": "This macro cannot be saved: at most {n} steps, no F13-F24, and every pressed key must be released.",
+  "update.title": "Updates",
+  "update.now": "Version {version}",
+  "update.busy": "Asking GitHub",
+  "update.none": "Version {version}. There are no releases on GitHub yet",
+  "update.latest": "Version {version} is the latest",
+  "update.newer": "Version {version} is out, you have {now}",
+  "update.check": "Check for updates",
+  "update.open": "Open the release page",
+  "error.update": "Could not check for updates. Check the internet connection and try again.",
+  "error.browser": "Windows did not open the browser."
 }
