@@ -1,6 +1,6 @@
 # Device Hub
 
-[Українська](README.md) | English
+English | [Українська](README.uk.md)
 
 One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and an AULA keyboard in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program does not go online.
 
