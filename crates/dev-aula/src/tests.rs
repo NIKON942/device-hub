@@ -2,7 +2,7 @@
 
 use crate::copy::Copy;
 use crate::device::{Answered, Cable, Keyboard, Pace, Port, Usb};
-use crate::protocol::Frame;
+use crate::protocol::{BLOCK, Frame, Stored, stored_firmware};
 use crate::sim::{Memory, SimPort, lock};
 use crate::{CABLE, DONGLES};
 use hub_core::bluetooth::Nearby;
@@ -496,4 +496,68 @@ fn the_journal_knows_reads_from_writes() {
         5,
         "{kinds:?}"
     );
+}
+
+#[test]
+fn stored_memory_is_read_and_never_written() {
+    let mut b = bench("stored");
+    b.keyboard.write(&painted(5)).unwrap();
+    let written = b.journal.counts().1;
+    for hasty in [false, true] {
+        lock(&b.memory).hasty = hasty;
+        let info = b.keyboard.stored(Stored::Info).unwrap();
+        assert_eq!(stored_firmware(&info), Some(0x0110));
+        let light = b.keyboard.stored(Stored::Light).unwrap();
+        assert_eq!((light[0], light[9]), (0x80, 5));
+        let colors = b.keyboard.stored(Stored::Colors).unwrap();
+        assert_eq!(colors.len(), BLOCK);
+        assert!(colors.windows(3).any(|w| w == [1, 2, 3]));
+        assert_eq!(b.keyboard.stored(Stored::FnKeys).unwrap(), [0xFF; BLOCK]);
+    }
+    assert_eq!(b.journal.counts().1, written);
+    assert_eq!(lock(&b.memory).writes, 2);
+}
+
+#[test]
+fn firmware_without_stored_reads_is_left_alone() {
+    let b = bench("forgetful");
+    lock(&b.memory).forgetful = true;
+    let sent = b.journal.counts();
+    let refused = b.keyboard.stored(Stored::Info);
+    assert_eq!(refused, Err(ErrorCode::NotSupported));
+    assert_eq!(b.journal.counts(), (sent.0 + 1, sent.1));
+}
+
+#[test]
+fn stored_reads_check_the_sum_and_a_broken_write() {
+    let mut b = bench("garbled");
+    lock(&b.memory).garbled = true;
+    assert_eq!(b.keyboard.stored(Stored::Info), Err(ErrorCode::BadReply));
+    lock(&b.memory).garbled = false;
+    lock(&b.memory).cut_after = Some(4);
+    assert!(b.keyboard.write(&painted(5)).is_err());
+    lock(&b.memory).cut_after = None;
+    let sent = b.journal.counts();
+    assert_eq!(b.keyboard.stored(Stored::Info), Err(ErrorCode::Conflict));
+    assert_eq!(b.journal.counts(), sent);
+}
+
+#[test]
+fn stored_requests_are_the_documented_ones() {
+    let bytes = Stored::ALL.map(|s| {
+        let p = crate::protocol::command(s as u8, s.count());
+        assert!(p[2..8].iter().chain(&p[9..]).all(|b| *b == 0));
+        (p[0], p[1], p[8])
+    });
+    let known = [
+        (4, 0x05, 1),
+        (4, 0x12, 1),
+        (4, 0x16, 1),
+        (4, 0x22, 9),
+        (4, 0x10, 9),
+        (4, 0x26, 9),
+    ];
+    assert_eq!(bytes, known);
+    let other = [0x40, 0x30, 0, 0, 0x45, 0x0C, 0x0B, 0x80, 0x10, 0x01];
+    assert_eq!(stored_firmware(&other), None);
 }

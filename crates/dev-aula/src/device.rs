@@ -1,7 +1,7 @@
 //! Порядок обміну з клавіатурою: що й коли надсилати, коли зупинитися.
 
 use crate::copy::Copy;
-use crate::protocol::{self, BLOCK, END, Frame, Packet, READ_COLORS, Session, Write};
+use crate::protocol::{self, BLOCK, END, Frame, Packet, READ_COLORS, Session, Stored, Write};
 use crate::{CABLE, DONGLES};
 use hub_core::bluetooth::Nearby;
 use hub_core::journal::{Access, Journal};
@@ -193,6 +193,50 @@ impl Keyboard {
         );
         result.and(end)?;
         protocol::colors(&block).ok_or(ErrorCode::BadReply)
+    }
+
+    /// Читає збережене в пам'яті клавіатури. Лише через кабель і лише команди з `Stored`.
+    pub fn stored(&self, what: Stored) -> Result<Vec<u8>, ErrorCode> {
+        if self.port.is_taken() || !self.copy.now.unsure.is_empty() {
+            return Err(ErrorCode::Conflict);
+        }
+        let mut cable = self.port.cable()?;
+        let pause = self.pace.write;
+        let request = protocol::command(what as u8, what.count());
+        let first = self.ask(cable.as_mut(), &request, Access::Read, pause)?;
+        let echo = first[..2] == request[..2];
+        if echo && first[3] != ACCEPTED {
+            // Клавіатура команди не прийняла, тож і закривати нічого.
+            let refused = first[3] == BUSY;
+            return Err(if refused {
+                ErrorCode::NotSupported
+            } else {
+                ErrorCode::BadReply
+            });
+        }
+        // Відкриття каналу вже прочитало один звіт, тому прошивка 1.03 пропускає підтвердження й
+        // одразу віддає дані (`FIRMWARE_AUDIT`, розділ 2.5).
+        let mut block = if echo { vec![] } else { first.to_vec() };
+        let mut result = Ok(());
+        while block.len() < usize::from(what.count()) * 64 {
+            sleep(pause);
+            match cable.receive() {
+                Ok(packet) => block.extend(packet),
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.log(Access::Reply, &block);
+        let end = protocol::command(END, 0);
+        let end = self.ask(cable.as_mut(), &end, Access::Read, pause);
+        result?;
+        if protocol::is_whole(&block, &end?) {
+            Ok(block)
+        } else {
+            Err(ErrorCode::BadReply)
+        }
     }
 
     fn radio(&self, request: &Frame) -> Result<Answered, ErrorCode> {

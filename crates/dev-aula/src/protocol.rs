@@ -49,6 +49,51 @@ impl Write {
     }
 }
 
+/// Що можна прочитати з пам'яті клавіатури через кабель. Команди взято з розбору прошивки 1.03
+/// (`Aula_S75_Pro`, FIRMWARE_AUDIT, розділ 2.4), де вони лише читають. Інших кодів не надсилати.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    Info = 0x05,
+    BaseKeys = 0x10,
+    Light = 0x12,
+    Settings = 0x16,
+    Colors = 0x22,
+    FnKeys = 0x26,
+}
+
+impl Stored {
+    pub const ALL: [Stored; 6] = [
+        Stored::Info,
+        Stored::Light,
+        Stored::Settings,
+        Stored::Colors,
+        Stored::BaseKeys,
+        Stored::FnKeys,
+    ];
+
+    /// Скільки пакетів по 64 байти займає.
+    pub fn count(self) -> u8 {
+        match self {
+            Stored::Info | Stored::Light | Stored::Settings => 1,
+            Stored::Colors | Stored::BaseKeys | Stored::FnKeys => 9,
+        }
+    }
+}
+
+/// Чи збігається прочитане із сумою байтів, яку клавіатура каже у відповіді на "кінець". Прошивка
+/// додає до суми ще один пакет після потрібних: порожній або стертий, з самих `FF`.
+pub fn is_whole(block: &[u8], end: &Packet) -> bool {
+    let sum: u32 = block.iter().map(|b| u32::from(*b)).sum();
+    let told = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
+    (end[1], end[3]) == (END, 0x01) && (sum..=sum + 64 * 0xFF).contains(&told)
+}
+
+/// Прошивка з блоку `Stored::Info`. `None`, якщо це не AULA S75 Pro.
+pub fn stored_firmware(block: &[u8]) -> Option<u16> {
+    let known = block.starts_with(&[0x40, 0x30]) && block.get(4..8)? == [0x45, 0x0C, 0x0A, 0x80];
+    known.then(|| u16::from_le_bytes([block[8], block[9]]))
+}
+
 /// Один запис: початок, команда, дані, кінець, застосувати.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {

@@ -2,7 +2,7 @@
 //! Записане зберігається, доки працює програма.
 
 use crate::device::{Answered, Cable, Port, Radio, Usb};
-use crate::protocol::{APPLY, BEGIN, BLOCK, END, Frame, Packet, READ_COLORS, Write};
+use crate::protocol::{APPLY, BEGIN, BLOCK, END, Frame, Packet, READ_COLORS, Stored, Write};
 use crate::{CABLE, DONGLES};
 use hub_core::ErrorCode;
 use hub_core::bluetooth::Nearby;
@@ -20,6 +20,8 @@ enum Step {
     Saved,
     /// Скільки блоків кольорів уже віддано.
     Reading(usize),
+    /// Яку пам'ять читаємо й скільки пакетів уже віддано.
+    Recalling(Stored, usize),
 }
 
 #[derive(Default)]
@@ -38,6 +40,12 @@ pub struct Memory {
     pub busy: u8,
     /// На "кінець" завжди відповідати "зайнята", хоч дані й збережено.
     pub vague_end: bool,
+    /// Пропустити підтвердження читання й одразу віддати дані.
+    pub hasty: bool,
+    /// Сума прочитаного не збігається.
+    pub garbled: bool,
+    /// Прошивка не знає команд читання пам'яті.
+    pub forgetful: bool,
     /// З донглом говорить інша клавіатура.
     pub foreign: bool,
     /// Кадр запису дійшов, але Windows повернула помилку.
@@ -69,6 +77,27 @@ impl Memory {
         all
     }
 
+    fn recall(&self, what: Stored) -> Vec<u8> {
+        let write = match what {
+            Stored::Info => {
+                let mut all = vec![0xFF; 64];
+                all[..10].copy_from_slice(&[0x40, 0x30, 0, 0, 0x45, 0x0C, 0x0A, 0x80, 0x10, 0x01]);
+                return all;
+            }
+            Stored::Settings => return vec![0; 64],
+            Stored::Light => Write::Light,
+            Stored::Colors => Write::Colors,
+            Stored::BaseKeys => Write::BaseKeys,
+            Stored::FnKeys => Write::FnKeys,
+        };
+        // Стерта пам'ять - самі `FF`.
+        let empty = || vec![0xFF; usize::from(what.count()) * 64];
+        self.flash
+            .get(&(write as u8))
+            .cloned()
+            .unwrap_or_else(empty)
+    }
+
     fn take(&mut self, p: &Packet) -> Result<(), ErrorCode> {
         if let Some(left) = &mut self.cut_after {
             *left = left.checked_sub(1).ok_or(ErrorCode::Io)?;
@@ -89,6 +118,19 @@ impl Memory {
             return Ok(());
         }
         let write = Write::ALL.into_iter().find(|w| *w as u8 == p[1]);
+        let stored = Stored::ALL.into_iter().find(|s| *s as u8 == p[1]);
+        if let (Step::Idle, Some(what)) = (self.step, stored) {
+            if p[8] != what.count() {
+                return Err(ErrorCode::BadReply);
+            }
+            if self.forgetful {
+                reply[3] = 0xFF;
+            } else {
+                self.step = Step::Recalling(what, 0);
+            }
+            self.reply = (self.forgetful || !self.hasty).then_some(reply);
+            return Ok(());
+        }
         self.step = match (self.step, p[1], write) {
             _ if p[0] != 0x04 => return Err(ErrorCode::BadReply),
             (Step::Idle, BEGIN, _) => Step::Begun,
@@ -112,6 +154,12 @@ impl Memory {
             (Step::Saved, APPLY, _) => Step::Idle,
             (Step::Idle, READ_COLORS, _) => Step::Reading(0),
             (Step::Reading(9), END, _) => Step::Idle,
+            (Step::Recalling(what, n), END, _) if n == usize::from(what.count()) => {
+                let sum: u32 = self.recall(what).iter().map(|b| u32::from(*b)).sum();
+                let sum = if self.garbled { sum / 2 } else { sum };
+                reply[4..8].copy_from_slice(&sum.to_le_bytes());
+                Step::Idle
+            }
             _ => return Err(ErrorCode::BadReply),
         };
         if self.vague_end && p[1] == END && matches!(self.step, Step::Saved) {
@@ -166,6 +214,14 @@ impl Memory {
     fn give(&mut self) -> Result<Packet, ErrorCode> {
         if let Some(reply) = self.reply.take() {
             return Ok(reply);
+        }
+        if let Step::Recalling(what, i) = self.step {
+            let all = self.recall(what);
+            self.step = Step::Recalling(what, i + 1);
+            return all[i * 64..]
+                .first_chunk()
+                .copied()
+                .ok_or(ErrorCode::BadReply);
         }
         let Step::Reading(i) = self.step else {
             return Err(ErrorCode::BadReply);
