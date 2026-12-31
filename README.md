@@ -71,9 +71,9 @@ All screenshots were taken with simulated devices.
 
 ## Installation
 
-There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). Nothing needs installing: it is a single `device-hub.exe`. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
+There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). The build gives an installer, which lets you choose the folder and needs no administrator rights, and a single `device-hub.exe` that also runs without installing. The installer has been built but not yet tested on a real system. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
 
-To remove the program, turn off starting with Windows in its settings, quit it from the tray menu, then delete the file and the `%APPDATA%\DeviceHub` folder.
+To remove an installed program, use Windows settings, Installed apps. Your settings stay unless you tick deleting the application data. If you ran the single file, turn off starting with Windows in its settings, quit it from the tray menu, then delete the file and the `%APPDATA%\DeviceHub` folder.
 
 ## Usage
 
@@ -123,10 +123,10 @@ npm install
 ```
 
 ```powershell
-npm run tauri build -- --no-bundle
+npm run tauri build
 ```
 
-The result is `target/release/device-hub.exe`. For development, with the interface updating on the fly:
+The program is `target/release/device-hub.exe`, the installer is in `target/release/bundle/nsis`. The first build downloads NSIS into `target`; add `-- --no-bundle` to skip the installer. For development, with the interface updating on the fly:
 
 ```powershell
 npm run tauri dev

@@ -7,3 +7,6 @@ node_modules/
 __pycache__/
 .venv/
 *.tsbuildinfo
+# Закритий ключ підпису оновлень. Ніколи не комітити
+/keys/
+*.key
