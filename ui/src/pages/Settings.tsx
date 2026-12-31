@@ -65,7 +65,7 @@ function Updates({ version, api, run }: { version: string } & Pick<Props, "api" 
   };
   return (
     <Row label={t("update.title")}>
-      <div className="seg">
+      <div className="seg" style={{ alignItems: "center", gap: 12 }}>
         <span className="muted" role="status">
           {text()}
         </span>
