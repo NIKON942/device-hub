@@ -8,8 +8,8 @@ use hub_core::settings::{Hotkey, Settings, Store};
 use hub_core::sim::{Mode, Scenario};
 use hub_core::worker::{Device, Pace, Worker};
 use hub_core::{
-    ButtonAction, Change, Details, DeviceKind, DeviceState, ErrorCode, Link, NoiseMode, WriteKind,
-    originals,
+    ButtonAction, Change, Connection, Details, DeviceKind, DeviceState, ErrorCode, KeyboardDetails,
+    Link, NoiseMode, WriteKind, originals,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -33,6 +33,7 @@ const QUIET_TIME: Duration = Duration::from_secs(30);
 const CONSENT: &str = "consent";
 const OTHER_BUTTON: &str = "otherButton";
 const NOT_SAVED: &str = "notSaved";
+const WAIT: &str = "wait";
 
 /// Що змінилося. Слухач лише перемальовує, стан бере зі `snapshot`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,21 +118,6 @@ pub struct Hub {
     listener: OnceLock<Listener>,
 }
 
-/// Папка даних. `HUB_DATA_DIR` - для перевірок, імітація має власну, щоб не зачепити справжні налаштування.
-pub fn data_dir(mode: &Mode) -> PathBuf {
-    if let Some(dir) = std::env::var_os("HUB_DATA_DIR") {
-        let dir = PathBuf::from(dir);
-        // Початкові значення з імітації не мають стати початковими для справжнього пристрою.
-        return if mode.is_sim() { dir.join("sim") } else { dir };
-    }
-    let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("DeviceHub");
-    if mode.is_sim() {
-        base.join("sim")
-    } else {
-        base
-    }
-}
-
 impl Hub {
     pub fn new(mode: Mode, folder: PathBuf) -> Self {
         let store = Store::new(folder);
@@ -182,7 +168,12 @@ impl Hub {
             let device: Box<dyn Device> = match kind {
                 DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
                 DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
-                DeviceKind::Keyboard => Box::new(dev_aula::keyboard(seen, sim)),
+                DeviceKind::Keyboard => Box::new(dev_aula::keyboard(
+                    journal,
+                    seen,
+                    Some(self.store.folder()),
+                    sim,
+                )),
             };
             let hub = Arc::downgrade(self);
             let report = move |state| {
@@ -342,9 +333,19 @@ impl Hub {
         let (Link::Ready, Some(id), Some(details)) = (state.link, &state.id, &state.details) else {
             return Ok(());
         };
-        if state.kind == DeviceKind::Keyboard {
-            return Ok(());
-        }
+        // Від клавіатури сюди йдуть лише прочитані кольори: копію записаного веде сам `dev-aula`.
+        let shown;
+        let details = match details {
+            Details::Keyboard(k) if k.shown.is_empty() => return Ok(()),
+            Details::Keyboard(k) => {
+                shown = Details::Keyboard(KeyboardDetails {
+                    shown: k.shown.clone(),
+                    ..Default::default()
+                });
+                &shown
+            }
+            other => other,
+        };
         originals::keep(self.store.folder(), state.kind, id, details).map_err(|_| ())
     }
 
@@ -383,6 +384,10 @@ impl Hub {
         {
             let mut inner = self.inner();
             let waiting = inner.waiting.entry(kind).or_default();
+            // Друге натискання не має писати в ту саму пам'ять ще раз.
+            if kind == DeviceKind::Keyboard && *waiting > 0 {
+                return Err(WAIT);
+            }
             *waiting += 1;
             if *waiting == 1 {
                 let status = WriteStatus {
@@ -423,15 +428,27 @@ impl Hub {
         if conflict {
             return Err(ErrorCode::Conflict.code());
         }
+        if kind == DeviceKind::Keyboard
+            && state.link == Link::Ready
+            && state.connection != Some(Connection::Cable)
+        {
+            return Err(ErrorCode::NeedCable.code());
+        }
         let (Some(id), Some(details)) = (&state.id, &state.details) else {
             return Err(ErrorCode::NotFound.code());
         };
+        // Призначень клавіатура не віддає: зберегти їх до запису неможливо, про це каже питання.
+        let unreadable = matches!(change, Change::Keymap { .. });
         self.keep_original(&state).map_err(|()| NOT_SAVED)?;
-        let original = originals::load(self.store.folder(), kind, id).ok_or(NOT_SAVED)?;
+        let original = match originals::load(self.store.folder(), kind, id) {
+            Some(original) => original,
+            None if unreadable => details.clone(),
+            None => return Err(NOT_SAVED),
+        };
         if let (Change::RestoreButtons { saved }, Details::Mouse(m)) = (&mut *change, &original) {
             saved.clone_from(&m.buttons);
         }
-        if !change.is_saved_in(&original) {
+        if !unreadable && !change.is_saved_in(&original) {
             return Err(NOT_SAVED);
         }
         // Відновлення торкнулося б і кнопки муту.
@@ -664,6 +681,7 @@ mod tests {
     use super::*;
     use hub_core::settings::Theme;
     use hub_core::{Click, MouseButton, MouseDetails};
+    use hub_core::{KeyAction, KeyBind, Layer};
     use serde_json::json;
     use std::path::Path;
     use std::sync::mpsc::{Receiver, channel};
@@ -800,6 +818,35 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_takes_one_confirmed_write_at_a_time() {
+        const KEYBOARD: DeviceKind = DeviceKind::Keyboard;
+        let binds = |usage| Change::Keymap {
+            layer: Layer::Fn,
+            binds: vec![KeyBind {
+                key: 0x2C,
+                action: KeyAction::Media { usage },
+            }],
+            again: false,
+        };
+        let (radio, _rx) = hub("dongle", "keyboard:low");
+        wait(&radio, "dongle", |s| link(s, KEYBOARD) == Link::Ready);
+        assert_eq!(radio.apply(binds(0xCD), true), Err("needCable"));
+
+        let (hub, _rx) = hub("keyboard", "keyboard");
+        wait(&hub, "keyboard", |s| link(s, KEYBOARD) == Link::Ready);
+        assert_eq!(hub.apply(binds(0xCD), false), Err(CONSENT));
+        // Наче попередній запис ще в черзі.
+        hub.inner().waiting.insert(KEYBOARD, 1);
+        assert_eq!(hub.apply(binds(0xCD), true), Err(WAIT));
+        hub.inner().waiting.clear();
+        hub.apply(binds(0xCD), true).unwrap();
+        let s = wait(&hub, "applied", |s| {
+            write_state(s, KEYBOARD) == Some(WriteState::Applied)
+        });
+        assert_eq!(s.settings.consents, [WriteKind::KeyboardFn]);
+    }
+
+    #[test]
     fn a_failed_write_gives_no_consent_and_says_why() {
         let (hub, _rx) = hub("failed", "mouse:refusing");
         wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
@@ -867,7 +914,7 @@ mod tests {
 
     #[test]
     fn simulated_data_has_its_own_folder() {
-        assert!(data_dir(&Mode::parse("none").unwrap()).ends_with("sim"));
+        assert!(hub_core::settings::data_dir(&Mode::parse("none").unwrap()).ends_with("sim"));
     }
 
     #[test]

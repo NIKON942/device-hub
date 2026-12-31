@@ -2,7 +2,7 @@
 
 use hub_core::i18n::{t, tf};
 use hub_core::journal::{Access, Journal};
-use hub_core::settings::Lang;
+use hub_core::settings::{Lang, data_dir};
 use hub_core::sim::Mode;
 use hub_core::worker::{Device, read};
 use hub_core::{Cell, Details, DeviceKind, DeviceState, Link, Part, conflicts, unix_now};
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let journal = Journal::default();
+    let (journal, mode) = (Journal::default(), &mode);
     // Пристрої незалежні, тому читаємо водночас: сонна миша не затримує навушники.
     let states: Vec<DeviceState> = std::thread::scope(|scope| {
         let threads: Vec<_> = DeviceKind::ALL
@@ -47,7 +47,15 @@ fn main() -> ExitCode {
                     let mut device: Box<dyn Device> = match kind {
                         DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
                         DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
-                        DeviceKind::Keyboard => Box::new(dev_aula::keyboard(false, sim)),
+                        DeviceKind::Keyboard => {
+                            Box::new(dev_aula::keyboard(
+                                journal,
+                                false,
+                                // Лише щоб знати про обірваний запис.
+                                Some(&data_dir(mode)),
+                                sim,
+                            ))
+                        }
                     };
                     let mut state = DeviceState::new(kind);
                     state.apply(read(device.as_mut()), unix_now());

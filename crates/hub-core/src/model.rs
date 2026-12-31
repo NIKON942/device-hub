@@ -1,5 +1,6 @@
 //! Стан пристрою таким, яким його бачить інтерфейс. Лише те, що підтвердив сам пристрій.
 
+use crate::WriteKind;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -56,11 +57,19 @@ pub enum ErrorCode {
     NotApplied,
     /// Неприпустиме значення.
     Invalid,
+    /// Записувати в клавіатуру можна лише через кабель.
+    NeedCable,
+    /// Запис обірвався посередині.
+    Interrupted,
+    /// Дані надіслано повністю, але пристрій цього не підтвердив.
+    Unconfirmed,
+    /// Копію того, що буде записано, не вдалося зберегти на диску: запис не починали.
+    CopyFailed,
     Io,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 15] = [
+    pub const ALL: [ErrorCode; 19] = [
         ErrorCode::NotFound,
         ErrorCode::Asleep,
         ErrorCode::ChannelBusy,
@@ -75,6 +84,10 @@ impl ErrorCode {
         ErrorCode::WearUnknown,
         ErrorCode::NotApplied,
         ErrorCode::Invalid,
+        ErrorCode::NeedCable,
+        ErrorCode::Interrupted,
+        ErrorCode::CopyFailed,
+        ErrorCode::Unconfirmed,
         ErrorCode::Io,
     ];
 
@@ -94,6 +107,10 @@ impl ErrorCode {
             ErrorCode::WearUnknown => "wearUnknown",
             ErrorCode::NotApplied => "notApplied",
             ErrorCode::Invalid => "invalid",
+            ErrorCode::NeedCable => "needCable",
+            ErrorCode::Interrupted => "interrupted",
+            ErrorCode::CopyFailed => "copyFailed",
+            ErrorCode::Unconfirmed => "unconfirmed",
             ErrorCode::Io => "io",
         }
     }
@@ -388,11 +405,104 @@ pub struct BudsDetails {
     pub sound: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Ефект підсвітки. Номери ефектів і поля - як у команді клавіатури.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Lighting {
+    /// 0 - вимкнено.
+    pub mode: u8,
+    pub color: [u8; 3],
+    /// Райдужні кольори замість `color`.
+    pub colorful: bool,
+    pub brightness: u8,
+    pub speed: u8,
+    pub direction: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyColor {
+    /// HID usage клавіші.
+    pub key: u8,
+    pub color: [u8; 3],
+}
+
+/// Власні кольори клавіш. Клавіші, якої немає у списку, підсвітка не вмикає.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paint {
+    pub colors: Vec<KeyColor>,
+    pub brightness: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyClick {
+    Left,
+    Right,
+    Middle,
+    Double,
+    ScrollUp,
+    ScrollDown,
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum KeyAction {
+    Disabled,
+    /// Коди HID: біти модифікаторів і клавіша. Сам модифікатор теж може бути клавішею.
+    Key {
+        modifiers: u8,
+        usage: u8,
+    },
+    /// HID consumer usage.
+    Media {
+        usage: u16,
+    },
+    Mouse {
+        click: KeyClick,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBind {
+    /// HID usage фізичної клавіші.
+    pub key: u8,
+    pub action: KeyAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Layer {
+    Base,
+    Fn,
+}
+
+/// Що з підсвітки записано останнім.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Glow {
+    Effect,
+    Paint,
+}
+
+/// Клавіатура не повідомляє ні ефекту, ні призначень. Тут повна копія останнього, що записала
+/// програма, і кольори, які клавіатура показувала під час під'єднання.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct KeyboardDetails {
     /// Донгл спільний для багатьох клавіатур: `false`, доки цю не бачили через кабель.
     pub confirmed: bool,
+    /// Прочитано з клавіатури під час під'єднання кабелю.
+    pub shown: Vec<KeyColor>,
+    pub effect: Option<Lighting>,
+    pub paint: Option<Paint>,
+    pub glow: Option<Glow>,
+    /// Призначення, відмінні від заводських. `None` - програма цього шару ще не записувала.
+    pub base: Option<Vec<KeyBind>>,
+    pub fn_layer: Option<Vec<KeyBind>>,
+    /// Записи, що обірвалися: що тепер у клавіатурі, невідомо.
+    pub unsure: Vec<WriteKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +551,9 @@ impl Details {
                         to.gestures.push(g.clone());
                     }
                 }
+            }
+            (Details::Keyboard(to), Details::Keyboard(from)) if to.shown.is_empty() => {
+                to.shown.clone_from(&from.shown);
             }
             _ => {}
         }
@@ -549,7 +662,10 @@ pub(crate) mod tests {
                 percent,
                 charging: None,
             }],
-            details: Details::Keyboard(KeyboardDetails { confirmed: true }),
+            details: Details::Keyboard(KeyboardDetails {
+                confirmed: true,
+                ..Default::default()
+            }),
         }
     }
 

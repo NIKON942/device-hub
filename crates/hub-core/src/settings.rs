@@ -1,6 +1,7 @@
 //! Налаштування програми: один JSON із номером версії схеми та резервною копією.
 
 use crate::WriteKind;
+use crate::sim::Mode;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -94,6 +95,21 @@ impl Default for Settings {
             consents: vec![],
             hotkeys: Hotkeys::default(),
         }
+    }
+}
+
+/// Папка даних. `HUB_DATA_DIR` - для перевірок, імітація має власну, щоб не зачепити справжні налаштування.
+pub fn data_dir(mode: &Mode) -> PathBuf {
+    if let Some(dir) = std::env::var_os("HUB_DATA_DIR") {
+        let dir = PathBuf::from(dir);
+        // Початкові значення з імітації не мають стати початковими для справжнього пристрою.
+        return if mode.is_sim() { dir.join("sim") } else { dir };
+    }
+    let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("DeviceHub");
+    if mode.is_sim() {
+        base.join("sim")
+    } else {
+        base
     }
 }
 

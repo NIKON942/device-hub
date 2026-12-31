@@ -1,8 +1,8 @@
 //! Зміни, які можна попросити зробити. Самі байти команд - у крейтах `dev-*`.
 
 use crate::{
-    ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, MouseButton,
-    NoiseMode, Side, Tap, TapAction,
+    ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, KeyAction,
+    KeyBind, Layer, Lighting, MouseButton, NoiseMode, Paint, Side, Tap, TapAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,12 @@ pub const POLLING: [u16; 3] = [125, 500, 1000];
 pub const IDLE_RANGE: std::ops::RangeInclusive<u16> = 60..=900;
 /// Відсотки.
 pub const THRESHOLD_RANGE: std::ops::RangeInclusive<u8> = 5..=25;
+/// Останній номер ефекту клавіатури.
+pub const LAST_EFFECT: u8 = 19;
+/// Найбільша яскравість і швидкість підсвітки.
+pub const LIGHT_MAX: u8 = 5;
+/// Клавіша Fn. Її не перепризначаємо ніколи (PROTOCOLS.md).
+pub const FN_KEY: u8 = 0xAF;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(
@@ -68,6 +74,26 @@ pub enum Change {
     Find {
         on: bool,
     },
+    /// Записи в пам'ять клавіатури: вона зношується, тому кожен - окреме натискання "Застосувати".
+    /// `again` - записати, навіть якщо в копії програми те саме: підсвітку можна змінити й на самій
+    /// клавіатурі, а вона про це не каже.
+    Lighting {
+        lighting: Lighting,
+        #[serde(default)]
+        again: bool,
+    },
+    Paint {
+        paint: Paint,
+        #[serde(default)]
+        again: bool,
+    },
+    /// Шар цілком: клавіші, яких немає у списку, стають заводськими.
+    Keymap {
+        layer: Layer,
+        binds: Vec<KeyBind>,
+        #[serde(default)]
+        again: bool,
+    },
     /// Далі дії Windows: команд навушникам вони не надсилають.
     Connect,
     Disconnect,
@@ -90,10 +116,14 @@ pub enum WriteKind {
     BudsWear,
     BudsGame,
     BudsFind,
+    KeyboardLight,
+    KeyboardPaint,
+    KeyboardBase,
+    KeyboardFn,
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 12] = [
+    pub const ALL: [WriteKind; 16] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -106,6 +136,10 @@ impl WriteKind {
         WriteKind::BudsWear,
         WriteKind::BudsGame,
         WriteKind::BudsFind,
+        WriteKind::KeyboardLight,
+        WriteKind::KeyboardPaint,
+        WriteKind::KeyboardBase,
+        WriteKind::KeyboardFn,
     ];
 
     pub fn id(self) -> &'static str {
@@ -122,6 +156,10 @@ impl WriteKind {
             WriteKind::BudsWear => "budsWear",
             WriteKind::BudsGame => "budsGame",
             WriteKind::BudsFind => "budsFind",
+            WriteKind::KeyboardLight => "keyboardLight",
+            WriteKind::KeyboardPaint => "keyboardPaint",
+            WriteKind::KeyboardBase => "keyboardBase",
+            WriteKind::KeyboardFn => "keyboardFn",
         }
     }
 }
@@ -142,6 +180,12 @@ impl Change {
             Change::WearDetection { .. } => WriteKind::BudsWear,
             Change::GameMode { .. } => WriteKind::BudsGame,
             Change::Find { .. } => WriteKind::BudsFind,
+            Change::Lighting { .. } => WriteKind::KeyboardLight,
+            Change::Paint { .. } => WriteKind::KeyboardPaint,
+            Change::Keymap { layer, .. } => match layer {
+                Layer::Base => WriteKind::KeyboardBase,
+                Layer::Fn => WriteKind::KeyboardFn,
+            },
             Change::Connect | Change::Disconnect | Change::TakeSound => return None,
         })
     }
@@ -155,6 +199,12 @@ impl Change {
                 | WriteKind::MouseThreshold
                 | WriteKind::MouseButton,
             ) => DeviceKind::Mouse,
+            Some(
+                WriteKind::KeyboardLight
+                | WriteKind::KeyboardPaint
+                | WriteKind::KeyboardBase
+                | WriteKind::KeyboardFn,
+            ) => DeviceKind::Keyboard,
             _ => DeviceKind::Buds,
         }
     }
@@ -175,6 +225,26 @@ impl Change {
             Change::Button { action, .. } => *action != ButtonAction::Other,
             Change::HoldCycle { modes } => !modes.is_empty(),
             Change::Gesture { action, .. } => *action != TapAction::Other,
+            Change::Lighting { lighting: l, .. } => {
+                l.mode <= LAST_EFFECT
+                    && l.brightness <= LIGHT_MAX
+                    && l.speed <= LIGHT_MAX
+                    && l.direction <= 3
+            }
+            Change::Paint { paint, .. } => {
+                paint.brightness <= LIGHT_MAX && no_repeats(paint.colors.iter().map(|c| c.key))
+            }
+            Change::Keymap { binds, .. } => {
+                no_repeats(binds.iter().map(|b| b.key))
+                    && binds.iter().all(|b| {
+                        b.key != FN_KEY
+                            && match b.action {
+                                KeyAction::Key { modifiers, usage } => modifiers != 0 || usage != 0,
+                                KeyAction::Media { usage } => usage != 0,
+                                KeyAction::Disabled | KeyAction::Mouse { .. } => true,
+                            }
+                    })
+            }
             _ => true,
         };
         if good {
@@ -202,11 +272,21 @@ impl Change {
             }
             (Change::WearDetection { .. }, Details::Buds(b)) => b.wear_detection.is_some(),
             (Change::GameMode { .. }, Details::Buds(b)) => b.game_mode.is_some(),
+            // Кольори, які клавіатура показувала до запису. Самого ефекту вона не повідомляє.
+            (Change::Lighting { .. } | Change::Paint { .. }, Details::Keyboard(k)) => {
+                !k.shown.is_empty()
+            }
             // Звук пошуку нічого не затирає.
             (Change::Find { .. }, Details::Buds(_)) => true,
             _ => false,
         }
     }
+}
+
+fn no_repeats(keys: impl Iterator<Item = u8>) -> bool {
+    let mut seen = [false; 256];
+    keys.into_iter()
+        .all(|k| !std::mem::replace(&mut seen[usize::from(k)], true))
 }
 
 /// Без лівого кліку мишею вже не поправиш помилку, тому він має лишитися хоч на одній кнопці.
@@ -259,6 +339,33 @@ mod tests {
             stages: list.iter().map(|x| dpi(*x)).collect(),
             active,
         };
+        let light = |mode, brightness| Change::Lighting {
+            lighting: Lighting {
+                mode,
+                color: [0; 3],
+                colorful: false,
+                brightness,
+                speed: 0,
+                direction: 0,
+            },
+            again: false,
+        };
+        let keymap = |keys: &[(u8, u8)]| Change::Keymap {
+            layer: Layer::Fn,
+            binds: keys
+                .iter()
+                .map(|&(key, usage)| KeyBind {
+                    key,
+                    action: KeyAction::Key {
+                        modifiers: 0,
+                        usage,
+                    },
+                })
+                .collect(),
+            again: false,
+        };
+        assert!(light(19, 5).check().is_ok());
+        assert!(keymap(&[(4, 5), (5, 4)]).check().is_ok());
         assert!(stages(&[100, 14000], 1).check().is_ok());
         for bad in [
             stages(&[], 0),
@@ -275,6 +382,11 @@ mod tests {
                 button: MouseButton::Back,
                 action: ButtonAction::Other,
             },
+            light(20, 5),
+            light(1, 6),
+            keymap(&[(FN_KEY, 0x04)]),
+            keymap(&[(4, 5), (4, 6)]),
+            keymap(&[(4, 0)]),
         ] {
             assert_eq!(bad.check(), Err(ErrorCode::Invalid), "{bad:?}");
         }

@@ -481,8 +481,13 @@ mod tests {
                 journal.clone(),
                 mode.sim(DeviceKind::Mouse),
             )),
-            Box::new(dev_oppo::buds(journal, mode.sim(DeviceKind::Buds))),
-            Box::new(dev_aula::keyboard(false, mode.sim(DeviceKind::Keyboard))),
+            Box::new(dev_oppo::buds(journal.clone(), mode.sim(DeviceKind::Buds))),
+            Box::new(dev_aula::keyboard(
+                journal,
+                false,
+                None,
+                mode.sim(DeviceKind::Keyboard),
+            )),
         ];
         let devices = all.iter_mut().map(|d| {
             let mut state = DeviceState::new(d.kind());

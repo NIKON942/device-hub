@@ -74,7 +74,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let hidden = std::env::args().any(|a| a == system::HIDDEN);
-    let hub = Arc::new(Hub::new(mode.clone(), hub::data_dir(&mode)));
+    let hub = Arc::new(Hub::new(mode.clone(), hub_core::settings::data_dir(&mode)));
 
     let app = tauri::Builder::default()
         .manage(hub.clone())

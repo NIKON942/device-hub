@@ -1,0 +1,120 @@
+// Еталонні байти для crates/dev-aula: їх складає сам код AULA Toolkit з vendor/, драйвер працює на
+// підставному порту. Справжніх пристроїв скрипт не торкається: node-hid замінено порожнім модулем.
+// Запуск з кореня: node scripts/aula-fixtures.mjs
+import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { rolldown } from "rolldown";
+
+const source = resolve("vendor/AulaToolkit/src");
+const build = resolve("target/aula-fixtures");
+mkdirSync(build, { recursive: true });
+writeFileSync(`${build}/no-hid.mjs`, "export default {};\n");
+writeFileSync(
+  `${build}/entry.mjs`,
+  `export * as P from "@shared/protocols/aula04";
+export { S75PRO } from "@shared/models/s75pro";
+export { Aula04Driver } from "${source.replaceAll("\\", "/")}/main/hid/drivers/aula04Driver";
+`,
+);
+const bundle = await rolldown({
+  input: `${build}/entry.mjs`,
+  platform: "node",
+  resolve: { alias: { "@shared": `${source}/shared`, "node-hid": `${build}/no-hid.mjs` } },
+});
+await bundle.write({ file: `${build}/bundle.mjs`, format: "esm" });
+const { P, S75PRO, Aula04Driver } = await import(pathToFileURL(`${build}/bundle.mjs`));
+
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+
+/** Усе, що драйвер надсилає під час однієї дії, по пакетах. */
+async function sent(call) {
+  const packets = [];
+  const main = {
+    exclusive: (run) => run(),
+    sendFeature: async (_id, bytes) => void packets.push(hex(bytes)),
+    // Відповідь "прийнято": номер звіту, далі відлуння команди.
+    getFeature: async () => Buffer.from([0, ...Buffer.from(packets.at(-1), "hex").subarray(0, 3), 1, ...new Uint8Array(60)]),
+  };
+  const driver = new Aula04Driver(S75PRO, { main, screenCandidates: [] }, { log() {} });
+  await call(driver);
+  return packets;
+}
+
+const effects = [
+  { mode: 1, color: [255, 90, 31], colorful: false, brightness: 5, speed: 3, direction: 0 },
+  { mode: 7, color: [255, 0, 128], colorful: false, brightness: 4, speed: 2, direction: 1 },
+  { mode: 10, color: [0, 0, 0], colorful: true, brightness: 1, speed: 5, direction: 2 },
+  { mode: 19, color: [1, 2, 3], colorful: true, brightness: 0, speed: 0, direction: 0 },
+  { mode: 0, color: [255, 255, 255], colorful: false, brightness: 5, speed: 3, direction: 0 },
+];
+const every = S75PRO.layout.map((k, i) => ({ key: k.code, color: [i, 255 - i, (i * 7) % 256] }));
+const paints = [
+  { colors: [], brightness: 5 },
+  { colors: [{ key: 0x29, color: [1, 2, 3] }, { key: 0x4f, color: [255, 0, 127] }], brightness: 3 },
+  { colors: every, brightness: 5 },
+];
+const MOUSE = { left: 1, right: 3, middle: 2, double: 4, scrollUp: 5, scrollDown: 6, back: 7, forward: 8 };
+const toolkitAction = (a) =>
+  ({
+    disabled: () => ({ type: "disable" }),
+    key: () => ({ type: "key", code: a.usage, mods: a.modifiers }),
+    media: () => ({ type: "media", usage: a.usage }),
+    mouse: () => ({ type: "mouse", id: MOUSE[a.click] }),
+  })[a.type]();
+const keymaps = [
+  [],
+  // Початкові бінди власника на шарі Fn.
+  [
+    { key: 0x2c, action: { type: "media", usage: 0xcd } },
+    { key: 0x36, action: { type: "media", usage: 0xb6 } },
+    { key: 0x37, action: { type: "media", usage: 0xb5 } },
+  ],
+  [
+    { key: 0x29, action: { type: "key", modifiers: 0, usage: 0x29 } },
+    { key: 0x04, action: { type: "key", modifiers: 5, usage: 0x05 } },
+    { key: 0x39, action: { type: "key", modifiers: 0, usage: 0xe0 } },
+    { key: 0x3a, action: { type: "key", modifiers: 2, usage: 0xe3 } },
+    { key: 0x4c, action: { type: "disabled" } },
+    { key: 0x51, action: { type: "media", usage: 0x192 } },
+  ],
+  Object.keys(MOUSE).map((click, i) => ({ key: 0x04 + i, action: { type: "mouse", click } })),
+];
+
+const colors = (list) => Object.fromEntries(list.map((c) => [c.key, c.color]));
+const actions = (list) => Object.fromEntries(list.map((b) => [b.key, toolkitAction(b.action)]));
+const all = (list, run) => Promise.all(list.map(async (input) => ({ input, packets: await sent((d) => run(d, input)) })));
+
+const fixtures = {
+  layout: S75PRO.layout.map((k) => [k.code, k.idx, k.light]),
+  effects: await all(effects, (d, l) => d.setLighting(l)),
+  paints: await all(paints, (d, p) => d.setUserLight(colors(p.colors), p.brightness)),
+  base: await all(keymaps, (d, m) => d.setKeymap("base", actions(m))),
+  fn: await all(keymaps, (d, m) => d.setKeymap("fn", actions(m))),
+  readColors: hex(P.command(P.OP.USER_LIGHT_READ, 0, P.BLOCK / 64)),
+  end: hex(P.command(P.OP.END)),
+  battery: hex(P.dongleFrame(P.DONGLE_CMD.BATTERY, 0x01, 0)),
+};
+writeFileSync("crates/dev-aula/tests/toolkit.json", `${JSON.stringify(fixtures, null, 1)}\n`);
+console.log("effects", fixtures.effects.length, "paints", fixtures.paints.length, "keymaps", fixtures.base.length * 2);
+
+// Розташування клавіш - спільні дані для програми й інтерфейсу. Назви коротші, ніж у драйвера AULA.
+const NAMES = {
+  0x4c: "Del", 0x35: "`", 0x2a: "Backspace", 0x4a: "Home", 0x4d: "End", 0x39: "Caps", 0x2d: "-", 0x2e: "=", 0x2f: "[",
+  0x30: "]", 0x31: "\\", 0x33: ";", 0x34: "'", 0x36: ",", 0x37: ".", 0x38: "/", 0xe1: "Shift", 0xe5: "Shift",
+  0xe0: "Ctrl", 0xe4: "Ctrl", 0xe3: "Win", 0xe2: "Alt", 0xe6: "Alt",
+};
+for (let i = 1; i <= 10; i++) NAMES[0x1d + i] = String(i % 10);
+const keys = S75PRO.layout.map((k) => ({
+  code: k.code, name: NAMES[k.code] ?? k.name, index: k.idx, x: k.x - 97, y: k.y - 32, w: k.w, h: k.h,
+}));
+const lines = keys.map((k) => `    ${JSON.stringify(k)}`).join(",\n");
+// Комбінації Fn, які клавіатура вже використовує сама: docs/PROTOCOLS.md.
+const taken = [
+  0x1e, 0x1f, 0x20, 0x35, 0x2e, 0x29, 0x1a, 0x14, 0x08, 0x15, 0x04, 0x16, 0x1d, 0x38, 0x31, 0x2b, 0xe3,
+  0x52, 0x50, 0x51, 0x4f, 0xe5, 0xe6, 0xe4, 0x18, 0x0c, 0x12, 0x4a, 0x4d, 0x4c,
+];
+writeFileSync(
+  "layouts/aula-s75-pro.json",
+  `{\n  "name": "AULA S75 Pro",\n  "size": [605, 236],\n  "fnKey": 175,\n  "fnTaken": ${JSON.stringify(taken)},\n  "keys": [\n${lines}\n  ]\n}\n`,
+);

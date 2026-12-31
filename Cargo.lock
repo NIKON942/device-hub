@@ -531,6 +531,8 @@ version = "0.1.0"
 dependencies = [
  "hidapi",
  "hub-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
