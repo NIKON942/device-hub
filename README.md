@@ -71,7 +71,7 @@ All screenshots were taken with simulated devices.
 
 ## Installation
 
-There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). The build gives an installer, which lets you choose the folder and needs no administrator rights, and a single `device-hub.exe` that also runs without installing. The installer has been built but not yet tested on a real system. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
+There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). The build gives an installer, which lets you choose the folder and needs no administrator rights, and a single `device-hub.exe` that also runs without installing. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
 
 To remove an installed program, use Windows settings, Installed apps. Your settings stay unless you tick deleting the application data. If you ran the single file, turn off starting with Windows in its settings, quit it from the tray menu, then delete the file and the `%APPDATA%\DeviceHub` folder.
 
