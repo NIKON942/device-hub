@@ -6,7 +6,7 @@ A single Windows 11 application meant to replace Razer Synapse, the AULA softwar
 
 ## Current status
 
-Stage 0 (environment) is complete. The code of stage 1 (read-only diagnostics) is written and tested in simulation, the check on real devices is still ahead. Stages and their completion criteria: [docs/PLAN.md](docs/PLAN.md) (in Ukrainian).
+Stage 0 (environment) is complete. The code of stages 1 (diagnostics) and 2 (window, tray, taskbar block) is written and tested in simulation, the check on real devices is still ahead. For now the program only reads: it will start changing device settings in stage 3. Stages and their completion criteria: [docs/PLAN.md](docs/PLAN.md) (in Ukrainian).
 
 ## Devices
 
@@ -49,6 +49,16 @@ npm run tauri build
 
 Output: `target/release/device-hub.exe`.
 
+## The program
+
+- **Window:** device pages and settings. A closed window is destroyed and takes no memory, the program keeps running in the background.
+- **Taskbar block:** battery of the earbuds and the mouse. A click opens the card, a right click opens the menu, dragging moves it. It hides under a full screen program. It works on the main monitor with a horizontal taskbar.
+- **Tray:** a click opens the window, a right click opens the menu. The menu is the only way to quit.
+- **Notifications:** low battery, once per threshold.
+- **Settings:** theme (same as system, light, dark), language, start with Windows, the block, battery thresholds. They are stored in `%APPDATA%\DeviceHub\settings.json` with a backup next to it. The `HUB_DATA_DIR` variable sets another folder.
+
+A second copy does not start, it shows the window of the first one. The `--hidden` key starts the program without a window, autostart uses it.
+
 ## Diagnostics
 
 The state of the three devices in the terminal. Both commands only read:
@@ -71,7 +81,7 @@ Everything works without the devices too. When `HUB_SIM` is set, the real device
 $env:HUB_SIM = 'mouse,keyboard,buds'
 ```
 
-A state can follow a colon: `ready`, `low` (low battery), `asleep`, `absent`, `busy` (channel taken). For example, `mouse:asleep,buds:low`. `none` means no devices at all. A mistake in the list stops the program. To return to the real devices:
+A state can follow a colon: `ready`, `low` (low battery), `asleep`, `absent`, `busy` (channel taken). For example, `mouse:asleep,buds:low`. `none` means no devices at all. A mistake in the list stops the program. In the window the simulated states can be changed on the settings page. The simulation has its own settings and does not touch Windows autostart. To return to the real devices:
 
 ```powershell
 Remove-Item Env:HUB_SIM
@@ -109,7 +119,7 @@ npm test --workspace ui
 | `crates/dev-razer`, `dev-oppo`, `dev-aula` | mouse, earbuds, keyboard |
 | `crates/hub-actions` | hotkeys, knob, screenshot, virtual desktops |
 | `crates/hub-cli` | command-line diagnostics |
-| `app` | Tauri window, later the tray and the taskbar block |
+| `app` | the program: Tauri window, tray, taskbar block, notifications |
 | `ui` | interface: React, TypeScript, Tailwind CSS |
 | `locales` | every text of the program in Ukrainian and English, shared by Rust and TypeScript |
 | `scripts` | helper scripts in Python |
