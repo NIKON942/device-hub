@@ -1,1 +1,20 @@
-//! Спільна модель: пристрій, стан, заряд, можливості, події, профілі.
+//! Спільне ядро: модель пристроїв, журнал обміну, потоки пристроїв, налаштування, переклади.
+//! Про конкретні протоколи тут нічого немає, вони у крейтах `dev-*`.
+
+pub mod battery;
+pub mod conflicts;
+pub mod i18n;
+pub mod journal;
+pub mod model;
+pub mod settings;
+pub mod sim;
+pub mod worker;
+
+pub use model::*;
+
+/// Секунди від початку епохи Unix.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
