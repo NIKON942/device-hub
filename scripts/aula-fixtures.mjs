@@ -74,6 +74,7 @@ const toolkitAction = (a) =>
     key: () => ({ type: "key", code: a.usage, mods: a.modifiers }),
     media: () => ({ type: "media", usage: a.usage }),
     mouse: () => ({ type: "mouse", id: MOUSE[a.click] }),
+    macro: () => ({ type: "macro", index: a.index, mode: 1, loops: 1 }),
   })[a.type]();
 const keymaps = [
   [],
@@ -92,7 +93,30 @@ const keymaps = [
     { key: 0x51, action: { type: "media", usage: 0x192 } },
   ],
   Object.keys(MOUSE).map((click, i) => ({ key: 0x04 + i, action: { type: "mouse", click } })),
+  [0, 7, 99].map((index, i) => ({ key: 0x04 + i, action: { type: "macro", index } })),
 ];
+const tap = (key) => [{ type: "down", key }, { type: "pause", ms: 30 }, { type: "up", key }];
+const macro = (...steps) => ({ name: "", steps, repeat: 1 });
+const macros = [
+  [],
+  [macro(...tap(0x04))],
+  // Порожнє місце посередині, модифікатори, миша, довга пауза.
+  [
+    macro({ type: "down", key: 0xe0 }, ...tap(0x06), { type: "up", key: 0xe0 }),
+    macro(),
+    macro({ type: "press", button: 1 }, { type: "pause", ms: 65535 }, { type: "release", button: 1 }, { type: "press", button: 4 }, { type: "release", button: 4 }),
+  ],
+  // Кінець даних рівно на межі пакета (448 байтів) і рівно на межі кадру донгла (420).
+  [macro(...tap(0x05), ...tap(0x06), ...tap(0x07), { type: "pause", ms: 10 })],
+  [macro(...tap(0x05))],
+  // Найдовший, який ми дозволяємо: 48 пакетів.
+  [macro(...Array.from({ length: 325 }, () => ({ type: "down", key: 0x04 })), ...Array.from({ length: 325 }, () => ({ type: "up", key: 0x04 })))],
+];
+const EVENTS = { down: "KEY_DOWN", up: "KEY_UP", press: "MOUSE_DOWN", release: "MOUSE_UP" };
+const toolkitMacros = (list) =>
+  list.map((m) => ({
+    steps: m.steps.map((s) => (s.type === "pause" ? { kind: "delay", ms: s.ms } : { kind: EVENTS[s.type], code: s.key ?? s.button })),
+  }));
 
 const colors = (list) => Object.fromEntries(list.map((c) => [c.key, c.color]));
 const actions = (list) => Object.fromEntries(list.map((b) => [b.key, toolkitAction(b.action)]));
@@ -105,12 +129,13 @@ const fixtures = {
   paints: await all(paints, (d, p) => d.setUserLight(colors(p.colors), p.brightness)),
   base: await all(keymaps, (d, m) => d.setKeymap("base", actions(m))),
   fn: await all(keymaps, (d, m) => d.setKeymap("fn", actions(m))),
+  macros: await all(macros, (d, m) => d.setMacros(toolkitMacros(m))),
   readColors: hex(P.command(P.OP.USER_LIGHT_READ, 0, P.BLOCK / 64)),
   end: hex(P.command(P.OP.END)),
   battery: hex(P.dongleFrame(P.DONGLE_CMD.BATTERY, 0x01, 0)),
 };
 writeFileSync("crates/dev-aula/tests/toolkit.json", `${JSON.stringify(fixtures, null, 1)}\n`);
-console.log("effects", fixtures.effects.length, "paints", fixtures.paints.length, "keymaps", fixtures.base.length * 2);
+console.log("effects", fixtures.effects.length, "paints", fixtures.paints.length, "keymaps", fixtures.base.length * 2, "macros", fixtures.macros.length);
 
 // Розташування клавіш - спільні дані для програми й інтерфейсу. Назви коротші, ніж у драйвера AULA.
 const NAMES = {

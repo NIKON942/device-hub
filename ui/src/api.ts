@@ -122,8 +122,22 @@ export type KeyAction =
   | ({ type: "key" } & Combo)
   | { type: "media"; usage: number }
   | { type: "mouse"; click: KeyClick }
+  /** Макрос за місцем у пам'яті клавіатури. */
+  | { type: "macro"; index: number }
   /** Дія, якої програма не розуміє: лише повертається на місце. */
   | { type: "other"; raw: [number, number, number, number] };
+/** `key` - код HID, `button` - 1 ліва, 2 права, 4 середня. */
+export type MacroStep =
+  | { type: "down" | "up"; key: number }
+  | { type: "press" | "release"; button: number }
+  | { type: "pause"; ms: number }
+  | { type: "other"; raw: [number, number, number, number] };
+export interface Macro {
+  /** Клавіатура її не зберігає, лише програма. */
+  name: string;
+  steps: MacroStep[];
+  repeat: number;
+}
 /** `key` - HID usage фізичної клавіші. */
 export interface KeyBind {
   key: number;
@@ -143,6 +157,8 @@ export interface KeyboardDetails {
   glow: "effect" | "paint" | null;
   base: KeyBind[] | null;
   fnLayer: KeyBind[] | null;
+  /** За місцями. Порожнє місце - без кроків. */
+  macros: Macro[] | null;
   /** Записи, що обірвалися. */
   unsure: WriteKind[];
 }
@@ -163,6 +179,7 @@ export type Change =
   | { type: "lighting"; lighting: Lighting; again: boolean }
   | { type: "paint"; paint: Paint; again: boolean }
   | { type: "keymap"; layer: Layer; binds: KeyBind[]; again: boolean }
+  | { type: "macros"; macros: Macro[] }
   | { type: "connect" | "disconnect" | "takeSound" };
 
 /** Тип команди запису. Дії Windows його не мають: пристрою вони нічого не пишуть. */
@@ -182,6 +199,7 @@ export const WRITE_KINDS = {
   find: "budsFind",
   lighting: "keyboardLight",
   paint: "keyboardPaint",
+  macros: "keyboardMacros",
 } as const;
 export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS] | "keyboardBase" | "keyboardFn";
 

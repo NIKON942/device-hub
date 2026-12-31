@@ -42,6 +42,23 @@ for (let i = 1; i <= 10; i++) USAGES[`Digit${i % 10}`] = [0x1d + i, String(i % 1
 for (let i = 1; i <= 24; i++) USAGES[`F${i}`] = [i <= 12 ? 0x39 + i : 0x5b + i, `F${i}`];
 
 const NAMES = new Map(Object.values(USAGES));
+/** Самі модифікатори: у комбінації вони біти, а в макросі - звичайні клавіші. */
+const SINGLE: Record<string, [usage: number, name: string]> = {
+  ControlLeft: [0xe0, "Ctrl"],
+  ShiftLeft: [0xe1, "Shift"],
+  AltLeft: [0xe2, "Alt"],
+  MetaLeft: [0xe3, "Win"],
+  ControlRight: [0xe4, "Right Ctrl"],
+  ShiftRight: [0xe5, "Right Shift"],
+  AltRight: [0xe6, "Right Alt"],
+  MetaRight: [0xe7, "Right Win"],
+};
+const ALL_NAMES = new Map([...Object.values(USAGES), ...Object.values(SINGLE)]);
+
+/** Код клавіші, також і самого модифікатора. */
+export const usageOf = (code: string): number | undefined => (USAGES[code] ?? SINGLE[code])?.[0];
+export const usageName = (usage: number): string => ALL_NAMES.get(usage) ?? hex(usage);
+export const KEY_USAGES = [...ALL_NAMES.keys()].sort((a, b) => a - b);
 const MODIFIERS: [bits: number, name: string][] = [
   [0x11, "Ctrl"],
   [0x22, "Shift"],

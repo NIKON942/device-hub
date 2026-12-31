@@ -12,7 +12,7 @@ use hub_core::sim::{Scenario, SimHandle};
 use hub_core::worker::Device;
 use hub_core::{
     Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
-    KeyboardDetails, Layer, Lighting, Paint, Reading, WriteKind,
+    KeyboardDetails, Layer, Lighting, Macro, MacroStep, Paint, Reading, WriteKind,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -572,6 +572,7 @@ fn stored_requests_are_the_documented_ones() {
         (4, 0x22, 9),
         (4, 0x10, 9),
         (4, 0x26, 9),
+        (4, 0x14, 48),
     ];
     assert_eq!(bytes, known);
     let other = [0x40, 0x30, 0, 0, 0x45, 0x0C, 0x0B, 0x80, 0x10, 0x01];
@@ -806,4 +807,230 @@ fn unknown_lighting_is_kept_and_not_silently_replaced() {
     assert_eq!((k.glow, k.odd_light.unwrap()[0]), (None, 77));
     assert!(b.keyboard.write(&change).unwrap().wrote);
     assert_eq!(b.details().odd_light, None);
+}
+
+fn tap(key: u8) -> Vec<MacroStep> {
+    vec![
+        MacroStep::Down { key },
+        MacroStep::Pause { ms: 30 },
+        MacroStep::Up { key },
+    ]
+}
+
+fn makro(name: &str, steps: Vec<MacroStep>, repeat: u16) -> Macro {
+    Macro {
+        name: name.into(),
+        steps,
+        repeat,
+    }
+}
+
+fn macros(all: &[Macro]) -> Change {
+    Change::Macros {
+        macros: all.to_vec(),
+    }
+}
+
+fn play(key: u8, index: u8) -> Change {
+    let action = KeyAction::Macro { index };
+    Change::Keymap {
+        layer: Layer::Fn,
+        binds: vec![KeyBind { key, action }],
+        again: false,
+    }
+}
+
+#[test]
+fn macros_are_written_checked_and_keep_their_names() {
+    let mut b = bench("macros");
+    assert_eq!(b.details().macros, Some(vec![]));
+    let all = [makro("Привіт", tap(4), 3), makro("", tap(5), 1)];
+    assert!(b.keyboard.write(&macros(&all)).unwrap().wrote);
+    assert!(!b.keyboard.write(&macros(&all)).unwrap().wrote);
+    assert_eq!(b.flash_writes(), 1);
+    // Власні призначення знову діють.
+    assert!(!lock(&b.memory).bypassed);
+    assert_eq!(replug(&mut b).macros.unwrap(), all);
+    // Інша назва - не привід зношувати пам'ять.
+    let renamed = [makro("Hi", tap(4), 3), makro("", tap(5), 1)];
+    b.keyboard.write(&macros(&renamed)).unwrap();
+    assert_eq!(b.details().macros.unwrap()[0].name, "Hi");
+    assert_eq!(b.flash_writes(), 1);
+}
+
+#[test]
+fn macros_from_another_program_are_shown_and_kept() {
+    let mut b = bench("foreign-macros");
+    // Залипла клавіша й незнайомий крок: свого такого програма не запише, а чужий збереже.
+    let odd = vec![MacroStep::Down { key: 9 }, MacroStep::Other { raw: [7; 4] }];
+    let foreign = [makro("", odd.clone(), 1), makro("", tap(6), 1)];
+    let data = protocol::macros(&foreign).unwrap()[0].data.concat();
+    lock(&b.memory).flash.insert(Write::Macros as u8, data);
+    assert_eq!(b.details().macros.as_deref(), Some(&foreign[..]));
+    let own = makro("Мій", tap(7), 1);
+    let next = [foreign[0].clone(), foreign[1].clone(), own.clone()];
+    b.keyboard.write(&macros(&next)).unwrap();
+    assert_eq!(replug(&mut b).macros.unwrap(), next);
+    for bad in [
+        [own.clone(), foreign[0].clone()],
+        [foreign[0].clone(), makro("", odd.clone(), 1)],
+        // Залипла клавіша не має повторюватися.
+        [makro("", odd, 2), foreign[1].clone()],
+    ] {
+        assert_eq!(b.keyboard.write(&macros(&bad)), Err(ErrorCode::Invalid));
+    }
+    assert_eq!(b.flash_writes(), 1);
+}
+
+#[test]
+fn a_macro_on_a_key_cannot_disappear() {
+    let mut b = bench("used-macro");
+    b.details();
+    // Порожнього місця не призначити.
+    assert_eq!(b.keyboard.write(&play(4, 0)), Err(ErrorCode::Invalid));
+    let all = [makro("", tap(4), 1), makro("", tap(5), 1)];
+    b.keyboard.write(&macros(&all)).unwrap();
+    b.keyboard.write(&play(4, 1)).unwrap();
+    let writes = b.flash_writes();
+    let result = b.keyboard.write(&macros(&all[..1]));
+    assert_eq!(
+        (result, b.flash_writes()),
+        (Err(ErrorCode::Invalid), writes)
+    );
+    // Вільний прибрати можна, а номер другого лишається тим самим.
+    let left = [makro("", vec![], 1), all[1].clone()];
+    b.keyboard.write(&macros(&left)).unwrap();
+    assert_eq!(replug(&mut b).macros.unwrap(), left);
+}
+
+#[test]
+fn unseen_macros_stop_the_write() {
+    let mut b = bench("stale-macros");
+    b.details();
+    let data = protocol::macros(&[makro("", tap(6), 1)]).unwrap()[0]
+        .data
+        .concat();
+    lock(&b.memory).flash.insert(Write::Macros as u8, data);
+    let mine = macros(&[makro("", tap(4), 1)]);
+    assert_eq!(b.keyboard.write(&mine), Err(ErrorCode::Stale));
+    assert_eq!(b.flash_writes(), 0);
+    assert_eq!(b.details().macros.unwrap()[0].steps, tap(6));
+}
+
+/// Прошивка може не віддавати лише макросів: решта від цього не страждає.
+#[test]
+fn a_keyboard_that_hides_its_macros_still_works() {
+    let mut b = bench("no-macros");
+    lock(&b.memory).no_macros = true;
+    let k = b.details();
+    assert_eq!((k.recalled, k.macros), (true, None));
+    let mine = macros(&[makro("", tap(4), 1)]);
+    assert_eq!(b.keyboard.write(&mine), Err(ErrorCode::NotSupported));
+    b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap();
+    assert_eq!(b.flash_writes(), 1);
+}
+
+#[test]
+fn a_broken_macro_write_is_not_finished() {
+    for left in [0, 1, 2, 5, 9] {
+        let mut b = bench(&format!("macro-cut-{left}"));
+        b.details();
+        lock(&b.memory).cut_after = Some(left);
+        let mine = macros(&[makro("", tap(4), 1)]);
+        assert_eq!(b.keyboard.write(&mine), Err(ErrorCode::Interrupted));
+        assert_eq!(b.journal.counts().1, left + 1);
+        assert_eq!(b.details().unsure, [WriteKind::KeyboardMacros]);
+        lock(&b.memory).cut_after = None;
+        assert!(b.keyboard.write(&mine).unwrap().wrote);
+    }
+}
+
+#[test]
+fn short_macros_go_over_the_dongle_and_long_ones_need_the_cable() {
+    let mut b = on_dongle("macro-dongle");
+    let short = [makro("a", tap(4), 2)];
+    b.keyboard.write(&macros(&short)).unwrap();
+    let long = [makro("a", tap(4), 60)];
+    assert_eq!(b.keyboard.write(&macros(&long)), Err(ErrorCode::NeedCable));
+    assert_eq!(b.flash_writes(), 1);
+    b.handle.set(Scenario::Ready);
+    assert_eq!(b.details().macros.unwrap(), short);
+    b.keyboard.write(&macros(&long)).unwrap();
+}
+
+/// До суми прочитаних макросів прошивка додає початок шару Fn: Esc і ряд F.
+#[test]
+fn macros_are_read_next_to_a_used_fn_row() {
+    let mut b = bench("macro-sum");
+    b.keyboard.write(&keymap(Layer::Fn, 0x3E)).unwrap();
+    let mine = [makro("", tap(4), 1)];
+    b.keyboard.write(&macros(&mine)).unwrap();
+    assert_eq!(replug(&mut b).macros.unwrap(), mine);
+}
+
+/// Остання команда повертає власні призначення: без неї запис не вважаємо вдалим.
+#[test]
+fn a_busy_last_command_is_repeated() {
+    for (busy, result) in [(2, Ok(())), (3, Err(ErrorCode::Unconfirmed))] {
+        let mut b = bench("macro-last");
+        b.details();
+        lock(&b.memory).busy_last = busy;
+        let mine = macros(&[makro("", tap(4), 1)]);
+        assert_eq!(b.keyboard.write(&mine).map(drop), result);
+        assert_eq!(lock(&b.memory).bypassed, result.is_err());
+        assert_eq!(b.details().unsure.is_empty(), result.is_ok());
+    }
+}
+
+#[test]
+fn unread_macros_are_not_shown_as_known_and_are_asked_again() {
+    let mut b = bench("macro-again");
+    let mine = [makro("Мій", tap(4), 2)];
+    b.keyboard.write(&macros(&mine)).unwrap();
+    lock(&b.memory).no_macros = true;
+    assert_eq!(replug(&mut b).macros, None);
+    lock(&b.memory).no_macros = false;
+    // Разом із назвою, яку знає лише програма.
+    assert_eq!(b.details().macros.unwrap(), mine);
+    // Без кінця не питаємо.
+    lock(&b.memory).no_macros = true;
+    replug(&mut b);
+    b.details();
+    b.details();
+    let reads = b.journal.counts();
+    b.details();
+    assert_eq!(b.journal.counts(), reads);
+}
+
+#[test]
+fn a_macro_is_not_removed_while_a_layer_is_unknown() {
+    let mut b = bench("macro-odd-layer");
+    let mine = [makro("", tap(4), 1)];
+    b.keyboard.write(&macros(&mine)).unwrap();
+    foreign_layer(&b, Write::BaseKeys, &[]);
+    let fn_at = usize::from(protocol::fn_index()) * 4;
+    lock(&b.memory).flash.get_mut(&0x11).unwrap()[fn_at] = 0x02;
+    let writes = b.flash_writes();
+    // Шар змінила інша програма вже після під'єднання.
+    assert_eq!(b.keyboard.write(&macros(&[])), Err(ErrorCode::NeedRead));
+    assert_eq!(b.flash_writes(), writes);
+    b.keyboard
+        .write(&macros(&[mine[0].clone(), makro("", tap(5), 1)]))
+        .unwrap();
+}
+
+#[test]
+fn a_macro_is_renamed_without_the_keyboard() {
+    let mut b = bench("macro-name");
+    b.keyboard
+        .write(&macros(&[makro("a", tap(4), 60)]))
+        .unwrap();
+    b.handle.set(Scenario::Low);
+    b.details();
+    let sent = b.journal.counts();
+    b.keyboard
+        .write(&macros(&[makro("b", tap(4), 60)]))
+        .unwrap();
+    assert_eq!(b.journal.counts(), sent);
+    assert_eq!(b.details().macros.unwrap()[0].name, "b");
 }

@@ -1,6 +1,6 @@
 //! Стан пристрою таким, яким його бачить інтерфейс. Лише те, що підтвердив сам пристрій.
 
-use crate::{DeviceId, WriteKind};
+use crate::{DeviceId, Macro, WriteKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -482,7 +482,11 @@ pub enum KeyAction {
     Mouse {
         click: KeyClick,
     },
-    /// Дія, якої програма не розуміє: макрос або зроблене іншою програмою. Повертається в той самий
+    /// Макрос за місцем у пам'яті, один раз на натискання.
+    Macro {
+        index: u8,
+    },
+    /// Дія, якої програма не розуміє: інший режим макросу або зроблене іншою програмою. Повертається в той самий
     /// запис без змін, призначити її самому не можна.
     Other {
         raw: [u8; 4],
@@ -533,6 +537,8 @@ pub struct KeyboardDetails {
     /// Призначення, відмінні від заводських. `None` - шару не прочитано або не вдалося розібрати.
     pub base: Option<Vec<KeyBind>>,
     pub fn_layer: Option<Vec<KeyBind>>,
+    /// Макроси за місцями, порожнє місце - без кроків. `None` - не прочитано або не розібрано.
+    pub macros: Option<Vec<Macro>>,
     /// Записи, що обірвалися: що тепер у клавіатурі, невідомо.
     pub unsure: Vec<WriteKind>,
 }
@@ -608,6 +614,7 @@ impl Details {
                     put(&mut to.paint, &from.paint);
                     put(&mut to.base, &from.base);
                     put(&mut to.fn_layer, &from.fn_layer);
+                    put(&mut to.macros, &from.macros);
                 }
             }
             _ => {}

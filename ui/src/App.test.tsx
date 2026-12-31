@@ -8,6 +8,7 @@ import { demo, IDS, scenarios } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
 import { neighbour } from "./keys";
+import { bytes, fromPresses, isSound, move, remove, replaceKey } from "./macros";
 import ice from "../../themes/ice.json";
 import lilac from "../../themes/lilac.json";
 import moss from "../../themes/light.json";
@@ -544,6 +545,80 @@ test("кольори клавіш: пензель, гумка й лише оди
   expect(apply.mock.calls.map((c) => c[1])).toEqual([
     { type: "paint", paint: { colors: [{ key: 4, color: [255, 0, 0] }], brightness: 5 }, again: false },
   ]);
+});
+
+test("макроси: запис натискань, повтори, один запис і призначення на клавішу", async () => {
+  const apply = await keyboard("keyboardMacros", "keyboardFn");
+  tab(uk["tab.macros"]);
+  fireEvent.click(screen.getByText(uk["macro.new"]));
+  fireEvent.click(screen.getByText(uk["macro.start"]));
+  // Tab і Ctrl + 1 теж ідуть у макрос, а не керують вікном.
+  for (const [type, code] of [["keyDown", "ControlLeft"], ["keyDown", "Digit1"], ["keyUp", "Digit1"], ["keyUp", "ControlLeft"], ["keyDown", "Tab"]] as const)
+    fireEvent[type](document.body, { code, ctrlKey: true });
+  fireEvent.click(screen.getByText(uk["macro.stop"]));
+  fireEvent.change(screen.getByLabelText(uk["macro.repeat"]), { target: { value: "0" } });
+  expect(screen.getByText(uk["action.apply"]).matches(":disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText(uk["macro.repeat"]), { target: { value: "2" } });
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  await screen.findByText(uk["keyboard.stored"]);
+  expect(apply).toHaveBeenCalledTimes(1);
+  const change = apply.mock.calls[0]![1];
+  if (change.type !== "macros") throw new Error(change.type);
+  expect(change.macros[0]!.repeat).toBe(2);
+  // Клавішу, яку не встигли відпустити, макрос відпускає сам.
+  expect(change.macros[0]!.steps.filter((s) => s.type !== "pause")).toEqual([
+    { type: "down", key: 0xe0 },
+    { type: "down", key: 0x1e },
+    { type: "up", key: 0x1e },
+    { type: "up", key: 0xe0 },
+    { type: "down", key: 0x2b },
+    { type: "up", key: 0x2b },
+  ]);
+  tab(uk["tab.keys"]);
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Вибрати A" }));
+  const choice = screen.getByRole("option", { name: "Макрос: Макрос 1" }) as HTMLOptionElement;
+  fireEvent.change(choice.closest("select")!, { target: { value: choice.value } });
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+  expect(apply.mock.calls[1]![1]).toMatchObject({ binds: [{ key: 4, action: { type: "macro", index: 0 } }] });
+  // Макрос на клавіші прибрати не можна.
+  tab(uk["tab.macros"]);
+  await waitFor(() => expect(screen.getByText("Fn + A")).toBeTruthy());
+  expect(screen.getByText(uk["macro.remove"]).matches(":disabled")).toBe(true);
+});
+
+test("макроси: чужі видно, а непрочитані замінити не можна", async () => {
+  await stored({ macros: [{ name: "", steps: [{ type: "down", key: 4 }, { type: "other", raw: [1, 2, 3, 4] }], repeat: 1 }] });
+  tab(uk["tab.macros"]);
+  expect(screen.getByText(uk["macro.foreign"])).toBeTruthy();
+  expect(screen.getByLabelText(uk["macro.repeat"]).matches(":disabled")).toBe(true);
+  cleanup();
+  await stored({ macros: null });
+  tab(uk["tab.macros"]);
+  expect(screen.getByText(uk["macro.unknown"])).toBeTruthy();
+  expect(screen.getByText(uk["macro.new"]).matches(":disabled")).toBe(true);
+});
+
+test("кроки макросу: пари, паузи й пам'ять", () => {
+  const press = (key: number, down: boolean, at: number) => ({ key, down, at });
+  const all = [press(4, false, 0), press(4, true, 100), press(5, true, 104), press(4, false, 153), press(5, false, 1160)];
+  const steps = fromPresses(all, true);
+  expect(steps).toEqual([
+    { type: "down", key: 4 },
+    { type: "down", key: 5 },
+    { type: "pause", ms: 50 },
+    { type: "up", key: 4 },
+    { type: "pause", ms: 1010 },
+    { type: "up", key: 5 },
+  ]);
+  expect(fromPresses(all, false).filter((s) => s.type === "pause").map((s) => s.ms)).toEqual([30, 30, 30]);
+  expect(remove(steps, 0).filter((s) => s.type !== "pause")).toEqual([{ type: "down", key: 5 }, { type: "up", key: 5 }]);
+  expect(isSound(replaceKey(steps, 0, 5))).toBe(false);
+  expect(isSound(replaceKey(steps, 0, 6))).toBe(true);
+  const short = steps.slice(1, 2).concat(steps.slice(5));
+  expect([move(short, 0, 1), move(short, 0, -1)]).toEqual([null, null]);
+  expect(bytes([{ name: "", steps, repeat: 3 }, { name: "", steps: [], repeat: 1 }])).toBe(400 + 8 + 72);
 });
 
 test("спливна панель: типово лише заряд, вибір, порядок і скидання", async () => {

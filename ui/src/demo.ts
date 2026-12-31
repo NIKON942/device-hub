@@ -83,6 +83,7 @@ const READY: Record<Kind, Omit<Device, "device" | "kind" | "link" | "error" | "r
       glow: null,
       base: [],
       fnLayer: [],
+      macros: [],
       unsure: [],
     },
   },
@@ -155,6 +156,8 @@ function changed(details: Details, change: Change): Details {
         return { ...details, effect: change.lighting, glow: "effect", elsewhere: false };
       case "paint":
         return { ...details, paint: change.paint, glow: "paint", elsewhere: false };
+      case "macros":
+        return { ...details, macros: change.macros };
       case "keymap":
         return { ...details, [change.layer === "fn" ? "fnLayer" : "base"]: change.binds };
     }

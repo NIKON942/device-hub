@@ -42,6 +42,7 @@ Other models are not supported, even similar ones.
 - a separate colour for every key
 - key assignments in the base layer and with Fn: keys, media, mouse clicks
 - shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
+- macros: record key presses, edit steps and pauses, repeat them, assign them to a key (not tested on the keyboard yet)
 - wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
 - lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
 

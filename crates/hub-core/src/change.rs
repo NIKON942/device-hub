@@ -1,8 +1,9 @@
 //! Зміни, які можна попросити зробити. Самі байти команд - у крейтах `dev-*`.
 
+use crate::macros::{MACRO_MEMORY, MAX_MACROS, MAX_REPEAT, macro_bytes};
 use crate::{
     ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, KeyAction,
-    KeyBind, Layer, Lighting, MouseButton, NoiseMode, Paint, Side, Tap, TapAction,
+    KeyBind, Layer, Lighting, Macro, MouseButton, NoiseMode, Paint, Side, Tap, TapAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +95,10 @@ pub enum Change {
         #[serde(default)]
         again: bool,
     },
+    /// Усі макроси цілком: пам'ять макросів клавіатура пише лише разом.
+    Macros {
+        macros: Vec<Macro>,
+    },
     /// Далі дії Windows: команд навушникам вони не надсилають.
     Connect,
     Disconnect,
@@ -120,10 +125,11 @@ pub enum WriteKind {
     KeyboardPaint,
     KeyboardBase,
     KeyboardFn,
+    KeyboardMacros,
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 16] = [
+    pub const ALL: [WriteKind; 17] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -140,6 +146,7 @@ impl WriteKind {
         WriteKind::KeyboardPaint,
         WriteKind::KeyboardBase,
         WriteKind::KeyboardFn,
+        WriteKind::KeyboardMacros,
     ];
 
     pub fn id(self) -> &'static str {
@@ -160,6 +167,7 @@ impl WriteKind {
             WriteKind::KeyboardPaint => "keyboardPaint",
             WriteKind::KeyboardBase => "keyboardBase",
             WriteKind::KeyboardFn => "keyboardFn",
+            WriteKind::KeyboardMacros => "keyboardMacros",
         }
     }
 }
@@ -186,6 +194,7 @@ impl Change {
                 Layer::Base => WriteKind::KeyboardBase,
                 Layer::Fn => WriteKind::KeyboardFn,
             },
+            Change::Macros { .. } => WriteKind::KeyboardMacros,
             Change::Connect | Change::Disconnect | Change::TakeSound => return None,
         })
     }
@@ -204,7 +213,8 @@ impl Change {
                 WriteKind::KeyboardLight
                 | WriteKind::KeyboardPaint
                 | WriteKind::KeyboardBase
-                | WriteKind::KeyboardFn,
+                | WriteKind::KeyboardFn
+                | WriteKind::KeyboardMacros,
             ) => DeviceKind::Keyboard,
             _ => DeviceKind::Buds,
         }
@@ -245,9 +255,15 @@ impl Change {
                                 // Чи справді ця дія вже була на клавіші, знає лише сам пристрій.
                                 KeyAction::Disabled
                                 | KeyAction::Mouse { .. }
+                                | KeyAction::Macro { .. }
                                 | KeyAction::Other { .. } => true,
                             }
                     })
+            }
+            Change::Macros { macros } => {
+                macros.len() <= MAX_MACROS
+                    && macros.iter().all(|m| (1..=MAX_REPEAT).contains(&m.repeat))
+                    && macro_bytes(macros).is_some_and(|b| b <= MACRO_MEMORY)
             }
             _ => true,
         };
@@ -279,6 +295,9 @@ impl Change {
                     |k: &crate::KeyboardDetails| k.layer(*layer).cloned().unwrap_or_default();
                 binds(seen) != binds(now)
             }
+            Change::Macros { .. } => {
+                seen.macros.clone().unwrap_or_default() != now.macros.clone().unwrap_or_default()
+            }
             _ => false,
         }
     }
@@ -307,6 +326,7 @@ impl Change {
             (Change::Keymap { layer, .. }, Details::Keyboard(k)) => {
                 k.recalled && k.layer(*layer).is_some()
             }
+            (Change::Macros { .. }, Details::Keyboard(k)) => k.recalled && k.macros.is_some(),
             // Звук пошуку нічого не затирає.
             (Change::Find { .. }, Details::Buds(_)) => true,
             _ => false,

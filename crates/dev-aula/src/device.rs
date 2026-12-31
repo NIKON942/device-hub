@@ -10,7 +10,7 @@ use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
     Cell, Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
-    KeyboardDetails, Layer, Paint, Part, Reading, WriteKind,
+    KeyboardDetails, Layer, Macro, MacroStep, Paint, Part, Reading, WriteKind,
 };
 use std::thread::sleep;
 use std::time::Duration;
@@ -105,6 +105,8 @@ pub struct Keyboard {
     elsewhere: bool,
     /// Пам'ять прочитано після під'єднання кабелю.
     fresh: bool,
+    /// Скільки разів після під'єднання ще спробувати прочитати макроси.
+    macro_tries: u8,
     /// Через кабель нічого не надсилати.
     quiet: bool,
     /// Прошивка, про яку клавіатура сказала через донгл. Питаємо раз на під'єднання.
@@ -136,6 +138,7 @@ impl Keyboard {
             shown: vec![],
             elsewhere: false,
             fresh: false,
+            macro_tries: 0,
             quiet: false,
             radio_firmware: None,
             connection: None,
@@ -233,6 +236,11 @@ impl Keyboard {
 
     /// Те саме без перевірки на обірваний запис: одразу після свого, повністю закритого.
     fn recall_block(&self, what: Stored) -> Result<Vec<u8>, ErrorCode> {
+        // До суми макросів клавіатура додає початок шару Fn, тож без нього її не звірити.
+        let next = match what {
+            Stored::Macros => self.recall_block(Stored::FnKeys)?.first_chunk().copied(),
+            _ => None,
+        };
         let mut cable = self.port.cable()?;
         let pause = self.pace.write;
         let request = protocol::command(what as u8, what.count());
@@ -272,7 +280,7 @@ impl Keyboard {
         let end = protocol::command(END, 0);
         let end = self.ask(cable.as_mut(), &end, Access::Read, pause);
         result?;
-        if protocol::is_whole(&block, &end?) {
+        if protocol::is_whole(&block, &end?, next.as_ref()) {
             Ok(block)
         } else {
             Err(ErrorCode::BadReply)
@@ -373,9 +381,19 @@ impl Keyboard {
         if !matches!(ended, Ok(()) | Err(ErrorCode::Refused)) {
             return ended.map_err(failed(true));
         }
-        self.ask(cable, apply, Access::Write, self.pace.write)
-            .map_err(failed(true))?;
-        ended.map_err(|_| failed(true)(ErrorCode::Unconfirmed))
+        // Після макросів остання команда вертає власні призначення, тож її теж домагаємося.
+        let applied = if session.write == Write::Macros {
+            self.order(cable, apply)
+        } else {
+            self.ask(cable, apply, Access::Write, self.pace.write)
+                .map(drop)
+        };
+        if !matches!(applied, Ok(()) | Err(ErrorCode::Refused)) {
+            return applied.map_err(failed(true));
+        }
+        ended
+            .and(applied)
+            .map_err(|_| failed(true)(ErrorCode::Unconfirmed))
     }
 
     fn send(&self, sessions: &[Session]) -> Result<(), Failure> {
@@ -472,10 +490,31 @@ impl Keyboard {
                         *slot = binds;
                     }
                 }
+                WriteKind::KeyboardMacros => {
+                    let slots = protocol::stored_macros(&self.recall_block(Stored::Macros)?);
+                    now.macros = slots.map(|s| named(s, &self.copy.named));
+                }
                 _ => {}
             }
         }
         Ok(now)
+    }
+
+    /// Назву макросу знає лише програма: через неї клавіатури не чіпаємо.
+    fn renamed(
+        &mut self,
+        now: &KeyboardDetails,
+        next: &KeyboardDetails,
+    ) -> Result<bool, ErrorCode> {
+        let same = !self.quiet
+            && !now.unsure.contains(&WriteKind::KeyboardMacros)
+            && plays_same(now, next);
+        if same {
+            self.copy
+                .save(next.clone())
+                .map_err(|_| ErrorCode::CopyFailed)?;
+        }
+        Ok(same)
     }
 
     fn recall_all(&self) -> Result<KeyboardDetails, ErrorCode> {
@@ -485,6 +524,11 @@ impl Keyboard {
             WriteKind::KeyboardFn,
         ])?;
         now.recalled = true;
+        // Без макросів решта так само корисна: не прочиталися - лише їх і не можна записати.
+        now.macros = self
+            .recall(&[WriteKind::KeyboardMacros])
+            .ok()
+            .and_then(|with| with.macros);
         Ok(now)
     }
 
@@ -498,6 +542,14 @@ impl Keyboard {
         if self.shown.is_empty() {
             self.shown = self.read_colors().unwrap_or_default();
         }
+        if self.fresh && self.copy.now.macros.is_none() && self.macro_tries > 0 {
+            self.macro_tries -= 1;
+            if let Ok(now) = self.recall(&[WriteKind::KeyboardMacros]) {
+                // Прочитано, хоч би й не розібрано: вдруге там те саме.
+                self.macro_tries = 0;
+                self.copy.learn(now);
+            }
+        }
         if !self.fresh {
             // Перше відкриття каналу інколи не вдається, хоча друге працює.
             let read = match self.recall_all() {
@@ -508,6 +560,8 @@ impl Keyboard {
                 self.elsewhere = is_elsewhere(&self.shown, &now);
                 self.copy.learn(now);
                 self.fresh = true;
+                // Перша спроба вже була.
+                self.macro_tries = TRIES - 1;
             }
         }
     }
@@ -527,6 +581,7 @@ impl Keyboard {
         let same = match kind {
             WriteKind::KeyboardLight => (now.glow, now.effect) == (wanted.glow, wanted.effect),
             WriteKind::KeyboardPaint => (now.glow, &now.paint) == (wanted.glow, &wanted.paint),
+            WriteKind::KeyboardMacros => now.macros == wanted.macros,
             _ => (&now.base, &now.fn_layer) == (&wanted.base, &wanted.fn_layer),
         };
         if same {
@@ -571,6 +626,47 @@ fn is_elsewhere(shown: &[KeyColor], now: &KeyboardDetails) -> bool {
     }
 }
 
+/// Прочитані кроки з назвами й повторами, які знає лише програма. Те, що змінили деінде, їх не має.
+fn named(slots: Vec<Vec<MacroStep>>, known: &[Macro]) -> Vec<Macro> {
+    let mut known = known.iter();
+    let one = |steps: Vec<MacroStep>| {
+        known
+            .next()
+            .filter(|m| m.played().as_ref() == Some(&steps))
+            .cloned()
+            .unwrap_or(Macro {
+                name: String::new(),
+                steps,
+                repeat: 1,
+            })
+    };
+    slots.into_iter().map(one).collect()
+}
+
+/// Макрос, на який посилається дія, також і записаний іншою програмою.
+fn macro_of(action: KeyAction) -> Option<usize> {
+    match action {
+        KeyAction::Macro { index } => Some(index.into()),
+        KeyAction::Other {
+            raw: [0x06, index, ..],
+        } => Some(index.into()),
+        _ => None,
+    }
+}
+
+fn plays_same(a: &KeyboardDetails, b: &KeyboardDetails) -> bool {
+    let played = |k: &KeyboardDetails| -> Option<Vec<_>> {
+        k.macros.as_ref()?.iter().map(Macro::played).collect()
+    };
+    played(a) == played(b)
+}
+
+fn is_empty_slot(macros: Option<&Vec<Macro>>, index: usize) -> bool {
+    macros
+        .and_then(|all| all.get(index))
+        .is_none_or(|m| m.steps.is_empty())
+}
+
 /// Чи прочитано те, що запис зітре.
 fn is_known(kind: WriteKind, now: &KeyboardDetails) -> bool {
     now.recalled
@@ -578,6 +674,7 @@ fn is_known(kind: WriteKind, now: &KeyboardDetails) -> bool {
             WriteKind::KeyboardBase => now.base.is_some(),
             WriteKind::KeyboardFn => now.fn_layer.is_some(),
             WriteKind::KeyboardPaint => now.paint.is_some(),
+            WriteKind::KeyboardMacros => now.macros.is_some(),
             _ => true,
         }
 }
@@ -621,9 +718,55 @@ fn plan(
             if !binds.iter().filter(odd).all(kept) {
                 return Err(ErrorCode::Invalid);
             }
+            // Порожнього макросу не призначаємо: клавіша мовчки перестала б працювати.
+            let playable = |b: &KeyBind| match b.action {
+                KeyAction::Macro { index } => {
+                    kept(b) || !is_empty_slot(copy.macros.as_ref(), index.into())
+                }
+                _ => true,
+            };
+            if !binds.iter().all(playable) {
+                return Err(ErrorCode::Invalid);
+            }
             let sessions = protocol::keys(write, &binds)?;
             *slot = Some(binds);
             (sessions, *again)
+        }
+        Change::Macros { macros } => {
+            let mut macros = macros.clone();
+            while macros.last().is_some_and(|m| m.steps.is_empty()) {
+                macros.pop();
+            }
+            // Чужий макрос може лишитися на своєму місці, яким був, а новий має бути справним.
+            let known = copy.macros.as_ref();
+            let kept = |i: usize, m: &Macro| {
+                let old = known.and_then(|all| all.get(i));
+                old.is_some_and(|old| (&old.steps, old.repeat) == (&m.steps, m.repeat))
+            };
+            if !macros
+                .iter()
+                .enumerate()
+                .all(|(i, m)| m.is_sound() || kept(i, m))
+            {
+                return Err(ErrorCode::Invalid);
+            }
+            // Макрос, що стоїть на клавіші, прибрати не можна: спершу зняти його з неї. Для цього
+            // треба знати обидва шари.
+            let known_len = known.map_or(0, Vec::len);
+            let empties =
+                (0..known_len).any(|i| is_empty_slot(Some(&macros), i) && !is_empty_slot(known, i));
+            if empties && (copy.base.is_none() || copy.fn_layer.is_none()) {
+                return Err(ErrorCode::NeedRead);
+            }
+            let used = [&copy.base, &copy.fn_layer].into_iter().flatten().flatten();
+            for i in used.filter_map(|b| macro_of(b.action)) {
+                if is_empty_slot(Some(&macros), i) && !is_empty_slot(known, i) {
+                    return Err(ErrorCode::Invalid);
+                }
+            }
+            let sessions = protocol::macros(&macros)?;
+            next.macros = Some(macros);
+            (sessions, false)
         }
         _ => return Err(ErrorCode::NotSupported),
     };
@@ -704,6 +847,9 @@ impl Device for Keyboard {
         if next == before && !before.unsure.contains(&kind) && !again {
             return unchanged(self);
         }
+        if kind == WriteKind::KeyboardMacros && self.renamed(&before, &next)? {
+            return unchanged(self);
+        }
         let connection = self.now()?;
         // Згоду дано на запис саме тим шляхом, який бачив власник.
         if self.connection.is_some_and(|c| c != connection) {
@@ -727,7 +873,12 @@ impl Device for Keyboard {
         // Що запис зітре, має бути прочитане й показане власникові.
         if radio.is_none() && before.unsure.is_empty() {
             let now = if before.recalled {
-                self.recall(&[kind])?
+                match kind {
+                    WriteKind::KeyboardMacros => {
+                        self.recall(&[kind, WriteKind::KeyboardBase, WriteKind::KeyboardFn])?
+                    }
+                    _ => self.recall(&[kind])?,
+                }
             } else {
                 self.recall_all()?
             };
@@ -747,6 +898,9 @@ impl Device for Keyboard {
             if next == before && !again {
                 return unchanged(self);
             }
+        }
+        if radio.is_some() && !sessions.iter().all(Session::fits_radio) {
+            return Err(ErrorCode::NeedCable);
         }
         if !is_known(kind, &before) && !before.unsure.contains(&kind) {
             return Err(ErrorCode::NeedRead);

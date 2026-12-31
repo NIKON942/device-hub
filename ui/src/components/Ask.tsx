@@ -5,6 +5,7 @@ import { Icon } from "./Icon";
 
 const first = (kind: WriteKind): Key => {
   if (kind === "keyboardBase" || kind === "keyboardFn") return "consent.first.keys";
+  if (kind === "keyboardMacros") return "consent.first.macros";
   if (kind.startsWith("keyboard")) return "consent.first.keyboard";
   return kind.startsWith("mouse") ? "consent.first.mouse" : "consent.first.buds";
 };

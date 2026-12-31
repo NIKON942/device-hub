@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyClick, Layer, Lighting, Paint, Snapshot, WriteKind } from "../api";
+import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyClick, Layer, Lighting, Macro, Paint, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
 import { Colors, Note, Range, Row, Segments, Select, Switch, Unverified } from "../components/controls";
 import { KeyboardPicture } from "../components/KeyboardPicture";
@@ -7,9 +7,10 @@ import { KeyCapture } from "../components/KeyCapture";
 import { DIRECTIONS, EFFECTS, FN, FN_TAKEN, KEYS, type Rgb } from "../effects";
 import { comboName, hex } from "../hid";
 import { type Key, useText } from "../i18n";
+import { Macros } from "./Macros";
 import { MEDIA } from "./Mouse";
 
-export type KeyboardTab = "light" | "paint" | "keys";
+export type KeyboardTab = "light" | "paint" | "keys" | "macros";
 
 /** Типовий ефект клавіатури після скидання (AULA Toolkit, `resetKeyboard`). */
 const LIGHT: Lighting = { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 };
@@ -32,10 +33,12 @@ const plain = (value: unknown): string =>
   JSON.stringify(value, (_, v: unknown) =>
     v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v,
   );
-const same = (a: unknown, b: unknown) => plain(a) === plain(b);
-const byKey = <T extends { key: number }>(list: T[]) => [...list].sort((a, b) => a.key - b.key);
+export const same = (a: unknown, b: unknown) => plain(a) === plain(b);
+export const byKey = <T extends { key: number }>(list: T[]) => [...list].sort((a, b) => a.key - b.key);
 
-function useActionName() {
+export const keyTitle = (code: number, fn: boolean) => `${fn ? "Fn + " : ""}${NAMES.get(code)}`;
+
+function useActionName(macros: Macro[]) {
   const { t } = useText();
   return (a: KeyAction): string => {
     switch (a.type) {
@@ -49,6 +52,8 @@ function useActionName() {
         return t(`click.${a.click}`);
       case "disabled":
         return t("button.disabled");
+      case "macro":
+        return t("button.macro", { name: macros[a.index]?.name || t("macro.default", { n: a.index + 1 }) });
       case "other":
         return t("button.other", { code: a.raw.map(hex).join(" ") });
     }
@@ -62,12 +67,12 @@ function blocked({ connection, details }: Device): Key | null {
 }
 
 /** Низ вкладки: усе вище - лише перегляд, у клавіатуру пише тільки "Застосувати". */
-function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; known: boolean; repeat?: boolean; saved: boolean; dirty: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
+export function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; known: boolean; repeat?: boolean; saved: boolean; dirty: boolean; good?: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
   const { t } = useText();
   const { send } = useChanges();
   const unsure = (p.device.details as KeyboardDetails).unsure.includes(p.write);
   // Непрочитаного програма не перезаписує. Після обірваного запису втрачати вже нічого.
-  const ready = (p.known || unsure) && p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes[p.device.device]?.state !== "pending";
+  const ready = (p.known || unsure) && p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes[p.device.device]?.state !== "pending" && p.good !== false;
   const fresh = p.saved && !p.dirty && !unsure;
   return (
     <div className="foot">
@@ -92,7 +97,7 @@ function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; known: 
   );
 }
 
-interface Tab {
+export interface Tab {
   device: Device;
   snapshot: Snapshot;
   d: KeyboardDetails;
@@ -242,7 +247,7 @@ type Layers = Record<Layer, KeyBind[] | null>;
 
 function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edit(l: Layers): void }) {
   const { t } = useText();
-  const name = useActionName();
+  const name = useActionName(d.macros ?? []);
   const [layer, setLayer] = useState<Layer>("fn");
   const [key, setKey] = useState(0x2c);
   const [capturing, setCapturing] = useState(false);
@@ -252,8 +257,10 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
   const set = (binds: KeyBind[] | null) => edit({ ...drafts, [layer]: binds && byKey(binds) });
   const action = now.find((b) => b.key === key)?.action;
   const put = (next?: KeyAction) => set([...now.filter((b) => b.key !== key), ...(next ? [{ key, action: next }] : [])]);
-  const title = (code: number) => `${layer === "fn" ? "Fn + " : ""}${NAMES.get(code)}`;
-  const at = action ? ACTIONS.findIndex((a) => same(a, action)) : -1;
+  const title = (code: number) => keyTitle(code, layer === "fn");
+  // Макрос можна призначити, коли він уже в клавіатурі.
+  const actions: KeyAction[] = [...ACTIONS, ...(d.macros ?? []).flatMap((m, index) => (m.steps.length ? [{ type: "macro" as const, index }] : []))];
+  const at = action ? actions.findIndex((a) => same(a, action)) : -1;
   const write: WriteKind = layer === "fn" ? "keyboardFn" : "keyboardBase";
   return (
     <>
@@ -302,12 +309,12 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
               options={[
                 { value: "default", label: t("bind.default") },
                 ...(action && at < 0 ? [{ value: "now", label: name(action) }] : []),
-                ...ACTIONS.map((a, i) => ({ value: String(i), label: name(a) })),
+                ...actions.map((a, i) => ({ value: String(i), label: name(a) })),
                 { value: "keys", label: `${t("button.keys")}...` },
               ]}
               onChange={(v) => {
                 if (v === "keys") setCapturing(true);
-                else if (v !== "now") put(ACTIONS[Number(v)]);
+                else if (v !== "now") put(actions[Number(v)]);
               }}
             />
           )}
@@ -348,15 +355,17 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   const { t } = useText();
   const [light, setLight] = useState<Lighting | null>(null);
   const [paint, setPaint] = useState<Paint | null>(null);
+  const [macros, setMacros] = useState<Macro[] | null>(null);
   const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
   const d = device.details;
   // Чернетку робили поверх того, чого в клавіатурі вже немає: застосована, вона мовчки стерла б нове.
-  const stored = d?.type === "keyboard" ? { light: plain([d.effect, d.glow]), paint: plain(d.paint), base: plain(d.base), fn: plain(d.fnLayer) } : null;
+  const stored = d?.type === "keyboard" ? { light: plain([d.effect, d.glow]), paint: plain(d.paint), base: plain(d.base), fn: plain(d.fnLayer), macros: plain(d.macros) } : null;
   const [seen, setSeen] = useState(stored);
   if (stored && !same(stored, seen)) {
     setSeen(stored);
     if (seen && stored.light !== seen.light) setLight(null);
     if (seen && stored.paint !== seen.paint) setPaint(null);
+    if (seen && stored.macros !== seen.macros) setMacros(null);
     if (seen && (stored.base !== seen.base || stored.fn !== seen.fn)) {
       setLayers((l) => ({ base: stored.base === seen.base ? l.base : null, fn: stored.fn === seen.fn ? l.fn : null }));
     }
@@ -367,9 +376,10 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
   return (
     <>
       {why && <Note>{t(why)}</Note>}
-      {d.elsewhere && tab !== "keys" && <Note>{t("keyboard.elsewhere")}</Note>}
+      {d.elsewhere && (tab === "light" || tab === "paint") && <Note>{t("keyboard.elsewhere")}</Note>}
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
+      {tab === "macros" && <Macros {...common} draft={macros} edit={setMacros} />}
       {tab === "keys" && <Keys {...common} drafts={layers} edit={setLayers} />}
     </>
   );

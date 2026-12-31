@@ -2,7 +2,10 @@
 //! Записане зберігається, доки працює програма.
 
 use crate::device::{Answered, Cable, Port, Radio, Usb};
-use crate::protocol::{APPLY, BEGIN, BLOCK, END, Frame, Packet, READ_COLORS, Stored, Write};
+use crate::protocol::{
+    APPLY, BEGIN, BEGIN_MACROS, BLOCK, END, Frame, MACRO_PACKETS, Packet, READ_COLORS, Stored,
+    Write,
+};
 use crate::{CABLE, DONGLES};
 use hub_core::ErrorCode;
 use hub_core::bluetooth::Nearby;
@@ -15,9 +18,11 @@ enum Step {
     #[default]
     Idle,
     Begun,
+    BegunMacros,
     /// Команда запису й скільки пакетів даних ще має прийти.
     Data(u8, u8),
     Saved,
+    SavedMacros,
     /// Скільки блоків кольорів уже віддано.
     Reading(usize),
     /// Яку пам'ять читаємо й скільки пакетів уже віддано.
@@ -58,6 +63,12 @@ pub struct Memory {
     pub foreign: bool,
     /// Кадр запису дійшов, але Windows повернула помилку.
     pub broken_send: bool,
+    /// Після початку запису макросів власні призначення не діють, доки не прийде `BEGIN`.
+    pub bypassed: bool,
+    /// Прошивка не віддає макросів, а решту пам'яті читає.
+    pub no_macros: bool,
+    /// Стільки разів відмовить останній команді запису макросів.
+    pub busy_last: usize,
 }
 
 impl Memory {
@@ -98,18 +109,20 @@ impl Memory {
             Stored::Colors => Write::Colors,
             Stored::BaseKeys => Write::BaseKeys,
             Stored::FnKeys => Write::FnKeys,
+            Stored::Macros => Write::Macros,
         };
         // Стерта пам'ять - самі `FF`.
-        let empty = || vec![0xFF; usize::from(what.count()) * 64];
-        self.flash
-            .get(&(write as u8))
-            .cloned()
-            .unwrap_or_else(empty)
+        let mut all = self.flash.get(&(write as u8)).cloned().unwrap_or_default();
+        all.resize(usize::from(what.count()) * 64, 0xFF);
+        all
     }
 
     fn take(&mut self, p: &Packet) -> Result<(), ErrorCode> {
-        let writing =
-            p[1] == BEGIN || matches!(self.step, Step::Begun | Step::Data(..) | Step::Saved);
+        let writing = matches!(p[1], BEGIN | BEGIN_MACROS)
+            || matches!(
+                self.step,
+                Step::Begun | Step::BegunMacros | Step::Data(..) | Step::Saved | Step::SavedMacros
+            );
         if let Some(left) = self.cut_after.as_mut().filter(|_| writing) {
             *left = left.checked_sub(1).ok_or(ErrorCode::Io)?;
         }
@@ -134,7 +147,8 @@ impl Memory {
             if p[8] != what.count() {
                 return Err(ErrorCode::BadReply);
             }
-            if self.forgetful || self.busy_reads > 0 {
+            let refuses = self.forgetful || (self.no_macros && what == Stored::Macros);
+            if refuses || self.busy_reads > 0 {
                 self.busy_reads = self.busy_reads.saturating_sub(1);
                 reply[3] = 0xFF;
             } else {
@@ -145,8 +159,20 @@ impl Memory {
         }
         self.step = match (self.step, p[1], write) {
             _ if p[0] != 0x04 => return Err(ErrorCode::BadReply),
-            (Step::Idle, BEGIN, _) => Step::Begun,
-            (Step::Begun, op, Some(w)) => {
+            (Step::Idle, BEGIN, _) => {
+                self.bypassed = false;
+                Step::Begun
+            }
+            (Step::Idle, BEGIN_MACROS, _) => {
+                self.bypassed = true;
+                Step::BegunMacros
+            }
+            (Step::BegunMacros, op, Some(Write::Macros)) => {
+                assert!(p[8] > 0 && usize::from(p[8]) <= MACRO_PACKETS);
+                self.incoming.clear();
+                Step::Data(op, p[8])
+            }
+            (Step::Begun, op, Some(w)) if w != Write::Macros => {
                 let expected = if w == Write::Light { 1 } else { 9 };
                 if p[8] != expected {
                     return Err(ErrorCode::BadReply);
@@ -163,9 +189,23 @@ impl Memory {
                     self.flash.insert(op, data);
                 }
                 self.writes += 1;
-                Step::Saved
+                if op == Write::Macros as u8 {
+                    Step::SavedMacros
+                } else {
+                    Step::Saved
+                }
             }
-            (Step::Saved, END, _) if self.vague_end => Step::Saved,
+            (step @ (Step::Saved | Step::SavedMacros), END, _) if self.vague_end => step,
+            (Step::SavedMacros, BEGIN, _) if self.busy_last > 0 => {
+                self.busy_last -= 1;
+                reply[3] = 0xFF;
+                Step::SavedMacros
+            }
+            (Step::SavedMacros, BEGIN, _) => {
+                self.garbled |= std::mem::take(&mut self.garbled_after_write);
+                self.bypassed = false;
+                Step::Idle
+            }
             (Step::Saved, APPLY, _) => {
                 self.garbled |= std::mem::take(&mut self.garbled_after_write);
                 Step::Idle
@@ -174,13 +214,21 @@ impl Memory {
             (Step::Reading(9), END, _) => Step::Idle,
             (Step::Recalling(what, n), END, _) if n == usize::from(what.count()) => {
                 let sum: u32 = self.recall(what).iter().map(|b| u32::from(*b)).sum();
+                // Прошивка захоплює ще один пакет: за макросами лежить шар Fn.
+                let sum = match what {
+                    Stored::Macros => {
+                        let next = self.recall(Stored::FnKeys);
+                        sum + next[..64].iter().map(|b| u32::from(*b)).sum::<u32>()
+                    }
+                    _ => sum,
+                };
                 let sum = if self.garbled { sum / 2 } else { sum };
                 reply[4..8].copy_from_slice(&sum.to_le_bytes());
                 Step::Idle
             }
             _ => return Err(ErrorCode::BadReply),
         };
-        if self.vague_end && p[1] == END && matches!(self.step, Step::Saved) {
+        if self.vague_end && p[1] == END && matches!(self.step, Step::Saved | Step::SavedMacros) {
             reply[3] = 0xFF;
         }
         self.reply = Some(reply);
@@ -210,6 +258,19 @@ impl Memory {
                     let mut all = [0; 64];
                     all[..part.len()].copy_from_slice(part);
                     self.flash.insert(write as u8, all.to_vec());
+                } else if write == Write::Macros {
+                    if f[2] == 0 {
+                        self.incoming.clear();
+                    }
+                    assert_eq!(self.incoming.len(), usize::from(f[2]) * 28);
+                    assert!(f[2] < 36);
+                    self.incoming.extend(part);
+                    // Останній кадр коротший або порожній.
+                    if f[1] == 28 {
+                        return Some(reply);
+                    }
+                    let all = std::mem::take(&mut self.incoming);
+                    self.flash.insert(write as u8, all);
                 } else {
                     if f[2] == 0 {
                         self.incoming.clear();

@@ -12,7 +12,7 @@ import { MouseButtons, MousePower } from "./Mouse";
 const TABS = {
   mouse: ["buttons", "power", "about"],
   buds: ["sound", "link", "about"],
-  keyboard: ["light", "paint", "keys", "wheel", "about"],
+  keyboard: ["light", "paint", "keys", "macros", "wheel", "about"],
 } as const;
 type Tab = (typeof TABS)[keyof typeof TABS][number];
 
@@ -96,7 +96,7 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
       <Content device={device} tab={tab} snapshot={snapshot} set={p.set} />
       {device.kind === "keyboard" && (
         <fieldset disabled={!ready}>
-          <KeyboardTabs device={device} snapshot={snapshot} tab={tab === "light" || tab === "paint" || tab === "keys" ? tab : null} />
+          <KeyboardTabs device={device} snapshot={snapshot} tab={tab === "light" || tab === "paint" || tab === "keys" || tab === "macros" ? tab : null} />
         </fieldset>
       )}
       <div className="foot" hidden={tab === "wheel" || (d?.type === "keyboard" && tab !== "about")}>

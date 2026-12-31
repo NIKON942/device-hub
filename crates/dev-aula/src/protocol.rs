@@ -5,7 +5,10 @@
 //! кожен кадр пишеться одразу.
 
 use hub_core::change::{FN_KEY, LAST_EFFECT, LIGHT_MAX};
-use hub_core::{ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, Lighting, Paint};
+use hub_core::macros::{HEAD, MACRO_MEMORY, MAX_MACROS, STEP, TABLE};
+use hub_core::{
+    ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, Lighting, Macro, MacroStep, Paint,
+};
 use serde::Deserialize;
 use std::sync::OnceLock;
 
@@ -15,7 +18,10 @@ pub type Frame = [u8; 32];
 /// Дані кольорів і призначень: 9 пакетів, по 4 байти на клавішу.
 pub const BLOCK: usize = 9 * 64;
 
+/// Також знову вмикає власні призначення й макроси.
 pub const BEGIN: u8 = 0x18;
+/// Початок запису макросів. Доки не прийде `BEGIN`, власні призначення не діють (розбір 1.03).
+pub const BEGIN_MACROS: u8 = 0x19;
 pub const END: u8 = 0x02;
 pub const APPLY: u8 = 0xF0;
 pub const READ_COLORS: u8 = 0xF5;
@@ -33,10 +39,17 @@ pub enum Write {
     Colors = 0x23,
     BaseKeys = 0x11,
     FnKeys = 0x27,
+    Macros = 0x15,
 }
 
 impl Write {
-    pub const ALL: [Write; 4] = [Write::Light, Write::Colors, Write::BaseKeys, Write::FnKeys];
+    pub const ALL: [Write; 5] = [
+        Write::Light,
+        Write::Colors,
+        Write::BaseKeys,
+        Write::FnKeys,
+        Write::Macros,
+    ];
 
     /// Та сама команда через донгл.
     pub fn over_dongle(self) -> u8 {
@@ -45,6 +58,22 @@ impl Write {
             Write::BaseKeys => 0x10,
             Write::FnKeys => 0x12,
             Write::Colors => 0x14,
+            Write::Macros => 0x09,
+        }
+    }
+
+    pub fn begin(self) -> u8 {
+        match self {
+            Write::Macros => BEGIN_MACROS,
+            _ => BEGIN,
+        }
+    }
+
+    /// Команда після "кінець". Макроси AULA Toolkit на ній і закінчує, а ми ще вертаємо призначення.
+    pub fn last(self) -> u8 {
+        match self {
+            Write::Macros => BEGIN,
+            _ => APPLY,
         }
     }
 }
@@ -59,16 +88,18 @@ pub enum Stored {
     Settings = 0x16,
     Colors = 0x22,
     FnKeys = 0x26,
+    Macros = 0x14,
 }
 
 impl Stored {
-    pub const ALL: [Stored; 6] = [
+    pub const ALL: [Stored; 7] = [
         Stored::Info,
         Stored::Light,
         Stored::Settings,
         Stored::Colors,
         Stored::BaseKeys,
         Stored::FnKeys,
+        Stored::Macros,
     ];
 
     /// Скільки пакетів по 64 байти займає.
@@ -76,16 +107,22 @@ impl Stored {
         match self {
             Stored::Info | Stored::Light | Stored::Settings => 1,
             Stored::Colors | Stored::BaseKeys | Stored::FnKeys => 9,
+            // Більше за 48 прошивка не віддає.
+            Stored::Macros => 48,
         }
     }
 }
 
 /// Чи збігається прочитане із сумою байтів, яку клавіатура каже у відповіді на "кінець". Прошивка
-/// додає до суми ще один пакет після потрібних: порожній або стертий, з самих `FF`.
-pub fn is_whole(block: &[u8], end: &Packet) -> bool {
-    let sum: u32 = block.iter().map(|b| u32::from(*b)).sum();
+/// додає до суми ще один пакет після потрібних: порожній або стертий, з самих `FF`. `next` - пакет
+/// шару Fn: він лежить одразу за макросами.
+pub fn is_whole(block: &[u8], end: &Packet, next: Option<&Packet>) -> bool {
+    let bytes = |all: &[u8]| all.iter().map(|b| u32::from(*b)).sum::<u32>();
+    let sum = bytes(block);
     let told = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
-    (end[1], end[3]) == (END, 0x01) && [sum, sum + 64 * 0xFF].contains(&told)
+    (end[1], end[3]) == (END, 0x01) && {
+        [sum, sum + 64 * 0xFF].contains(&told) || next.is_some_and(|n| sum + bytes(n) == told)
+    }
 }
 
 /// Прошивка з блоку `Stored::Info`. `None`, якщо це не AULA S75 Pro.
@@ -94,27 +131,51 @@ pub fn stored_firmware(block: &[u8]) -> Option<u16> {
     known.then(|| u16::from_le_bytes([block[8], block[9]]))
 }
 
+/// Останній пакет макросів. Із 49-го починається шар Fn, а прошивка його приймає і стирає.
+pub const MACRO_PACKETS: usize = 48;
+/// Через донгл пишемо лише першу сторінку пам'яті, 1 КБ: чи стирає прошивка наступні, коли межа
+/// потрапляє всередину кадру, джерела не кажуть.
+const RADIO_MACROS: usize = 1024 / PART;
+
 /// Один запис: початок, команда, дані, кінець, застосувати.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub write: Write,
     pub data: Vec<Packet>,
+    /// Скільки байтів із них - самі дані, без кінцевої мітки й порожнього місця. Лише для макросів.
+    pub length: usize,
 }
 
 impl Session {
     /// Усі пакети по порядку.
     pub fn packets(&self) -> Vec<Packet> {
         let mut all = vec![
-            command(BEGIN, 0),
+            command(self.write.begin(), 0),
             command(self.write as u8, self.data.len() as u8),
         ];
         all.extend(&self.data);
-        all.extend([command(END, 0), command(APPLY, 0)]);
+        all.extend([command(END, 0), command(self.write.last(), 0)]);
         all
     }
 
+    /// Скільки кадрів донгла займуть макроси: формула драйвера AULA.
+    fn macro_frames(&self) -> usize {
+        self.length / PART
+            + if self.length.is_multiple_of(PART) {
+                1
+            } else {
+                2
+            }
+    }
+
+    /// Чи можна це надіслати донглом.
+    pub fn fits_radio(&self) -> bool {
+        self.write != Write::Macros || self.macro_frames() <= RADIO_MACROS
+    }
+
     /// Те саме кадрами донгла. Номер кадру задає місце в пам'яті, а меж прошивка не перевіряє: більший
-    /// за 20 стер би сусідні дані. Тому блок завжди рівно один, 21 кадр.
+    /// за 20 стер би сусідні дані. Тому блок завжди рівно один, 21 кадр, а межу макросів перевірено
+    /// вище.
     pub fn frames(&self) -> Vec<Frame> {
         let command = self.write.over_dongle();
         let all = self.data.concat();
@@ -123,6 +184,22 @@ impl Session {
             part[..14].copy_from_slice(&all[..14]);
             part[14..].copy_from_slice(&[0xAA, 0x55]);
             return vec![frame(command, 0, &part)];
+        }
+        if self.write == Write::Macros {
+            assert!(self.fits_radio());
+            let count = self.macro_frames();
+            let mut image = all[..self.length].to_vec();
+            image.resize(count * PART, 0);
+            image[count * PART - 2..].copy_from_slice(&[0xAA, 0x55]);
+            let part = |(i, p): (usize, &[u8])| {
+                let mut f = frame(command, i as u8, p);
+                if i == count - 1 {
+                    f[1] = (self.length % PART) as u8;
+                    seal(&mut f);
+                }
+                f
+            };
+            return image.chunks(PART).enumerate().map(part).collect();
         }
         assert_eq!(all.len(), BLOCK);
         let parts = all.chunks(PART).enumerate();
@@ -145,6 +222,7 @@ fn light(l: &Lighting) -> Session {
     Session {
         write: Write::Light,
         data: vec![p],
+        length: 64,
     }
 }
 
@@ -192,6 +270,7 @@ fn block(write: Write, cells: &[(u8, [u8; 4])]) -> Session {
     Session {
         write,
         data: packets.to_vec(),
+        length: BLOCK,
     }
 }
 
@@ -220,6 +299,8 @@ fn action(a: KeyAction) -> [u8; 4] {
             };
             [0x01, a, b, 0]
         }
+        // Режим 1 з одним повтором: і драйвер AULA, і розбір прошивки читають це як "один раз".
+        KeyAction::Macro { index } => [0x06, index, 1, 1],
         KeyAction::Other { raw } => raw,
     }
 }
@@ -244,6 +325,7 @@ fn parsed(raw: [u8; 4]) -> KeyAction {
         [0x03, low, high, _] => Some(KeyAction::Media {
             usage: u16::from_le_bytes([low, high]),
         }),
+        [0x06, index, 1, 1] if usize::from(index) < MAX_MACROS => Some(KeyAction::Macro { index }),
         _ => CLICKS
             .map(|click| KeyAction::Mouse { click })
             .into_iter()
@@ -259,6 +341,100 @@ fn parsed(raw: [u8; 4]) -> KeyAction {
 fn is_aligned(block: &[u8]) -> bool {
     let blank = |b: u8| block.iter().all(|v| *v == b);
     block.len() == BLOCK && (block.ends_with(&[0xAA, 0x55]) || blank(0) || blank(0xFF))
+}
+
+fn step(s: MacroStep) -> [u8; STEP] {
+    match s {
+        MacroStep::Down { key } => [0, 0, key, 0xB0],
+        MacroStep::Up { key } => [0, 0, key, 0x30],
+        MacroStep::Press { button } => [0, 0, button, 0x90],
+        MacroStep::Release { button } => [0, 0, button, 0x10],
+        MacroStep::Pause { ms } => {
+            let [low, high] = ms.to_le_bytes();
+            [low, high, 0, 0x50]
+        }
+        MacroStep::Other { raw } => raw,
+    }
+}
+
+fn parsed_step(raw: [u8; STEP]) -> MacroStep {
+    match raw {
+        [0, 0, key, 0xB0] => MacroStep::Down { key },
+        [0, 0, key, 0x30] => MacroStep::Up { key },
+        [0, 0, button, 0x90] => MacroStep::Press { button },
+        [0, 0, button, 0x10] => MacroStep::Release { button },
+        [low, high, 0, 0x50] => MacroStep::Pause {
+            ms: u16::from_le_bytes([low, high]),
+        },
+        raw => MacroStep::Other { raw },
+    }
+}
+
+/// Усі макроси: таблиця зі зміщеннями, тоді самі кроки. Повтори розгорнуто.
+pub fn macros(all: &[Macro]) -> Result<Vec<Session>, ErrorCode> {
+    let mut image = vec![0; TABLE];
+    if all.len() > MAX_MACROS {
+        return Err(ErrorCode::Invalid);
+    }
+    for (i, m) in all.iter().enumerate() {
+        let steps = m.played().ok_or(ErrorCode::Invalid)?;
+        let entry = &mut image[i * 4..i * 4 + 4];
+        if steps.is_empty() {
+            entry.fill(0xFF);
+            continue;
+        }
+        let at = image.len();
+        image[i * 4..i * 4 + 2].copy_from_slice(&(at as u16).to_le_bytes());
+        image.extend((steps.len() as u16).to_le_bytes());
+        image.extend([0; HEAD - 2]);
+        image.extend(steps.into_iter().flat_map(step));
+        if image.len() > MACRO_MEMORY {
+            return Err(ErrorCode::Invalid);
+        }
+    }
+    let length = image.len();
+    let count = length / 64 + if length.is_multiple_of(64) { 1 } else { 2 };
+    assert!(count <= MACRO_PACKETS);
+    image.resize(count * 64, 0);
+    image[count * 64 - 2..].copy_from_slice(&[0xAA, 0x55]);
+    Ok(vec![Session {
+        write: Write::Macros,
+        data: image.as_chunks::<64>().0.to_vec(),
+        length,
+    }])
+}
+
+/// Кроки макросів за місцями з прочитаної пам'яті. `None`, якщо таблиця не така, як пише драйвер
+/// AULA: макроси мають лежати поспіль одразу за нею. Тоді ні показати їх чесно, ні записати поверх.
+pub fn stored_macros(block: &[u8]) -> Option<Vec<Vec<MacroStep>>> {
+    let entries = block.get(..TABLE)?.as_chunks::<4>().0;
+    let mut slots = vec![vec![]; MAX_MACROS];
+    let mut next = TABLE;
+    let mut used: Vec<(usize, usize)> = vec![];
+    for (i, entry) in entries.iter().enumerate().filter(|(_, e)| !is_blank(*e)) {
+        let [low, high, 0, 0] = *entry else {
+            return None;
+        };
+        used.push((u16::from_le_bytes([low, high]).into(), i));
+    }
+    used.sort_unstable();
+    for (at, i) in used {
+        let [low, high, 0, 0, 0, 0, 0, 0] = *block.get(at..)?.first_chunk::<HEAD>()? else {
+            return None;
+        };
+        let end = at + HEAD + usize::from(u16::from_le_bytes([low, high])) * STEP;
+        // Макрос без кроків - теж порожнє місце: так його записує web-driver.
+        if at != next || end > MACRO_MEMORY {
+            return None;
+        }
+        let steps = block.get(at + HEAD..end)?.as_chunks::<STEP>().0;
+        slots[i] = steps.iter().copied().map(parsed_step).collect();
+        next = end;
+    }
+    while slots.last().is_some_and(Vec::is_empty) {
+        slots.pop();
+    }
+    Some(slots)
 }
 
 /// Чи це той самий шар: порядок і різні записи однієї дії нічого не міняють.
@@ -385,8 +561,12 @@ fn frame(command: u8, number: u8, part: &[u8]) -> Frame {
     let mut f = [0; 32];
     (f[0], f[1], f[2]) = (command, part.len() as u8, number);
     f[3..3 + part.len()].copy_from_slice(part);
-    f[31] = f[..31].iter().fold(0, |sum: u8, b| sum.wrapping_add(*b));
+    seal(&mut f);
     f
+}
+
+fn seal(f: &mut Frame) {
+    f[31] = f[..31].iter().fold(0, |sum: u8, b| sum.wrapping_add(*b));
 }
 
 pub fn battery_request() -> Frame {
@@ -510,6 +690,8 @@ pub(crate) mod tests {
         block[BLOCK - 2..].copy_from_slice(&[0xAA, 0x55]);
         let odd = [
             [6, 1, 2, 3],
+            [6, 1, 0, 1],
+            [6, 100, 1, 1],
             [2, 0, 0, 0],
             [3, 0, 0, 0],
             [2, 1, 4, 9],
@@ -562,7 +744,7 @@ pub(crate) mod tests {
             let mut end = command(END, 0);
             end[3] = 1;
             end[4..8].copy_from_slice(&(sum + more).to_le_bytes());
-            assert_eq!(is_whole(&good, &end), whole, "{more}");
+            assert_eq!(is_whole(&good, &end, None), whole, "{more}");
         }
     }
 
@@ -601,6 +783,73 @@ pub(crate) mod tests {
                 assert_eq!(sent(&keys(write, &binds).unwrap()), packets, "{binds:?}");
             }
         }
+    }
+
+    /// Після кінця запису AULA Toolkit зупиняється, а ми ще вертаємо власні призначення.
+    #[test]
+    fn macros_match_the_toolkit_and_read_back() {
+        for (all, packets) in cases::<Vec<Macro>>("macros") {
+            let sessions = macros(&all).unwrap();
+            let mut ours = sent(&sessions);
+            assert_eq!(ours.pop(), Some(hex(&command(BEGIN, 0))));
+            assert_eq!(ours, packets, "{all:?}");
+            assert!(ours.len() <= 3 + MACRO_PACKETS);
+            let mut memory = sessions[0].data.concat();
+            memory.resize(MACRO_PACKETS * 64, 0xFF);
+            let steps: Vec<_> = all.iter().map(|m| m.steps.clone()).collect();
+            assert_eq!(stored_macros(&memory), Some(steps));
+        }
+        let mut tried = 0;
+        for (all, frames) in over_dongle::<Vec<Macro>>("macros") {
+            let sessions = macros(&all).unwrap();
+            if sessions[0].fits_radio() {
+                tried += 1;
+                assert_eq!(framed(&sessions), frames, "{all:?}");
+            } else {
+                assert!(frames.len() > 36);
+            }
+        }
+        assert_eq!(tried, 5);
+    }
+
+    #[test]
+    fn repeats_are_unrolled_and_the_fn_layer_stays_out_of_reach() {
+        let steps = vec![MacroStep::Down { key: 4 }, MacroStep::Up { key: 4 }];
+        let of = |repeat| Macro {
+            name: "x".into(),
+            steps: steps.clone(),
+            repeat,
+        };
+        let memory = macros(&[of(3)]).unwrap()[0].data.concat();
+        assert_eq!(stored_macros(&memory).unwrap()[0], steps.repeat(3));
+        // 325 повторів по два кроки - рівно 48 пакетів, далі вже чужа пам'ять.
+        assert_eq!(macros(&[of(325)]).unwrap()[0].data.len(), MACRO_PACKETS);
+        assert_eq!(macros(&[of(326)]), Err(ErrorCode::Invalid));
+        assert_eq!(macros(&vec![of(1); 101]), Err(ErrorCode::Invalid));
+    }
+
+    #[test]
+    fn a_strange_macro_table_is_not_trusted() {
+        let one = Macro {
+            name: String::new(),
+            steps: vec![MacroStep::Other { raw: [1, 2, 3, 4] }; 5],
+            repeat: 1,
+        };
+        let good = macros(&[one.clone(), one.clone()]).unwrap()[0]
+            .data
+            .concat();
+        // Невідомий крок лишається сирим і читається назад тим самим.
+        assert_eq!(stored_macros(&good).unwrap()[1], one.steps);
+        for blank in [0, 0xFF] {
+            assert_eq!(stored_macros(&[blank; 48 * 64]), Some(vec![]));
+        }
+        // Зсув таблиці, ненульове поле, задовгий макрос, дірка між макросами.
+        for (at, value) in [(0, 0x91), (2, 1), (400, 0xFF), (402, 1), (4, 0xAD)] {
+            let mut bad = good.clone();
+            bad[at] = value;
+            assert_eq!(stored_macros(&bad), None, "{at}");
+        }
+        assert_eq!(stored_macros(&good[64..]), None);
     }
 
     /// Кадри донгла для тих самих прикладів.

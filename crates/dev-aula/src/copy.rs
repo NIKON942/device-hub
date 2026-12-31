@@ -1,7 +1,7 @@
 //! Повна копія того, що в клавіатурі: прочитане через кабель і записане після того. Через донгл
 //! прочитати нічого не можна, тож там це єдине джерело.
 
-use hub_core::{DeviceId, KeyboardDetails};
+use hub_core::{DeviceId, KeyboardDetails, Macro};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -15,11 +15,15 @@ const OLD: &str = "keyboard.json";
 struct File {
     schema: u32,
     keyboard: KeyboardDetails,
+    /// Останні відомі макроси з назвами: лишаються, навіть коли клавіатура своїх не віддала.
+    #[serde(default)]
+    named: Vec<Macro>,
 }
 
 pub struct Copy {
     file: Option<PathBuf>,
     pub now: KeyboardDetails,
+    pub named: Vec<Macro>,
 }
 
 impl Copy {
@@ -32,22 +36,28 @@ impl Copy {
             let old = file.with_file_name(OLD);
             // Старий файл лишається резервною копією. Не вдалося перенести - читаємо просто з нього.
             if load(&old).is_some() && adopt(&old, file).is_err() {
-                let now = load(&old).unwrap_or_default();
+                let (now, named) = load(&old).unwrap_or_default();
                 return Self {
                     file: Some(file.to_path_buf()),
                     now,
+                    named,
                 };
             }
         }
-        let now = file.as_deref().and_then(load).unwrap_or_default();
-        Self { file, now }
+        let (now, named) = file.as_deref().and_then(load).unwrap_or_default();
+        Self { file, now, named }
     }
 
     /// Прочитане з клавіатури. Без диска воно так само правдиве, а запис однаково зберігає копію сам.
     pub fn learn(&mut self, now: KeyboardDetails) {
         if now != self.now && self.save(now.clone()).is_err() {
+            self.named = self.names(&now);
             self.now = now;
         }
+    }
+
+    fn names(&self, now: &KeyboardDetails) -> Vec<Macro> {
+        now.macros.clone().unwrap_or_else(|| self.named.clone())
     }
 
     /// Спершу на диск, потім у пам'ять: інакше після збою вони б розійшлися.
@@ -63,6 +73,7 @@ impl Copy {
         let temp = file.with_extension("tmp");
         let body = File {
             schema: SCHEMA,
+            named: self.names(&next),
             keyboard: next,
         };
         let mut out = fs::File::create(&temp)?;
@@ -72,6 +83,7 @@ impl Copy {
         drop(out);
         fs::rename(temp, file)?;
         self.now = body.keyboard;
+        self.named = body.named;
         Ok(())
     }
 }
@@ -83,9 +95,9 @@ fn adopt(old: &Path, new: &Path) -> io::Result<()> {
     fs::rename(temp, new)
 }
 
-fn load(path: &Path) -> Option<KeyboardDetails> {
+fn load(path: &Path) -> Option<(KeyboardDetails, Vec<Macro>)> {
     let file: File = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    (file.schema == SCHEMA).then_some(file.keyboard)
+    (file.schema == SCHEMA).then_some((file.keyboard, file.named))
 }
 
 #[cfg(test)]
