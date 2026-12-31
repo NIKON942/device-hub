@@ -1,0 +1,107 @@
+import type { Api, Kind, Scenario, Snapshot, Theme } from "../api";
+import { Row, Segments, Select, Switch } from "../components/controls";
+import { useText } from "../i18n";
+
+const THEMES: Theme[] = ["system", "light", "dark"];
+const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy"];
+const THRESHOLDS = ["30,15", "20,10", "15,5", "20", "10"];
+
+interface Props {
+  snapshot: Snapshot;
+  api: Api;
+  /** Виконує команду й показує помилку, якщо вона не вдалася. */
+  run(command: Promise<void>): void;
+}
+
+export function SettingsPage({ snapshot, api, run }: Props) {
+  const { t } = useText();
+  const s = snapshot.settings;
+  const set = (patch: Parameters<Api["changeSettings"]>[0]) => run(api.changeSettings(patch));
+  const thresholds = s.lowThresholds.join(",");
+  const choices = THRESHOLDS.includes(thresholds) ? THRESHOLDS : [thresholds, ...THRESHOLDS];
+  return (
+    <>
+      <div className="head">
+        <h1>{t("settings.title")}</h1>
+      </div>
+      <div>
+        <Row label={t("settings.theme")} first>
+          <Segments
+            label={t("settings.theme")}
+            value={s.theme}
+            options={THEMES.map((value) => ({ value, label: t(`settings.theme.${value}`) }))}
+            onChange={(theme) => set({ theme })}
+          />
+        </Row>
+        <Row label={t("settings.language")}>
+          <Segments
+            label={t("settings.language")}
+            value={s.language}
+            options={[
+              { value: "uk", label: "Українська" },
+              { value: "en", label: "English" },
+            ]}
+            onChange={(language) => set({ language })}
+          />
+        </Row>
+        <Row label={t("settings.autostart")}>
+          <Switch label={t("settings.autostart")} on={snapshot.autostart} onChange={(on) => run(api.setAutostart(on))} />
+        </Row>
+        <Row label={t("settings.block")}>
+          <Switch label={t("settings.block")} on={s.block} onChange={(block) => set({ block })} />
+        </Row>
+        {s.block && (
+          <Row label={t("settings.blockPlace")}>
+            {s.blockOffset === null ? (
+              <span className="muted">{t("settings.blockPlace.autoOn")}</span>
+            ) : (
+              <button className="key" onClick={() => set({ blockOffset: null })}>
+                {t("settings.blockPlace.auto")}
+              </button>
+            )}
+          </Row>
+        )}
+        <Row label={t("settings.low")}>
+          <Switch label={t("settings.low")} on={s.lowBattery} onChange={(lowBattery) => set({ lowBattery })} />
+        </Row>
+        <Row label={t("settings.lowThresholds")}>
+          <Select
+            label={t("settings.lowThresholds")}
+            value={thresholds}
+            options={choices.map((value) => ({
+              value,
+              label: value
+                .split(",")
+                .map((percent) => t("battery.percent", { percent }))
+                .join(", "),
+            }))}
+            onChange={(v) => set({ lowThresholds: v.split(",").map(Number) })}
+          />
+        </Row>
+      </div>
+      {snapshot.sim && (
+        <section>
+          <div className="head" style={{ marginTop: 20 }}>
+            <h1>{t("settings.sim")}</h1>
+            <span className="state">{t("app.sim")}</span>
+          </div>
+          {(Object.keys(snapshot.sim) as Kind[]).map((kind, i) => (
+            <Row key={kind} label={t(`device.${kind}`)} first={i === 0}>
+              <Select
+                label={t(`device.${kind}`)}
+                value={snapshot.sim![kind]}
+                options={SCENARIOS.map((value) => ({ value, label: t(`sim.${value}`) }))}
+                onChange={(scenario) => run(api.setScenario(kind, scenario))}
+              />
+            </Row>
+          ))}
+        </section>
+      )}
+      <div className="foot">
+        <span>
+          {t("settings.where")}. {t("settings.background")}
+        </span>
+      </div>
+    </>
+  );
+}

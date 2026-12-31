@@ -1,0 +1,33 @@
+/* Кольори програми, docs/DESIGN.md. Єдине місце: звідси ж їх читає рідний блок (app/src/shell/palette.rs),
+   тому тут лише прості рядки "--назва: #колір;". */
+:root {
+  --bg: #d5dcd3;
+  --panel: #eef2ec;
+  --line: #cfd8cd;
+  --cap: #ffffff;
+  --edge: #aebbac;
+  --well: #bac6b9;
+  --text: #1e2a22;
+  --muted: #4d5b51;
+  --accent: #a3265c;
+  --accent-edge: #6f1239;
+  --on: #ffffff;
+  --ok: #1d6637;
+  --warn: #874600;
+}
+
+:root[data-theme="dark"] {
+  --bg: #18211c;
+  --panel: #212c26;
+  --line: #34423a;
+  --cap: #3b4a41;
+  --edge: #111813;
+  --well: #121915;
+  --text: #edf4ee;
+  --muted: #abbcb0;
+  --accent: #f28bb4;
+  --accent-edge: #a64a74;
+  --on: #3b0a20;
+  --ok: #84d6a0;
+  --warn: #f0b160;
+}

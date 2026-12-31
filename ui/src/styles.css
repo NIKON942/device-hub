@@ -1,5 +1,355 @@
 @import "tailwindcss";
+@import "./tokens.css";
+
+@font-face {
+  font-family: Onest;
+  src: url("../../design/fonts/onest-cyrillic-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: Onest;
+  src: url("../../design/fonts/onest-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  unicode-range: U+0000-00FF, U+2000-206F, U+2212;
+}
 
 :root {
-  color-scheme: light dark;
+  --r-s: 4px;
+  --r: 6px;
+  --r-l: 10px;
+  color-scheme: light;
+  font: 13px/18px Onest, "Segoe UI", sans-serif;
+  color: var(--text);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+/* Доки тема невідома, тло не фарбуємо: його вже поставило саме вікно. */
+:root[data-theme] body {
+  background: var(--bg);
+}
+
+@layer components {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+
+  /* Каркас */
+  .app {
+    display: grid;
+    grid-template-columns: 180px 1fr;
+    height: 100vh;
+    user-select: none;
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 10px 12px;
+  }
+  .side button {
+    display: grid;
+    grid-template-columns: 20px 1fr auto;
+    gap: 8px;
+    align-items: center;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: var(--r);
+    text-align: left;
+  }
+  .side button:hover {
+    background: var(--line);
+  }
+  .side button[aria-current] {
+    background: var(--cap);
+    box-shadow: 0 2px 0 var(--edge);
+    font-weight: 600;
+  }
+  .side button[aria-current] svg {
+    color: var(--accent);
+  }
+  .side small {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .page {
+    background: var(--panel);
+    border-radius: var(--r-l) 0 0 0;
+    min-width: 0;
+    overflow: auto;
+    padding: 12px 20px;
+    display: flex;
+    flex-direction: column;
+  }
+  .page > * {
+    width: 100%;
+    max-width: 860px;
+    margin-inline: auto;
+    flex: none;
+  }
+
+  /* Сторінка */
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 24px;
+    margin-bottom: 6px;
+  }
+  .head h1 {
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 600;
+  }
+  .head > .right {
+    margin-left: auto;
+  }
+  .state {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+  }
+  .state.ok {
+    color: var(--ok);
+  }
+  .state.warn {
+    color: var(--warn);
+  }
+  .tabs {
+    display: flex;
+    gap: 18px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 8px;
+  }
+  .tabs button {
+    padding: 3px 0 6px;
+    margin-bottom: -1px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+  }
+  .tabs button[aria-selected="true"] {
+    color: var(--text);
+    font-weight: 600;
+    border-color: var(--accent);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 38px;
+    border-top: 1px solid var(--line);
+  }
+  .row.first {
+    border-top: 0;
+  }
+  .row > :last-child {
+    margin-left: auto;
+    text-align: right;
+  }
+  .row > .value {
+    user-select: text;
+    font-variant-numeric: tabular-nums;
+  }
+  .foot {
+    margin-top: auto;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    border-top: 1px solid var(--line);
+    padding: 9px 0 2px;
+    color: var(--muted);
+  }
+  .page > .foot {
+    margin-top: auto;
+  }
+  .foot .key {
+    margin-left: auto;
+    color: var(--text);
+  }
+  .note {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 0;
+    color: var(--warn);
+  }
+  .muted {
+    color: var(--muted);
+  }
+
+  /* Група пристрою на головній */
+  .group {
+    padding-bottom: 12px;
+  }
+  .group > button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 42px;
+    text-align: left;
+    border-radius: var(--r);
+  }
+  .group > button:hover strong {
+    color: var(--accent);
+  }
+  .group > button > svg {
+    color: var(--muted);
+  }
+  .group > button > :last-child {
+    margin-left: auto;
+  }
+  .group strong {
+    display: block;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .group small {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .group > .row {
+    margin-left: 34px;
+  }
+
+  /* Керування */
+  .key {
+    height: 28px;
+    padding: 0 14px;
+    border-radius: var(--r);
+    background: var(--cap);
+    box-shadow: 0 2px 0 var(--edge);
+    white-space: nowrap;
+  }
+  .key:active {
+    transform: translateY(1px);
+    box-shadow: 0 1px 0 var(--edge);
+  }
+  .seg {
+    display: flex;
+    gap: 5px;
+  }
+  .seg .key {
+    padding: 0 11px;
+  }
+  .key[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--on);
+    transform: translateY(1px);
+    box-shadow: 0 1px 0 var(--accent-edge);
+  }
+  .row > select.key {
+    padding: 0 8px;
+    text-align: left;
+  }
+  select.key option {
+    background: var(--cap);
+  }
+  .switch {
+    position: relative;
+    width: 40px;
+    height: 20px;
+    border-radius: var(--r);
+    background: var(--well);
+    box-shadow: inset 0 0 0 1px var(--muted);
+  }
+  .switch i {
+    position: absolute;
+    left: 2px;
+    top: 1px;
+    width: 18px;
+    height: 16px;
+    border-radius: var(--r-s);
+    background: var(--cap);
+    box-shadow: 0 2px 0 var(--edge);
+  }
+  .switch[aria-checked="true"] {
+    background: var(--accent);
+    box-shadow: none;
+  }
+  .switch[aria-checked="true"] i {
+    left: 20px;
+    box-shadow: 0 2px 0 var(--accent-edge);
+  }
+  .levels {
+    display: inline-flex;
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .level {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .bar {
+    width: 26px;
+    height: 12px;
+    border-radius: var(--r-s);
+    background: var(--well);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    background: var(--muted);
+  }
+  .level.low .bar i {
+    background: var(--warn);
+  }
+  .level.low {
+    color: var(--warn);
+  }
+
+  /* Рисунки */
+  .draw {
+    position: relative;
+    width: 680px;
+    margin: 0 auto 8px;
+  }
+  .draw > svg {
+    display: block;
+    margin: 0 auto;
+  }
+  .body {
+    fill: var(--well);
+  }
+  .zone {
+    fill: var(--cap);
+    stroke: var(--edge);
+  }
+  .legend {
+    fill: var(--muted);
+    font: 600 10px Onest, "Segoe UI", sans-serif;
+    text-anchor: middle;
+  }
+  .draw > .lead {
+    position: absolute;
+    inset: 0;
+    stroke: var(--muted);
+    fill: var(--muted);
+    pointer-events: none;
+  }
+  .call {
+    position: absolute;
+    width: 182px;
+  }
+  .call > span:first-child {
+    display: block;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+    margin-bottom: 2px;
+  }
 }
