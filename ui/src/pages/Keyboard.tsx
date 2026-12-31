@@ -119,6 +119,8 @@ function Light({ device, snapshot, d, draft, edit }: Tab & { draft: Lighting | n
             key={e.mode}
             className="key"
             aria-pressed={e.mode === now.mode}
+            // Tab проходить сітку за один крок, усередині ходять стрілками.
+            tabIndex={e === (EFFECTS.find((x) => x.mode === now.mode) ?? EFFECTS[0]) ? 0 : -1}
             // Напрямок одного ефекту для іншого може нічого не значити.
             onClick={() => set({ mode: e.mode, direction: 0 })}
           >

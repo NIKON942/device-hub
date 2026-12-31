@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Api, type Change, type Connection, type Kind, type Snapshot, writeKind } from "./api";
 import { ChangesContext } from "./changes";
 import { Ask } from "./components/Ask";
 import { Note } from "./components/controls";
+import { SideEdge } from "./components/SideEdge";
 import { Icon, type IconName } from "./components/Icon";
 import { type Key, LangContext, errorKey, translate } from "./i18n";
+import { useKeys } from "./keys";
 import { DevicePage } from "./pages/Device";
 import { Devices } from "./pages/Devices";
 import { SettingsPage } from "./pages/Settings";
@@ -44,6 +46,11 @@ export function App({ api }: { api: Api }) {
   const [asked, setAsked] = useState<{ change: Change; connection: Connection | null }>();
   /** Кольори, які власник підбирає просто зараз. */
   const [draft, setDraft] = useState<Draft>();
+  /** Ширина бічної панелі, поки її тягнуть і доки не збережено. */
+  const [width, setWidth] = useState<number>();
+  const saved = snapshot?.settings.sideWidth;
+  useEffect(() => setWidth(undefined), [saved]);
+  const side = useRef<HTMLElement>(null);
   useDocument(snapshot?.settings, draft);
 
   useEffect(() => {
@@ -91,21 +98,30 @@ export function App({ api }: { api: Api }) {
     [apply, devices],
   );
 
-  if (!snapshot) return null;
-  const lang = snapshot.settings.language;
-  const device = snapshot.devices.find((d) => d.kind === page);
-
   const show = (p: Page) => {
     setPage(p);
     setAsked(undefined);
     setFailure(undefined);
   };
+  useKeys((index) => {
+    const page = PAGES[index];
+    if (!page) return false;
+    show(page);
+    // Те, на чому був фокус, зникає разом зі сторінкою.
+    side.current?.querySelectorAll("button")[index]?.focus();
+    return true;
+  });
+
+  if (!snapshot) return null;
+  const lang = snapshot.settings.language;
+  const device = snapshot.devices.find((d) => d.kind === page);
+
   const set = (patch: Parameters<Api["changeSettings"]>[0]) => run(api.changeSettings(patch));
 
   const link = (p: Page) => {
     const level = p === "devices" || p === "settings" ? null : lowest(snapshot, p);
     return (
-      <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => show(p)}>
+      <button key={p} tabIndex={p === page ? 0 : -1} aria-keyshortcuts={`Control+${PAGES.indexOf(p) + 1}`} aria-current={p === page ? "page" : undefined} onClick={() => show(p)}>
         <Icon name={ICONS[p]} />
         <span>{translate(lang, NAMES[p])}</span>
         <small>{level !== null && translate(lang, "battery.percent", { percent: level })}</small>
@@ -116,12 +132,20 @@ export function App({ api }: { api: Api }) {
   return (
     <LangContext value={lang}>
       <ChangesContext value={{ send, consents: snapshot.settings.consents }}>
-        <div className="app">
-          <nav className="side" aria-label={translate(lang, "nav.label")}>
+        <div className="app" style={{ gridTemplateColumns: `${width ?? saved}px 1fr` }}>
+          <nav ref={side} className="side" aria-label={translate(lang, "nav.label")}>
             {PAGES.slice(0, 4).map(link)}
             <span className="flex-1" />
             {link("settings")}
           </nav>
+          <SideEdge
+            width={width ?? snapshot.settings.sideWidth}
+            show={setWidth}
+            save={(next) => {
+              setWidth(next);
+              if (next !== saved) set({ sideWidth: next });
+            }}
+          />
           <main className="page">
             {asked && <Ask {...asked} yes={() => apply(asked.change, true, asked.connection)} no={() => setAsked(undefined)} />}
             {failure && (

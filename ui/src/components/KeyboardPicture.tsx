@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Lighting } from "../api";
 import { css, frame, ink, KEYS, type Rgb } from "../effects";
 import { useText } from "../i18n";
@@ -18,6 +18,9 @@ const FRAME = 50;
 export function KeyboardPicture({ effect, colors, keys }: Props) {
   const { t } = useText();
   const board = useRef<SVGGElement>(null);
+  /** Клавіша, на яку веде Tab. Між клавішами ходять стрілками, інакше їх довелося б пройти всі. */
+  const [at, setAt] = useState<number>();
+  const open = [at, keys?.selected].find((code) => code !== undefined && code !== keys?.off) ?? KEYS.find((k) => k.code !== keys?.off)?.code;
   useEffect(() => {
     const show = (time: number) => {
       const now = effect ? frame(effect, time) : KEYS.map((k) => colors?.get(k.code) ?? null);
@@ -53,7 +56,8 @@ export function KeyboardPicture({ effect, colors, keys }: Props) {
               className={keys?.marked?.has(code) ? "marked" : undefined}
               {...(press && {
                 role: "button",
-                tabIndex: 0,
+                tabIndex: code === open ? 0 : -1,
+                onFocus: () => setAt(code),
                 "aria-label": keys!.label(name),
                 "aria-pressed": keys!.selected === code,
                 onPointerDown: press,

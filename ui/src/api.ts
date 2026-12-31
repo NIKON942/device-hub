@@ -236,6 +236,8 @@ export interface Settings {
   /** Власні теми. */
   themes: Theme[];
   language: Lang;
+  /** Ширина бічної панелі, пікселі. */
+  sideWidth: number;
   block: boolean;
   blockOffset: number | null;
   lowBattery: boolean;

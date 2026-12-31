@@ -203,6 +203,8 @@ pub struct Settings {
     /// Власні теми. Вбудовані лежать у `themes/`.
     pub themes: Vec<Theme>,
     pub language: Lang,
+    /// Ширина бічної панелі вікна в логічних пікселях.
+    pub side_width: u16,
     /// Блок на панелі завдань.
     pub block: bool,
     /// Відступ блока від лівого краю панелі в логічних пікселях. `None` - вибрати самому.
@@ -229,6 +231,7 @@ impl Default for Settings {
             dark_theme: themes::DARK.into(),
             themes: vec![],
             language: Lang::Uk,
+            side_width: 180,
             block: true,
             block_offset: None,
             low_battery: true,
@@ -253,6 +256,8 @@ impl Settings {
         for key in [&mut self.hotkeys.connect, &mut self.hotkeys.noise] {
             *key = key.filter(|k| k.virtual_key().is_some());
         }
+        // Межі ті самі, що в `SideEdge.tsx`: ширша панель не лишила б місця рисунку клавіатури.
+        self.side_width = self.side_width.clamp(160, 280);
         PopupDevice::tidy(&mut self.popup);
         self.tidy_themes();
     }

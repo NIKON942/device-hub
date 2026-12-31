@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Api, Kind, Scenario, Snapshot } from "../api";
-import { Row, Segments, Select, Switch, Tabs } from "../components/controls";
+import { Row, Segments, Select, Switch, Tabs, Value } from "../components/controls";
 import { type Key, useText } from "../i18n";
 import type { Draft } from "../theme";
 import { PopupSettings } from "./PopupSettings";
@@ -8,6 +8,14 @@ import { ThemeSettings } from "./ThemeSettings";
 
 const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy", "refusing", "bluetooth"];
 const THRESHOLDS = ["30,15", "20,10", "15,5", "20", "10"];
+
+const SHORTCUTS: [what: Key, keys: Key][] = [
+  ["shortcuts.next", "shortcuts.next.keys"],
+  ["shortcuts.group", "shortcuts.group.keys"],
+  ["shortcuts.page", "shortcuts.page.keys"],
+  ["shortcuts.tab", "shortcuts.tab.keys"],
+  ["shortcuts.row", "shortcuts.row.keys"],
+];
 
 export interface Props {
   snapshot: Snapshot;
@@ -92,6 +100,16 @@ function Main({ snapshot, api, run }: Props) {
           />
         </Row>
       </div>
+      <section>
+        <div className="head" style={{ marginTop: 20 }}>
+          <h1>{t("shortcuts.title")}</h1>
+        </div>
+        {SHORTCUTS.map(([what, keys], i) => (
+          <Value key={what} label={t(what)} first={i === 0}>
+            {t(keys)}
+          </Value>
+        ))}
+      </section>
       {snapshot.sim && (
         <section>
           <div className="head" style={{ marginTop: 20 }}>

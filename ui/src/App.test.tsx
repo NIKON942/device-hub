@@ -7,6 +7,7 @@ import { mouseLayout } from "./components/pictures";
 import { demo } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
+import { neighbour } from "./keys";
 import ice from "../../themes/ice.json";
 import lilac from "../../themes/lilac.json";
 import moss from "../../themes/light.json";
@@ -48,6 +49,59 @@ test("три пристрої на головній сторінці", async () 
 test("у меню найменший заряд без кейса", async () => {
   const snapshot = await demo().snapshot();
   expect([lowest(snapshot, "buds"), lowest(snapshot, "mouse"), lowest(snapshot, "keyboard")]).toEqual([75, 64, null]);
+});
+
+test("клавіатура: сторінки, вкладки й рядки без миші", async () => {
+  await start();
+  const press = (init: object) => fireEvent.keyDown(document.activeElement ?? document.body, init);
+  press({ key: "4", code: "Digit4", ctrlKey: true });
+  expect(document.activeElement?.textContent).toContain(uk["device.keyboard"]);
+  expect(screen.getByRole("tab", { name: uk["tab.light"], selected: true })).toBeTruthy();
+  press({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true });
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: uk["tab.about"], selected: true }));
+  // Стрілка лише переводить фокус, вкладку відкриває натискання.
+  press({ key: "ArrowLeft" });
+  const wheel = screen.getByRole("tab", { name: uk["tab.wheel"] });
+  expect([document.activeElement === wheel, wheel.getAttribute("aria-selected")]).toEqual([true, "false"]);
+  fireEvent.click(wheel);
+  // Поля вимкнених дій пропускаємо.
+  press({ key: "ArrowDown", ctrlKey: true });
+  expect(document.activeElement).toBe(screen.getByRole("switch", { name: uk["wheel.on"] }));
+  fireEvent.click(document.activeElement!);
+  await waitFor(() => expect(screen.getByLabelText(uk["wheel.turn"]).matches(":disabled")).toBe(false));
+  press({ key: "ArrowDown", ctrlKey: true });
+  expect(document.activeElement).toBe(screen.getByLabelText(uk["wheel.turn"]));
+  press({ key: "ArrowUp", ctrlKey: true });
+  expect(document.activeElement).toBe(screen.getByRole("switch", { name: uk["wheel.on"] }));
+});
+
+test("Tab заходить у рисунок клавіатури один раз", async () => {
+  await start();
+  go(uk["device.keyboard"]);
+  tab(uk["tab.keys"]);
+  const picture = screen.getByRole("group", { name: uk["keyboard.picture"] });
+  expect(within(picture).getAllByRole("button").filter((k) => k.getAttribute("tabindex") === "0")).toHaveLength(1);
+});
+
+test("стрілки ходять сіткою за місцем на екрані", () => {
+  const box = (left: number, top: number, width = 10) => ({ left, top, right: left + width, bottom: top + 10 });
+  // Два ряди по три, під ними широка клавіша.
+  const boxes = [box(0, 0), box(12, 0), box(24, 0), box(0, 12), box(12, 12), box(24, 12), box(0, 24, 34)];
+  expect([neighbour(boxes, 1, "ArrowDown"), neighbour(boxes, 4, "ArrowUp"), neighbour(boxes, 5, "ArrowDown")]).toEqual([4, 1, 6]);
+  expect([neighbour(boxes, 1, "ArrowRight"), neighbour(boxes, 2, "ArrowRight"), neighbour(boxes, 1, "ArrowUp")]).toEqual([2, 3, null]);
+});
+
+test("ширина бічної панелі зберігається й не виходить за межі", async () => {
+  const api = await start();
+  const edge = screen.getByRole("separator", { name: uk["nav.width"] });
+  fireEvent.keyDown(edge, { key: "ArrowRight" });
+  await waitFor(async () => expect((await api.snapshot()).settings.sideWidth).toBe(190));
+  fireEvent.keyDown(edge, { key: "End" });
+  await waitFor(() => expect(edge.getAttribute("aria-valuenow")).toBe("280"));
+  fireEvent.keyDown(edge, { key: "ArrowRight" });
+  expect(edge.getAttribute("aria-valuenow")).toBe("280");
+  fireEvent.doubleClick(edge);
+  await waitFor(async () => expect((await api.snapshot()).settings.sideWidth).toBe(180));
 });
 
 test("мова змінюється одразу, без перезапуску", async () => {

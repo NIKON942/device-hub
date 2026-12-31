@@ -166,6 +166,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       darkTheme: "dark",
       themes: [],
       language: "uk",
+      sideWidth: 180,
       block: true,
       blockOffset: null,
       lowBattery: true,

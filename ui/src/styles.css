@@ -42,7 +42,7 @@
   /* Каркас */
   .app {
     display: grid;
-    grid-template-columns: 180px 1fr;
+    position: relative;
     height: 100vh;
     user-select: none;
   }
@@ -61,6 +61,23 @@
     padding: 0 10px;
     border-radius: var(--r);
     text-align: left;
+  }
+  .side button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Край бічної панелі, за який її тягнуть */
+  .edge {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .edge:focus-visible {
+    outline-offset: -2px;
   }
   .side button:hover {
     background: var(--line);

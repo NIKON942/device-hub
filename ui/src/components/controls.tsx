@@ -75,7 +75,7 @@ export function Tabs<T extends string>(p: { value: T; options: Choice<T>[]; onCh
   return (
     <div className="tabs" role="tablist">
       {p.options.map((o) => (
-        <button key={o.value} role="tab" aria-selected={o.value === p.value} onClick={() => p.onChange(o.value)}>
+        <button key={o.value} role="tab" tabIndex={o.value === p.value ? 0 : -1} aria-selected={o.value === p.value} onClick={() => p.onChange(o.value)}>
           {o.label}
         </button>
       ))}

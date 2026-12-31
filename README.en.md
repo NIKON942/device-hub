@@ -54,6 +54,8 @@ Other models are not supported, even similar ones.
 - a popup where you choose the devices, their order, data and buttons; only battery levels by default
 - three light and three dark themes, chosen separately for light and dark Windows, plus your own themes with a live preview and a warning about poor contrast
 - Ukrainian and English, switched without a restart
+- keyboard control: Tab, arrows, Ctrl + 1-5 for pages, Ctrl + Tab for tabs, Ctrl + ↓ and ↑ for settings
+- the side panel width can be changed and is remembered
 
 ![Popup](docs/images/en/popup.png)
 
