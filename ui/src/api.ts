@@ -81,7 +81,43 @@ export interface BudsDetails {
   worn: boolean | null;
   sound: boolean | null;
 }
-export type Details = MouseDetails | BudsDetails | { type: "keyboard"; confirmed: boolean };
+export interface Lighting {
+  mode: number;
+  color: [number, number, number];
+  colorful: boolean;
+  brightness: number;
+  speed: number;
+  direction: number;
+}
+export interface Paint {
+  colors: { key: number; color: [number, number, number] }[];
+  brightness: number;
+}
+export type KeyClick = "left" | "right" | "middle" | "double" | "scrollUp" | "scrollDown" | "back" | "forward";
+export type KeyAction =
+  | { type: "disabled" }
+  | ({ type: "key" } & Combo)
+  | { type: "media"; usage: number }
+  | { type: "mouse"; click: KeyClick };
+/** `key` - HID usage фізичної клавіші. */
+export interface KeyBind {
+  key: number;
+  action: KeyAction;
+}
+export type Layer = "base" | "fn";
+/** Своїх налаштувань клавіатура не повідомляє: тут копія останнього, що записала програма. */
+export interface KeyboardDetails {
+  type: "keyboard";
+  confirmed: boolean;
+  effect: Lighting | null;
+  paint: Paint | null;
+  glow: "effect" | "paint" | null;
+  base: KeyBind[] | null;
+  fnLayer: KeyBind[] | null;
+  /** Записи, що обірвалися. */
+  unsure: WriteKind[];
+}
+export type Details = MouseDetails | BudsDetails | KeyboardDetails;
 
 export type Change =
   | { type: "stages"; stages: Dpi[]; active: number }
@@ -95,6 +131,9 @@ export type Change =
   | { type: "equalizer"; preset: Equalizer }
   | { type: "gesture"; side: Side; tap: Tap; action: TapAction }
   | { type: "wearDetection" | "gameMode" | "find"; on: boolean }
+  | { type: "lighting"; lighting: Lighting; again: boolean }
+  | { type: "paint"; paint: Paint; again: boolean }
+  | { type: "keymap"; layer: Layer; binds: KeyBind[]; again: boolean }
   | { type: "connect" | "disconnect" | "takeSound" };
 
 /** Тип команди запису. Дії Windows його не мають: пристрою вони нічого не пишуть. */
@@ -112,8 +151,16 @@ export const WRITE_KINDS = {
   wearDetection: "budsWear",
   gameMode: "budsGame",
   find: "budsFind",
+  lighting: "keyboardLight",
+  paint: "keyboardPaint",
 } as const;
-export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS];
+export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS] | "keyboardBase" | "keyboardFn";
+
+/** `null` - дія Windows. */
+export function writeKind(change: Change): WriteKind | null {
+  if (change.type === "keymap") return change.layer === "fn" ? "keyboardFn" : "keyboardBase";
+  return change.type in WRITE_KINDS ? WRITE_KINDS[change.type as keyof typeof WRITE_KINDS] : null;
+}
 
 export interface Device {
   kind: Kind;

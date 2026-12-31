@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "../locales/*.json", "vite.config.ts"]
+  "include": ["src", "../locales/*.json", "../layouts/*.json", "vite.config.ts"]
 }

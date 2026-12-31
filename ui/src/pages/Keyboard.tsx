@@ -1,0 +1,339 @@
+import { type ReactNode, useState } from "react";
+import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyClick, Layer, Lighting, Paint, Snapshot, WriteKind } from "../api";
+import { useChanges } from "../changes";
+import { Colors, Note, Range, Row, Segments, Select, Switch, Unverified } from "../components/controls";
+import { KeyboardPicture } from "../components/KeyboardPicture";
+import { KeyCapture } from "../components/KeyCapture";
+import { DIRECTIONS, EFFECTS, FN, FN_TAKEN, KEYS, type Rgb } from "../effects";
+import { comboName, hex } from "../hid";
+import { useText } from "../i18n";
+import { MEDIA } from "./Mouse";
+
+export type KeyboardTab = "light" | "paint" | "keys";
+
+/** Типовий ефект клавіатури після скидання (AULA Toolkit, `resetKeyboard`). */
+const LIGHT: Lighting = { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 };
+/** Fn + пробіл, кома, крапка: медіа, якого на самій клавіатурі без F-ряду немає. */
+const FN_START: KeyBind[] = [
+  { key: 0x2c, action: { type: "media", usage: 0xcd } },
+  { key: 0x36, action: { type: "media", usage: 0xb6 } },
+  { key: 0x37, action: { type: "media", usage: 0xb5 } },
+];
+const CLICKS: KeyClick[] = ["left", "right", "middle", "double", "back", "forward", "scrollUp", "scrollDown"];
+const ACTIONS: KeyAction[] = [
+  ...MEDIA.map(([usage]) => ({ type: "media" as const, usage })),
+  ...CLICKS.map((click) => ({ type: "mouse" as const, click })),
+  { type: "disabled" },
+];
+const NAMES = new Map(KEYS.map((k) => [k.code, k.name]));
+
+/** Rust віддає поля в іншому порядку, тож порівнюємо без нього. */
+const plain = (value: unknown): string =>
+  JSON.stringify(value, (_, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v,
+  );
+const same = (a: unknown, b: unknown) => plain(a) === plain(b);
+const byKey = <T extends { key: number }>(list: T[]) => [...list].sort((a, b) => a.key - b.key);
+
+function useActionName() {
+  const { t } = useText();
+  return (a: KeyAction): string => {
+    switch (a.type) {
+      case "key":
+        return comboName(a, (code) => t("keys.unknown", { code }));
+      case "media": {
+        const known = MEDIA.find(([usage]) => usage === a.usage);
+        return known ? t(known[1]) : t("button.media", { code: hex(a.usage) });
+      }
+      case "mouse":
+        return t(`click.${a.click}`);
+      case "disabled":
+        return t("button.disabled");
+    }
+  };
+}
+
+/** Низ вкладки: усе вище - лише перегляд, у клавіатуру пише тільки "Застосувати". */
+function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; saved: boolean; dirty: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
+  const { t } = useText();
+  const { send } = useChanges();
+  const unsure = (p.device.details as KeyboardDetails).unsure.includes(p.write);
+  const ready = p.device.link === "ready" && p.device.connection === "cable" && p.snapshot.writes.keyboard?.state !== "pending";
+  const fresh = p.saved && !p.dirty && !unsure;
+  return (
+    <div className="foot">
+      <span>{t(fresh ? "keyboard.stored" : unsure && !p.dirty ? "keyboard.unsure" : "keyboard.draft")}</span>
+      {p.children}
+      {p.dirty && p.cancel && (
+        <button className="key" onClick={p.cancel}>
+          {t("action.cancel")}
+        </button>
+      )}
+      {fresh ? (
+        <button className="key" disabled={!ready} onClick={() => send(p.change(true))}>
+          {t("keyboard.again")}
+        </button>
+      ) : (
+        <button className="key main" disabled={!ready} onClick={() => send(p.change(false))}>
+          {t("action.apply")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface Tab {
+  device: Device;
+  snapshot: Snapshot;
+  d: KeyboardDetails;
+}
+
+function Light({ device, snapshot, d, draft, edit }: Tab & { draft: Lighting | null; edit(l: Lighting | null): void }) {
+  const { t } = useText();
+  const saved = d.glow === "effect" ? d.effect : null;
+  const now = draft ?? d.effect ?? LIGHT;
+  const set = (patch: Partial<Lighting>) => edit({ ...now, ...patch });
+  const effect = EFFECTS.find((e) => e.mode === now.mode)!;
+  const { speed, colorful, direction } = effect.uses;
+  const off = now.mode === 0;
+  return (
+    <>
+      <KeyboardPicture effect={now} />
+      <p className="hint">
+        {t("keyboard.approximate")}
+        <Unverified write="keyboardLight" />
+      </p>
+      <div className="fx" role="group" aria-label={t("light.effect")}>
+        {EFFECTS.map((e) => (
+          <button
+            key={e.mode}
+            className="key"
+            aria-pressed={e.mode === now.mode}
+            // Напрямок одного ефекту для іншого може нічого не значити.
+            onClick={() => set({ mode: e.mode, direction: 0 })}
+          >
+            {t(e.name)}
+          </button>
+        ))}
+      </div>
+      <div className="cols">
+        <Row label={t("light.brightness")}>
+          <Range label={t("light.brightness")} max={5} value={now.brightness} disabled={off} onChange={(brightness) => set({ brightness })} />
+        </Row>
+        <Row label={t("light.color")}>
+          <Colors label={t("light.color")} value={now.colorful ? null : now.color} disabled={!colorful} onChange={(color) => set({ color, colorful: false })} />
+        </Row>
+        <Row label={t("light.speed")}>
+          <Range label={t("light.speed")} max={5} value={now.speed} disabled={!speed} onChange={(v) => set({ speed: v })} />
+        </Row>
+        <Row label={t("light.colorful")}>
+          <Switch label={t("light.colorful")} on={colorful ? now.colorful : !off} disabled={!colorful} onChange={(v) => set({ colorful: v })} />
+        </Row>
+        <Row label={t("light.direction")}>
+          {direction ? (
+            <Segments
+              label={t("light.direction")}
+              value={String(now.direction)}
+              options={DIRECTIONS[direction].map((v) => ({
+                value: String(v),
+                label: t(direction === "column" ? (v ? "light.up" : "light.down") : v ? "light.left" : "light.right"),
+              }))}
+              onChange={(v) => set({ direction: Number(v) })}
+            />
+          ) : (
+            <span className="muted">{t("light.noDirection")}</span>
+          )}
+        </Row>
+      </div>
+      <Foot
+        device={device}
+        snapshot={snapshot}
+        write="keyboardLight"
+        saved={saved !== null}
+        dirty={!same(now, saved)}
+        cancel={draft ? () => edit(null) : undefined}
+        change={(again) => ({ type: "lighting", lighting: now, again })}
+      />
+    </>
+  );
+}
+
+const EMPTY: Paint = { colors: [], brightness: 5 };
+
+function Painting({ device, snapshot, d, draft, edit }: Tab & { draft: Paint | null; edit(p: Paint | null): void }) {
+  const { t } = useText();
+  const [color, setColor] = useState<Rgb>([255, 0, 0]);
+  const [erase, setErase] = useState(false);
+  const saved = d.glow === "paint" ? d.paint : null;
+  const now = draft ?? d.paint ?? EMPTY;
+  const put = (colors: Paint["colors"]) => edit({ ...now, colors: byKey(colors) });
+  const paint = (key: number) => {
+    const rest = now.colors.filter((c) => c.key !== key);
+    put(erase ? rest : [...rest, { key, color }]);
+  };
+  const dimmed = new Map(now.colors.map((c) => [c.key, c.color.map((v) => Math.round((v * now.brightness) / 5)) as Rgb]));
+  return (
+    <>
+      <KeyboardPicture colors={dimmed} keys={{ label: (key) => t("paint.key", { key }), press: paint, paint: true }} />
+      <p className="hint">
+        {t("paint.hint")}
+        <Unverified write="keyboardPaint" />
+      </p>
+      <div>
+        <Row label={t("paint.brush")} first>
+          <span className="seg items-center">
+            <Colors
+              label={t("light.color")}
+              value={erase ? null : color}
+              onChange={(c) => {
+                setErase(false);
+                setColor(c);
+              }}
+            />
+            <button className="key" aria-pressed={erase} onClick={() => setErase(!erase)}>
+              {t("paint.erase")}
+            </button>
+          </span>
+        </Row>
+        <Row label={t("paint.all")}>
+          <span className="seg">
+            <button className="key" disabled={erase} onClick={() => put(KEYS.map((k) => ({ key: k.code, color })))}>
+              {t("paint.fill")}
+            </button>
+            <button className="key" disabled={now.colors.length === 0} onClick={() => put([])}>
+              {t("paint.clear")}
+            </button>
+          </span>
+        </Row>
+        <Row label={t("light.brightness")}>
+          <Range label={t("light.brightness")} max={5} value={now.brightness} onChange={(brightness) => edit({ ...now, brightness })} />
+        </Row>
+      </div>
+      <Foot
+        device={device}
+        snapshot={snapshot}
+        write="keyboardPaint"
+        saved={saved !== null}
+        dirty={!same(now, saved)}
+        cancel={draft ? () => edit(null) : undefined}
+        change={(again) => ({ type: "paint", paint: now, again })}
+      />
+    </>
+  );
+}
+
+type Layers = Record<Layer, KeyBind[] | null>;
+
+function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edit(l: Layers): void }) {
+  const { t } = useText();
+  const name = useActionName();
+  const [layer, setLayer] = useState<Layer>("fn");
+  const [key, setKey] = useState(0x2c);
+  const [capturing, setCapturing] = useState(false);
+  const saved = layer === "fn" ? d.fnLayer : d.base;
+  const now = drafts[layer] ?? saved ?? (layer === "fn" ? FN_START : []);
+  const set = (binds: KeyBind[] | null) => edit({ ...drafts, [layer]: binds && byKey(binds) });
+  const action = now.find((b) => b.key === key)?.action;
+  const put = (next?: KeyAction) => set([...now.filter((b) => b.key !== key), ...(next ? [{ key, action: next }] : [])]);
+  const title = (code: number) => `${layer === "fn" ? "Fn + " : ""}${NAMES.get(code)}`;
+  const at = action ? ACTIONS.findIndex((a) => same(a, action)) : -1;
+  const write: WriteKind = layer === "fn" ? "keyboardFn" : "keyboardBase";
+  return (
+    <>
+      <KeyboardPicture
+        keys={{
+          label: (k) => t("bind.key", { key: k }),
+          press: (code) => {
+            setKey(code);
+            setCapturing(false);
+          },
+          selected: key,
+          marked: new Set(now.map((b) => b.key)),
+          off: FN,
+        }}
+      />
+      {saved === null && <Note>{t("bind.unknown")}</Note>}
+      <div>
+        <Row label={t("bind.layer")} first write={write}>
+          <Segments
+            label={t("bind.layer")}
+            value={layer}
+            options={[
+              { value: "base", label: t("bind.base") },
+              { value: "fn", label: t("bind.fn") },
+            ]}
+            onChange={(l) => {
+              setLayer(l);
+              setCapturing(false);
+            }}
+          />
+        </Row>
+        <Row label={title(key)}>
+          {capturing ? (
+            <KeyCapture
+              label={title(key)}
+              cancel={() => setCapturing(false)}
+              done={(keys) => {
+                setCapturing(false);
+                put({ type: "key", ...keys });
+              }}
+            />
+          ) : (
+            <Select
+              label={title(key)}
+              value={!action ? "default" : at < 0 ? "now" : String(at)}
+              options={[
+                { value: "default", label: t("bind.default") },
+                ...(action && at < 0 ? [{ value: "now", label: name(action) }] : []),
+                ...ACTIONS.map((a, i) => ({ value: String(i), label: name(a) })),
+                { value: "keys", label: `${t("button.keys")}...` },
+              ]}
+              onChange={(v) => {
+                if (v === "keys") setCapturing(true);
+                else if (v !== "now") put(ACTIONS[Number(v)]);
+              }}
+            />
+          )}
+        </Row>
+        {layer === "fn" && FN_TAKEN.has(key) && <Note>{t("bind.taken", { key: title(key) })}</Note>}
+        <Row label={t("bind.list")}>
+          <span className="value">{now.length ? now.map((b) => `${title(b.key)}: ${name(b.action)}`).join("; ") : t("bind.none")}</span>
+        </Row>
+      </div>
+      <Foot
+        device={device}
+        snapshot={snapshot}
+        write={write}
+        saved={saved !== null}
+        dirty={saved === null || !same(byKey(now), byKey(saved))}
+        cancel={drafts[layer] ? () => set(null) : undefined}
+        change={(again) => ({ type: "keymap", layer, binds: byKey(now), again })}
+      >
+        {now.length > 0 && (
+          <button className="key" onClick={() => set([])}>
+            {t("bind.reset")}
+          </button>
+        )}
+      </Foot>
+    </>
+  );
+}
+
+/** Чернетки живуть тут, щоб перехід між вкладками їх не губив. `tab` - `null` на вкладці "Про пристрій". */
+export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapshot: Snapshot; tab: KeyboardTab | null }) {
+  const { t } = useText();
+  const [light, setLight] = useState<Lighting | null>(null);
+  const [paint, setPaint] = useState<Paint | null>(null);
+  const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
+  const d = device.details;
+  if (d?.type !== "keyboard" || !tab) return null;
+  const common = { device, snapshot, d };
+  return (
+    <>
+      {device.connection !== "cable" && <Note>{t(d.confirmed ? "error.needCable" : "keyboard.unconfirmed")}</Note>}
+      {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
+      {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
+      {tab === "keys" && <Keys {...common} drafts={layers} edit={setLayers} />}
+    </>
+  );
+}

@@ -401,6 +401,122 @@
     font: 600 10px Onest, "Segoe UI", sans-serif;
     text-anchor: middle;
   }
+  /* Клавіатура */
+  .board {
+    display: block;
+    align-self: center;
+  }
+  .pick g[role] {
+    cursor: pointer;
+  }
+  .pick g[aria-pressed="true"] > .zone {
+    stroke: var(--accent);
+    stroke-width: 3;
+  }
+  .pick g:focus-visible {
+    outline: none;
+  }
+  .pick g:focus-visible > .zone {
+    stroke: var(--text);
+    stroke-width: 3;
+  }
+  .legend.long {
+    font-size: 8.5px;
+  }
+  .dot {
+    fill: var(--accent);
+  }
+  .hint {
+    margin: 4px 0 6px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .fx {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px 5px;
+    padding-bottom: 9px;
+  }
+  .fx .key {
+    height: 22px;
+    padding: 0 4px;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 28px;
+  }
+  .cols .row {
+    min-height: 34px;
+  }
+  .range {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .range input {
+    width: 130px;
+    height: 6px;
+    appearance: none;
+    border-radius: 3px;
+    background: linear-gradient(90deg, var(--accent) var(--at), var(--well) 0);
+  }
+  .range input::-webkit-slider-thumb {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--r-s);
+    background: var(--cap);
+    box-shadow:
+      0 2px 0 var(--edge),
+      0 0 0 1px var(--edge);
+  }
+  .colors {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .colors > * {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-s);
+    box-shadow: 0 0 0 1px var(--edge);
+  }
+  .colors input::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  .colors input::-webkit-color-swatch {
+    border: 0;
+    border-radius: var(--r-s);
+  }
+  /* Доки свого кольору не вибрано, видно, що це палітра, а не ще один зразок. */
+  .colors input {
+    background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  }
+  .colors input:not([data-on="true"])::-webkit-color-swatch {
+    opacity: 0;
+  }
+  .colors [aria-pressed="true"],
+  .colors [data-on="true"] {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
+  .colors > :disabled,
+  .range > :disabled,
+  .switch:disabled {
+    opacity: 0.4;
+  }
+  .foot[hidden] {
+    display: none;
+  }
   .draw > .lead {
     position: absolute;
     inset: 0;

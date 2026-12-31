@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { useText } from "../i18n";
-import { KEYS } from "./keys";
 
 export function MousePicture() {
   const { t } = useText();
@@ -35,25 +34,6 @@ export function BudsPicture() {
         <ellipse cx="72" cy="50" rx="9" ry="13" />
         <ellipse cx="128" cy="50" rx="9" ry="13" />
       </g>
-    </svg>
-  );
-}
-
-/** Без кольорів: підсвітку клавіатура не повідомляє, доки програма її не записала. */
-export function KeyboardPicture() {
-  const { t } = useText();
-  return (
-    <svg width="474" viewBox="-14 -14 646 266" role="img" aria-label={t("keyboard.picture")}>
-      <rect className="body" x="-13" y="-13" width="644" height="264" rx="12" />
-      <circle className="zone" cx="590" cy="15" r="16" />
-      {KEYS.map(([name, x, y, w, h]) => (
-        <g key={`${x}-${y}`}>
-          <rect className="zone" x={x} y={y} width={w} height={h} rx="5" />
-          <text className="legend" x={x + w / 2} y={y + 19.5}>
-            {name}
-          </text>
-        </g>
-      ))}
     </svg>
   );
 }

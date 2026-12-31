@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { Cell, Device, Link, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
+import { css, fromCss, type Rgb } from "../effects";
 import { type Key, useText } from "../i18n";
 import { Icon, type IconName } from "./Icon";
 
@@ -68,11 +69,54 @@ export function Select<T extends string>(p: { label: string; value: T; options: 
   );
 }
 
-export function Switch(p: { label: string; on: boolean; onChange(on: boolean): void }) {
+export function Switch(p: { label: string; on: boolean; disabled?: boolean; onChange(on: boolean): void }) {
   return (
-    <button className="switch" role="switch" aria-checked={p.on} aria-label={p.label} onClick={() => p.onChange(!p.on)}>
+    <button className="switch" role="switch" aria-checked={p.on} aria-label={p.label} disabled={p.disabled} onClick={() => p.onChange(!p.on)}>
       <i />
     </button>
+  );
+}
+
+/** Від 0 до `max`. Лише змінює чернетку: у пристрій значення йде окремою кнопкою. */
+export function Range(p: { label: string; max: number; value: number; disabled?: boolean; onChange(v: number): void }) {
+  return (
+    <span className="range">
+      <input
+        type="range"
+        min={0}
+        max={p.max}
+        value={p.value}
+        disabled={p.disabled}
+        aria-label={p.label}
+        style={{ "--at": `${(p.value / p.max) * 100}%` } as CSSProperties}
+        onChange={(e) => p.onChange(e.target.valueAsNumber)}
+      />
+      <output>{p.value}</output>
+    </span>
+  );
+}
+
+/** Ті самі вісім кольорів, що й у самій клавіатурі (Fn + Tab), і довільний. */
+const COLORS = ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#8000ff", "#ffffff"];
+
+export function Colors(p: { label: string; value: Rgb | null; disabled?: boolean; onChange(c: Rgb): void }) {
+  const { t } = useText();
+  const now = p.value && css(p.value);
+  return (
+    <span className="colors" role="group" aria-label={p.label}>
+      {COLORS.map((c) => (
+        <button key={c} style={{ background: c }} aria-label={c} aria-pressed={c === now} disabled={p.disabled} onClick={() => p.onChange(fromCss(c))} />
+      ))}
+      <input
+        type="color"
+        aria-label={t("light.ownColor")}
+        title={t("light.ownColor")}
+        data-on={now !== null && !COLORS.includes(now)}
+        value={now ?? "#808080"}
+        disabled={p.disabled}
+        onChange={(e) => p.onChange(fromCss(e.target.value))}
+      />
+    </span>
   );
 }
 
@@ -145,7 +189,7 @@ export function DeviceState({ device, writes }: { device: Device; writes: Snapsh
   if (!write || (write.state === "applied" && device.link !== "ready")) return <LinkState link={device.link} />;
   const [tone, icon, text]: [string, IconName, Key] = {
     pending: ["warn", "clock", "write.pending"] as const,
-    applied: ["ok", "check", device.kind === "mouse" ? "write.applied.mouse" : "write.applied.buds"] as const,
+    applied: ["ok", "check", `write.applied.${device.kind}`] as const,
     failed: ["warn", "alert", "write.failed"] as const,
   }[write.state] as [string, IconName, Key];
   return (

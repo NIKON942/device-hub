@@ -2,15 +2,16 @@ import { useState } from "react";
 import type { Device, Snapshot } from "../api";
 import { useChanges } from "../changes";
 import { Battery, DeviceState, Note, Value } from "../components/controls";
-import { Drawing, KeyboardPicture } from "../components/pictures";
+import { KeyboardPicture } from "../components/KeyboardPicture";
 import { errorKey, type Key, useText } from "../i18n";
 import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
+import { KeyboardTabs } from "./Keyboard";
 import { MouseButtons, MousePower } from "./Mouse";
 
 const TABS = {
   mouse: ["buttons", "power", "about"],
   buds: ["sound", "link", "about"],
-  keyboard: ["state", "about"],
+  keyboard: ["light", "paint", "keys", "about"],
 } as const;
 type Tab = (typeof TABS)[keyof typeof TABS][number];
 
@@ -35,13 +36,15 @@ function About({ device }: { device: Device }) {
       <Value label={t("about.connection")}>{device.connection ? t(`connection.${device.connection}`) : unknown}</Value>
       <Value label={t("about.id")}>{device.id || unknown}</Value>
       <Value label={t("about.firmware")}>{device.firmware ?? unknown}</Value>
+      {device.details?.type === "keyboard" && (
+        <Value label={t("keyboard.recognised")}>{t(device.details.confirmed ? "keyboard.confirmed" : "keyboard.unconfirmed")}</Value>
+      )}
       {serial && <Value label={t("about.serial")}>{serial}</Value>}
     </div>
   );
 }
 
 function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; snapshot: Snapshot; set: Setter }) {
-  const { t } = useText();
   const d = device.details;
   if (tab === "about") return <About device={device} />;
   if (tab === "link") return <BudsLink device={device} snapshot={snapshot} set={set} />;
@@ -51,17 +54,12 @@ function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; sna
     <fieldset disabled={device.link !== "ready"}>
       {d?.type === "mouse" && (tab === "power" ? <MousePower mouse={d} /> : <MouseButtons mouse={d} />)}
       {d?.type === "buds" && <BudsSound buds={d} />}
-      {device.kind === "keyboard" && <Drawing picture={<KeyboardPicture />} />}
-      {d?.type === "keyboard" && (
-        <Value label={t("keyboard.recognised")} first>
-          {t(d.confirmed ? "keyboard.confirmed" : "keyboard.unconfirmed")}
-        </Value>
-      )}
+      {device.kind === "keyboard" && !d && <KeyboardPicture />}
     </fieldset>
   );
 }
 
-const STORED: Record<Device["kind"], Key> = { mouse: "mouse.stored", buds: "buds.stored", keyboard: "page.readOnly" };
+const STORED: Record<Device["kind"], Key> = { mouse: "mouse.stored", buds: "buds.stored", keyboard: "keyboard.where" };
 
 export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): void; set: Setter }) {
   const { device, snapshot, refresh } = p;
@@ -97,7 +95,12 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
       {device.error && <Note>{t(errorKey(device.error))}</Note>}
       <WriteNote device={device} snapshot={snapshot} />
       <Content device={device} tab={tab} snapshot={snapshot} set={p.set} />
-      <div className="foot">
+      {device.kind === "keyboard" && (
+        <fieldset disabled={!ready}>
+          <KeyboardTabs device={device} snapshot={snapshot} tab={tab === "light" || tab === "paint" || tab === "keys" ? tab : null} />
+        </fieldset>
+      )}
+      <div className="foot" hidden={d?.type === "keyboard" && tab !== "about"}>
         <span>
           {ready && `${t(STORED[device.kind])}. `}
           {read && `${read}.`}

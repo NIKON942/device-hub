@@ -20,7 +20,7 @@ const PLACES: Record<MouseButton, Pick<Callout, "side" | "top" | "point">> = {
 };
 
 /** HID consumer usage. */
-const MEDIA: [usage: number, key: Key][] = [
+export const MEDIA: [usage: number, key: Key][] = [
   [0xcd, "media.playPause"],
   [0xb5, "media.next"],
   [0xb6, "media.previous"],

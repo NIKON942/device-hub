@@ -1,4 +1,4 @@
-import { type Api, type ButtonState, type Change, type Details, type Device, type Gesture, type Kind, type Scenario, type Snapshot, WRITE_KINDS } from "./api";
+import { type Api, type ButtonState, type Change, type Details, type Device, type Gesture, type Kind, type Scenario, type Snapshot, writeKind } from "./api";
 
 const BUTTONS: ButtonState[] = [
   { button: "left", action: { type: "click", button: "left" }, raw: [1, 1, 1, 0, 0, 0, 0] },
@@ -65,7 +65,7 @@ const READY: Record<Kind, Omit<Device, "kind" | "link" | "error" | "readAt">> = 
     id: "0C45:800A",
     firmware: "1.10",
     battery: [],
-    details: { type: "keyboard", confirmed: true },
+    details: { type: "keyboard", confirmed: true, effect: null, paint: null, glow: null, base: null, fnLayer: null, unsure: [] },
   },
 };
 
@@ -127,6 +127,16 @@ function changed(details: Details, change: Change): Details {
         return { ...details, sound: true };
     }
   }
+  if (details.type === "keyboard") {
+    switch (change.type) {
+      case "lighting":
+        return { ...details, effect: change.lighting, glow: "effect" };
+      case "paint":
+        return { ...details, paint: change.paint, glow: "paint" };
+      case "keymap":
+        return { ...details, [change.layer === "fn" ? "fnLayer" : "base"]: change.binds };
+    }
+  }
   return details;
 }
 
@@ -174,13 +184,13 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       if (asked.type === "connect" || asked.type === "disconnect") {
         return change({ sim: { ...state.sim!, buds: asked.type === "connect" ? "ready" : "absent" } });
       }
-      const kind: Kind = memory.mouse !== changed(memory.mouse!, asked) ? "mouse" : "buds";
-      const write = asked.type === "takeSound" ? null : WRITE_KINDS[asked.type];
+      const kind = (["mouse", "keyboard"] as const).find((k) => memory[k] !== changed(memory[k]!, asked)) ?? "buds";
+      const write = writeKind(asked);
       const { consents } = state.settings;
       const ask = asked.type === "find" ? asked.on : write && !consents.includes(write);
       if (ask && !confirmed) throw "consent";
       if (state.sim![kind] === "refusing") {
-        return change({ writes: { ...state.writes, [kind]: { state: "failed", error: kind === "mouse" ? "notSupported" : "notWorn" } } });
+        return change({ writes: { ...state.writes, [kind]: { state: "failed", error: { mouse: "notSupported", buds: "notWorn", keyboard: "refused" }[kind] } } });
       }
       if (asked.type === "find") state = { ...state, ringing: asked.on };
       memory[kind] = changed(memory[kind]!, asked);

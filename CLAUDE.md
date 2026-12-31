@@ -78,6 +78,9 @@ crates/
 app/             Tauri: вікно, трей, блок на панелі завдань, екранні підказки
 ui/              React
 themes/          вбудовані теми, спільні для Rust і TypeScript
+layouts/         розташування клавіш і кнопок пристроїв, лише дані
+locales/         тексти uk та en, спільні для Rust і TypeScript
+scripts/         допоміжні скрипти, зокрема еталонні байти з AULA Toolkit
 vendor/          запозичений код із ліцензіями
 design/        HTML-макети, зразок - device-hub.html
 docs/

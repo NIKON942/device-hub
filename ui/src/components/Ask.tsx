@@ -1,7 +1,13 @@
 import { useEffect, useRef } from "react";
-import { type Change, WRITE_KINDS } from "../api";
+import { type Change, type WriteKind, writeKind } from "../api";
 import { type Key, useText } from "../i18n";
 import { Icon } from "./Icon";
+
+const first = (kind: WriteKind): Key => {
+  if (kind === "keyboardBase" || kind === "keyboardFn") return "consent.first.keys";
+  if (kind.startsWith("keyboard")) return "consent.first.keyboard";
+  return kind.startsWith("mouse") ? "consent.first.mouse" : "consent.first.buds";
+};
 
 /** Питання перед першим записом нового типу, перед гучним звуком і перед поверненням кнопок. */
 export function Ask({ change, yes, no }: { change: Change; yes(): void; no(): void }) {
@@ -9,14 +15,14 @@ export function Ask({ change, yes, no }: { change: Change; yes(): void; no(): vo
   const cancel = useRef<HTMLButtonElement>(null);
   // Фокус на безпечній відповіді: зайвий Enter нічого не запише.
   useEffect(() => cancel.current?.focus(), [change]);
-  if (!(change.type in WRITE_KINDS)) return null;
-  const kind = WRITE_KINDS[change.type as keyof typeof WRITE_KINDS];
+  const kind = writeKind(change);
+  if (!kind) return null;
   const [text, button]: [string, Key] =
     change.type === "find"
       ? [t("consent.find"), "consent.find.yes"]
       : change.type === "restoreButtons"
         ? [t("consent.restore"), "consent.restore.yes"]
-        : [t(kind.startsWith("mouse") ? "consent.first.mouse" : "consent.first.buds", { what: t(`kind.${kind}`) }), "consent.write"];
+        : [t(first(kind), { what: t(`kind.${kind}`) }), "consent.write"];
   return (
     <div className="ask" role="alertdialog" aria-label={text} onKeyDown={(e) => e.key === "Escape" && no()}>
       <Icon name="alert" size={16} />

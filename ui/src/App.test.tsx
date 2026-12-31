@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
 import type { Api, Snapshot } from "./api";
 import { demo } from "./demo";
+import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
 import { combo, comboName, fitsHotkey } from "./hid";
 import en from "../../locales/en.json";
 import uk from "../../locales/uk.json";
@@ -245,6 +246,71 @@ test("гаряча клавіша без Ctrl, Alt чи Win не зберіга�
   expect(screen.getByText(uk["hotkey.bad"])).toBeTruthy();
   press({ code: "KeyB", ctrlKey: true, altKey: true });
   expect(await screen.findByText("Ctrl + Alt + B")).toBeTruthy();
+});
+
+async function keyboard(consents: Snapshot["settings"]["consents"] = []) {
+  const settings = { ...(await demo().snapshot()).settings, consents };
+  const api = await start(demo({ settings }));
+  const apply = vi.spyOn(api, "apply");
+  go(uk["device.keyboard"]);
+  return apply;
+}
+
+test("підсвітка: зміни лишаються переглядом, доки не натиснуто «Застосувати»", async () => {
+  const apply = await keyboard(["keyboardLight"]);
+  fireEvent.click(screen.getByText(uk["effect.breath"]));
+  for (const value of ["4", "3", "2"]) fireEvent.change(screen.getByLabelText(uk["light.brightness"]), { target: { value } });
+  // Перехід між вкладками чернетку не губить і нічого не пише.
+  tab(uk["tab.keys"]);
+  tab(uk["tab.light"]);
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  expect(await screen.findByText(uk["keyboard.stored"])).toBeTruthy();
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(apply.mock.calls[0]![0]).toMatchObject({ type: "lighting", again: false, lighting: { mode: 7, brightness: 2 } });
+  // Без змін звичайного запису немає, лише явний повтор.
+  expect(screen.queryByText(uk["action.apply"])).toBeNull();
+  fireEvent.click(screen.getByText(uk["keyboard.again"]));
+  await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+  expect(apply.mock.calls[1]![0]).toMatchObject({ again: true });
+});
+
+test("шар Fn: попередження про заміну, зайняті комбінації та недоторкана Fn", async () => {
+  const apply = await keyboard();
+  tab(uk["tab.keys"]);
+  expect(screen.getByText(uk["bind.unknown"])).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Вибрати Fn" })).toBeNull();
+  const taken = KEYS.find((k) => FN_TAKEN.has(k.code))!;
+  fireEvent.pointerDown(screen.getAllByRole("button", { name: `Вибрати ${taken.name}` })[0]!);
+  expect(screen.getByText(new RegExp("вже використовує сама"))).toBeTruthy();
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  expect((await screen.findByRole("alertdialog")).textContent).toContain("прочитати й зберегти нинішні призначення неможливо");
+  expect(apply).toHaveBeenCalledTimes(1);
+});
+
+test("кольори клавіш: пензель, гумка й лише один запис", async () => {
+  const apply = await keyboard(["keyboardPaint"]);
+  tab(uk["tab.paint"]);
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Пофарбувати A" }));
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Пофарбувати B" }));
+  fireEvent.click(screen.getByText(uk["paint.erase"]));
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Пофарбувати B" }));
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  await screen.findByText(uk["keyboard.stored"]);
+  expect(apply.mock.calls.map((c) => c[0])).toEqual([
+    { type: "paint", paint: { colors: [{ key: 4, color: [255, 0, 0] }], brightness: 5 }, again: false },
+  ]);
+});
+
+test("кадр будь-якого ефекту має колір або темряву для кожної клавіші", () => {
+  for (const { mode } of EFFECTS)
+    for (const colorful of [true, false])
+      for (const t of [0, 0.7, 33.3]) {
+        const all = frame({ mode, color: [9, 200, 255], colorful, brightness: 3, speed: 5, direction: 0 }, t);
+        expect(all).toHaveLength(KEYS.length);
+        for (const c of all) expect(c === null || c.every((v) => Number.isInteger(v) && v >= 0 && v <= 255)).toBe(true);
+        if (mode === 0) expect(all.every((c) => c === null)).toBe(true);
+      }
 });
 
 test("коди клавіш за таблицею HID", () => {

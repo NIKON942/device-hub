@@ -1,10 +1,16 @@
-import type { Device, Snapshot } from "../api";
+import type { Device, KeyboardDetails, Snapshot } from "../api";
 import { Battery, DeviceState, Value } from "../components/controls";
 import { Icon } from "../components/Icon";
-import { errorKey, useText } from "../i18n";
+import { EFFECTS } from "../effects";
+import { errorKey, type Key, useText } from "../i18n";
 import { ConnectRow, NoiseRow } from "./Buds";
 import { WriteNote } from "./Device";
 import { DpiRow, PollingRow } from "./Mouse";
+
+function lightName(d: KeyboardDetails): Key {
+  if (d.glow === "paint") return "light.own";
+  return EFFECTS.find((e) => d.glow && e.mode === d.effect?.mode)?.name ?? "light.unknown";
+}
 
 /** Найчастіше з кожного пристрою, щоб не відкривати його сторінку. */
 function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
@@ -22,7 +28,7 @@ function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
         )}
         {d?.type === "buds" && <NoiseRow buds={d} />}
         {d?.type === "keyboard" && (
-          <Value label={t("keyboard.recognised")}>{t(d.confirmed ? "keyboard.confirmed" : "keyboard.unconfirmed")}</Value>
+          <Value label={t("tab.light")}>{!d.confirmed ? t("keyboard.unconfirmed") : t(lightName(d))}</Value>
         )}
       </fieldset>
       {device.kind === "buds" && <ConnectRow device={device} snapshot={snapshot} />}
