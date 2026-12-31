@@ -2,13 +2,14 @@
 //! Перенесено з Enco Widget власника.
 
 use crate::system::registry_number;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
 
 const ADVANCED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
 const PERSONALIZE: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
@@ -24,6 +25,27 @@ const SHELL: [&str; 5] = [
     "Shell_TrayWnd",
     "XamlExplorerHostIslandWindow",
     "Windows.UI.Core.CoreWindow",
+];
+
+/// Браузери та плеєри: на весь екран це майже завжди відео, а не гра.
+const PLAYERS: [&str; 17] = [
+    "chrome",
+    "msedge",
+    "firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "arc",
+    "zen",
+    "vlc",
+    "mpv",
+    "mpvnet",
+    "mpc-hc",
+    "mpc-hc64",
+    "mpc-be64",
+    "potplayermini64",
+    "wmplayer",
+    "microsoft.media.player",
 ];
 
 #[derive(Clone, Copy)]
@@ -164,6 +186,37 @@ pub fn fullscreen_app() -> bool {
     }
 }
 
+/// Чи може на весь екран бути гра: усе, крім відомих браузерів і плеєрів.
+pub fn fullscreen_game() -> bool {
+    fullscreen_app() && !active_program().is_some_and(|path| is_player(&path))
+}
+
+fn is_player(path: &str) -> bool {
+    let name = path.rsplit('\\').next().unwrap_or(path).to_lowercase();
+    PLAYERS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+}
+
+/// Шлях до програми активного вікна. `None`, якщо Windows його не віддає.
+fn active_program() -> Option<String> {
+    // SAFETY: буфер і його довжина належать нам, дескриптор процесу закриваємо самі.
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let mut path = [0u16; 1024];
+        let mut size = path.len() as u32;
+        let read = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut size,
+        );
+        let _ = CloseHandle(process);
+        read.ok()?;
+        Some(String::from_utf16_lossy(&path[..size as usize]))
+    }
+}
+
 /// Повертає блок над панель, якщо та піднялася. Меню та інші вікна не перекриває.
 pub fn raise_above(hwnd: HWND) {
     // SAFETY: лише обхід порядку вікон, зниклі вікна дають помилку й кінець обходу.
@@ -221,6 +274,15 @@ unsafe fn buttons_of(bar: HWND) -> windows::core::Result<Vec<(i32, i32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_is_not_a_game() {
+        assert!(is_player(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        ));
+        assert!(is_player(r"D:\VLC\VLC.EXE"));
+        assert!(!is_player(r"C:\Games\chrome\game.exe"));
+    }
 
     /// Справжня панель 1920 px з масштабом 125%: "Пуск" зі значками та область годинника.
     const BUSY: [(i32, i32); 3] = [(653, 751), (746, 883), (1172, 1540)];

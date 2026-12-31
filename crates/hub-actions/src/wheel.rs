@@ -34,6 +34,10 @@ enum Do {
     PlayPause,
     DesktopRight,
     DesktopLeft,
+    ArrowRight,
+    ArrowLeft,
+    ScrollRight,
+    ScrollLeft,
     Screenshot,
 }
 
@@ -153,8 +157,21 @@ impl Decider {
             (TurnAction::Tracks, false) => Some(Some(Do::Previous)),
             (TurnAction::Desktops, true) => Some(Some(Do::DesktopRight)),
             (TurnAction::Desktops, false) => Some(Some(Do::DesktopLeft)),
+            (TurnAction::Arrows, true) => Some(Some(Do::ArrowRight)),
+            (TurnAction::Arrows, false) => Some(Some(Do::ArrowLeft)),
+            (TurnAction::Scroll, true) => Some(Some(Do::ScrollRight)),
+            (TurnAction::Scroll, false) => Some(Some(Do::ScrollLeft)),
             (TurnAction::Nothing, _) => Some(None),
         }
+    }
+}
+
+/// На скільки поділок прокрутити вбік після клавіш, праворуч - додатне.
+pub fn scroll(job: Job) -> i32 {
+    match job.what {
+        Do::ScrollRight => 1,
+        Do::ScrollLeft => -1,
+        _ => 0,
     }
 }
 
@@ -178,6 +195,10 @@ pub fn strokes(job: Job) -> Vec<(u16, bool)> {
         Do::PlayPause => &[PLAY],
         Do::DesktopRight => &[CTRL_KEY, WIN_KEY, RIGHT],
         Do::DesktopLeft => &[CTRL_KEY, WIN_KEY, LEFT],
+        Do::ArrowRight => &[RIGHT],
+        Do::ArrowLeft => &[LEFT],
+        // Це робить не клавіша, див. `scroll`.
+        Do::ScrollRight | Do::ScrollLeft => &[],
         Do::Screenshot => &[WIN_KEY, SHIFT_KEY, S],
     };
     all.extend(chord.iter().map(|key| (*key, true)));
@@ -311,6 +332,10 @@ mod tests {
             Do::PlayPause,
             Do::DesktopRight,
             Do::DesktopLeft,
+            Do::ArrowRight,
+            Do::ArrowLeft,
+            Do::ScrollRight,
+            Do::ScrollLeft,
             Do::Screenshot,
         ] {
             for held in 0..=255 {
@@ -324,6 +349,31 @@ mod tests {
                 }
                 assert!(down.is_empty(), "{what:?} {held}");
             }
+        }
+    }
+
+    /// Alt + стрілка в браузері - це "назад", тож Alt має бути відпущено раніше.
+    #[test]
+    fn arrows_and_scrolling_come_without_alt() {
+        for (action, chord, notches) in [
+            (TurnAction::Arrows, &[(RIGHT, true), (RIGHT, false)][..], 0),
+            (TurnAction::Scroll, &[], 1),
+        ] {
+            let mut d = Decider::new(Wheel {
+                alt_turn: action,
+                ..Wheel::default()
+            });
+            press(&mut d, L_ALT);
+            let Verdict::Act(job) = press(&mut d, UP) else {
+                panic!()
+            };
+            let mut expected = vec![(MASK, true), (MASK, false), (L_ALT, false)];
+            expected.extend(chord);
+            assert_eq!((strokes(job), scroll(job)), (expected, notches));
+            let Verdict::Act(job) = d.key(DOWN, true, |_| false) else {
+                panic!()
+            };
+            assert_eq!(scroll(job), -notches);
         }
     }
 

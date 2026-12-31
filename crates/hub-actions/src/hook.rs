@@ -1,7 +1,7 @@
 //! Перехоплення клавіш у Windows. Окремий потік лише вирішує, ще один виконує дії: доки
 //! перехоплення не відповіло, стоїть увесь ввід системи.
 
-use crate::wheel::{Decider, Job, Verdict, is_volume, strokes};
+use crate::wheel::{Decider, Job, Verdict, is_volume, scroll, strokes};
 use hub_core::settings::Wheel;
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -117,16 +117,36 @@ fn decide(key: u16, message: u32) -> bool {
 
 fn work(inbox: &Receiver<Job>) {
     for job in inbox {
-        send(&strokes(job));
+        let mut all = inputs(&strokes(job), OURS);
+        if scroll(job) != 0 {
+            all.push(sideways(scroll(job)));
+        }
+        send(&all);
     }
 }
 
 /// Одним викликом: між цими клавішами Windows не вставить натиснутих власником.
-fn send(strokes: &[(u16, bool)]) {
-    send_as(strokes, OURS);
+fn send(all: &[INPUT]) {
+    // SAFETY: масив чинний до кінця виклику, розмір елемента правильний.
+    unsafe { SendInput(all, size_of::<INPUT>() as i32) };
 }
 
-fn send_as(strokes: &[(u16, bool)], mark: usize) {
+fn sideways(notches: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                // Від'ємне значення Windows читає з того самого поля як число зі знаком.
+                mouseData: (notches * WHEEL_DELTA as i32) as u32,
+                dwFlags: MOUSEEVENTF_HWHEEL,
+                dwExtraInfo: OURS,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn inputs(strokes: &[(u16, bool)], mark: usize) -> Vec<INPUT> {
     let input = |&(key, down): &(u16, bool)| {
         let mut flags = KEYBD_EVENT_FLAGS(0);
         // Стрілки, медіа, Win, праві Ctrl та Alt.
@@ -148,9 +168,7 @@ fn send_as(strokes: &[(u16, bool)], mark: usize) {
             },
         }
     };
-    let all: Vec<INPUT> = strokes.iter().map(input).collect();
-    // SAFETY: масив чинний до кінця виклику, розмір елемента правильний.
-    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+    strokes.iter().map(input).collect()
 }
 
 #[cfg(test)]
@@ -186,13 +204,13 @@ mod tests {
         .expect("hook");
         // SAFETY: функція без вказівників.
         let is_down = |key: u16| unsafe { GetAsyncKeyState(key.into()) } < 0;
-        send_as(&[(UP, true)], 0);
+        send(&inputs(&[(UP, true)], 0));
         let passed = is_down(UP);
-        send_as(&[(UP, false)], 0);
+        send(&inputs(&[(UP, false)], 0));
         assert!(!passed, "volume went through");
-        send_as(&[(MASK, true)], OURS);
+        send(&inputs(&[(MASK, true)], OURS));
         let ours = is_down(MASK);
-        send_as(&[(MASK, false)], OURS);
+        send(&inputs(&[(MASK, false)], OURS));
         assert!(ours, "our own key was taken");
     }
 
@@ -205,7 +223,7 @@ mod tests {
             let mut all: Vec<Duration> = (0..500)
                 .map(|_| {
                     let start = Instant::now();
-                    send(&[(MASK, true), (MASK, false)]);
+                    send(&inputs(&[(MASK, true), (MASK, false)], OURS));
                     start.elapsed() / 2
                 })
                 .collect();

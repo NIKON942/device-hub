@@ -3,7 +3,7 @@ import { Note, Row, Select, Switch, Value } from "../components/controls";
 import { type Key, useText } from "../i18n";
 import type { Setter } from "./Buds";
 
-const TURNS: TurnAction[] = ["volume", "tracks", "desktops", "nothing"];
+const TURNS: TurnAction[] = ["volume", "tracks", "desktops", "arrows", "scroll", "nothing"];
 const PRESSES: PressAction[] = ["screenshot", "mute", "playPause", "nothing"];
 const ROWS = [
   ["turn", "wheel.turn", TURNS],

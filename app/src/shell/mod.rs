@@ -477,7 +477,7 @@ impl Shell {
 
     /// Вмикає, міняє або знімає перехоплення коліщатка.
     fn arm_wheel(&self) {
-        let state = match self.hub.wheel_wanted(taskbar::fullscreen_app()) {
+        let state = match self.hub.wheel_wanted(taskbar::fullscreen_game()) {
             Err(state) => {
                 self.wheel.take();
                 state

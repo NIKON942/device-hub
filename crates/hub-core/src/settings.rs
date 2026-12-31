@@ -62,6 +62,10 @@ pub enum TurnAction {
     Volume,
     Tracks,
     Desktops,
+    /// Стрілки ліворуч і праворуч: перемотування відео.
+    Arrows,
+    /// Прокручування вбік під вказівником миші.
+    Scroll,
     Nothing,
 }
 
