@@ -71,9 +71,20 @@ All screenshots were taken with simulated devices.
 
 ## Installation
 
-There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). The build gives an installer, which lets you choose the folder and needs no administrator rights, and a single `device-hub.exe` that also runs without installing. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
+Download one of the two files from [Releases](https://github.com/NIKON942/device-hub/releases/latest). It is the same program:
 
-To remove an installed program, use Windows settings, Installed apps. Your settings stay unless you tick deleting the application data. If you ran the single file, turn off starting with Windows in its settings, quit it from the tray menu, then delete the file and the `%APPDATA%\DeviceHub` folder.
+| File | What it does |
+|---|---|
+| `DeviceHub-<version>-setup.exe` | installer: lets you choose the folder, needs no administrator rights, keeps the settings in `%APPDATA%\DeviceHub` |
+| `DeviceHub-<version>-portable.zip` | portable: unpack it anywhere you can write and start `device-hub.exe`; the settings are in the `data` folder next to it |
+
+You need Windows 11 x64 and WebView2, which Windows 11 already includes. The files are not signed, so Windows may warn you on the first start: More info, Run anyway. `SHA256SUMS.txt` next to them lets you check the download.
+
+The two copies keep separate settings and do not run at the same time: starting the second one opens the window of the first.
+
+To update, install the new version over the old one. For the portable one, quit the program and replace everything except the `data` folder.
+
+To remove an installed program, use Windows settings, Installed apps. Your settings stay unless you tick deleting the application data. For the portable one, turn off starting with Windows in its settings if you turned it on, quit it from the tray menu and delete its folder.
 
 ## Usage
 
@@ -84,7 +95,7 @@ To remove an installed program, use Windows settings, Installed apps. Your setti
 
 The keyboard can be changed over the cable and over the dongle. Connect it with the cable the first time: other keyboards use the same dongle, so until then the program does not talk to it over the dongle. Over Bluetooth the mouse and keyboard do not accept settings, only the battery level is shown.
 
-Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys, wheel actions, mouse button macros and launching, live lighting and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
+Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys, wheel actions, mouse button macros and launching, live lighting and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`, or in the `data` folder of the portable version.
 
 ### How the devices are protected
 
@@ -126,7 +137,7 @@ npm install
 npm run tauri build
 ```
 
-The program is `target/release/device-hub.exe`, the installer is in `target/release/bundle/nsis`. The first build downloads NSIS into `target`; add `-- --no-bundle` to skip the installer. For development, with the interface updating on the fly:
+The program is `target/release/device-hub.exe`, the installer is in `target/release/bundle/nsis`. The first build downloads NSIS into `target`; add `-- --no-bundle` to skip the installer. Both release files are built by `uv run --no-project --python 3.12 scripts/release.py` into `target/dist`. For development, with the interface updating on the fly:
 
 ```powershell
 npm run tauri dev
