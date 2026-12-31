@@ -88,6 +88,7 @@ pub fn text_width(text: &str, font: Font) -> f32 {
 pub enum Icon {
     Mouse,
     Buds,
+    Keyboard,
     /// Значок самої програми: для трею.
     Hub,
 }
@@ -286,6 +287,20 @@ fn outline(icon: Icon) -> Path {
                 let (from, sweep) = turn(0.5, -0.5);
                 arc(&mut p, (x(7.25), 15.2), 1.25, from, sweep);
                 p.line_to(x(8.5), 9.5);
+            }
+        }
+        Icon::Keyboard => {
+            add_rounded(&mut p, (1.8, 5.0, 16.4, 10.0), 1.8);
+            // Крапки - найкоротші лінії з круглими кінцями.
+            for (x, y, length) in [
+                (5.0, 8.0, 0.01),
+                (8.3, 8.0, 0.01),
+                (11.6, 8.0, 0.01),
+                (15.0, 8.0, 0.01),
+                (6.0, 12.0, 8.0),
+            ] {
+                p.move_to(x, y);
+                p.line_to(x + length, y);
             }
         }
         Icon::Hub => {

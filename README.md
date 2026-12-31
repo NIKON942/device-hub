@@ -56,7 +56,7 @@ Other models are not supported, even similar ones.
 ![Key assignments](docs/images/en/keys.png)
 
 **Program**
-- a taskbar block with the earbuds and mouse battery, a tray icon, low battery notifications
+- a taskbar block with the battery of each earbud, the mouse and the keyboard (over the cable only its icon, since the keyboard does not report the level then), a tray icon, low battery notifications
 - a popup where you choose the devices, their order, data and buttons; only battery levels by default
 - three light and three dark themes, chosen separately for light and dark Windows, plus your own themes with a live preview and a warning about poor contrast
 - Ukrainian and English, switched without a restart

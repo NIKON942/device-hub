@@ -43,37 +43,75 @@ fn device(snapshot: &Snapshot, device: DeviceId) -> Option<&DeviceState> {
     snapshot.devices.iter().find(|d| d.device == device)
 }
 
-/// Блок: навушники, потім миша. Пристрій без відомого заряду не показуємо.
+/// Заряд самого пристрою, кожен навушник окремо. Кейс сюди не входить.
+fn levels(state: &DeviceState, lang: Lang) -> Vec<(Cell, String)> {
+    let cells = state.battery.iter().filter(|c| c.part != Part::Case);
+    cells
+        .map(|cell| {
+            let level = percent(cell, lang);
+            let side = match cell.part {
+                Part::Left => "battery.left",
+                Part::Right => "battery.right",
+                Part::Single | Part::Case => return (*cell, level),
+            };
+            (*cell, format!("{} {level}", t(lang, side)))
+        })
+        .collect()
+}
+
+/// Через кабель клавіатура заряду не віддає: тоді видно лише, що вона під'єднана.
+fn on_cable(state: &DeviceState) -> bool {
+    state.connection == Some(Connection::Cable)
+}
+
+/// Значок пристрою та його рівні, кожен зі своїм кольором.
+type BlockItem = (Icon, Color, Vec<(String, Color)>);
+
+/// Блок: навушники, миша, клавіатура. Бездротовий пристрій без відомого заряду не показуємо.
 pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) -> Canvas {
     const PADDING: f32 = 10.0;
     const ICON: f32 = 18.0;
+    const ICON_GAP: f32 = 6.0;
+    const LEVEL_GAP: f32 = 8.0;
+    const DEVICE_GAP: f32 = 12.0;
     let lang = snapshot.settings.language;
-    let items: Vec<(Icon, String, Color)> = [
+    let items: Vec<BlockItem> = [
         (DeviceId::ENCO, Icon::Buds),
         (DeviceId::DEATHADDER, Icon::Mouse),
+        (DeviceId::S75, Icon::Keyboard),
     ]
     .into_iter()
     .filter_map(|(id, icon)| {
         let state = device(snapshot, id)?;
-        let cell = state.lowest()?;
-        let color = match state.link {
-            Link::Ready if is_low(&cell, snapshot) => palette.warn,
-            Link::Ready => palette.text,
-            // Дані старі: пристрій спить або не відповів.
-            _ => palette.muted,
+        // Дані старі: пристрій спить або не відповів.
+        let fresh = state.link == Link::Ready;
+        let color = |low: bool| match (fresh, low) {
+            (true, true) => palette.warn,
+            (true, false) => palette.text,
+            (false, _) => palette.muted,
         };
-        Some((icon, percent(&cell, lang), color))
+        if on_cable(state) {
+            return Some((icon, color(false), vec![]));
+        }
+        // Значок попереджає, якщо сідає хоч один навушник.
+        let low = is_low(&state.lowest()?, snapshot);
+        let levels = levels(state, lang).into_iter();
+        let levels = levels.map(|(cell, text)| (text, color(is_low(&cell, snapshot))));
+        Some((icon, color(low), levels.collect()))
     })
     .collect();
     let empty = t(lang, "block.empty");
     let width = if items.is_empty() {
         text_width(&empty, BLOCK) + 2.0 * PADDING
     } else {
-        let inner: f32 = items
-            .iter()
-            .map(|(_, text, _)| ICON + 6.0 + text_width(text, BLOCK))
-            .sum();
-        inner + 12.0 * (items.len() - 1) as f32 + 2.0 * PADDING
+        let one = |levels: &[(String, Color)]| -> f32 {
+            let texts: f32 = levels.iter().map(|(text, _)| text_width(text, BLOCK)).sum();
+            let gaps = levels.len().saturating_sub(1) as f32 * LEVEL_GAP;
+            let icon_gap = if levels.is_empty() { 0.0 } else { ICON_GAP };
+            ICON + icon_gap + texts + gaps
+        };
+        let inner: f32 = items.iter().map(|(_, _, levels)| one(levels)).sum();
+        inner + DEVICE_GAP * (items.len() - 1) as f32 + 2.0 * PADDING
     };
     let mut c = Canvas::new(width.ceil(), BLOCK_HEIGHT, scale);
     let back = if hover {
@@ -86,11 +124,15 @@ pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) ->
         c.text(&empty, PADDING, 0.0, BLOCK_HEIGHT, BLOCK, palette.muted);
     }
     let mut x = PADDING;
-    for (icon, text, color) in items {
+    for (icon, color, levels) in items {
         c.icon(icon, x, (BLOCK_HEIGHT - ICON) / 2.0, ICON, color);
-        x += ICON + 6.0;
-        c.text(&text, x, 0.0, BLOCK_HEIGHT, BLOCK, color);
-        x += text_width(&text, BLOCK) + 12.0;
+        x += ICON;
+        for (i, (text, color)) in levels.iter().enumerate() {
+            x += if i == 0 { ICON_GAP } else { LEVEL_GAP };
+            c.text(text, x, 0.0, BLOCK_HEIGHT, BLOCK, *color);
+            x += text_width(text, BLOCK);
+        }
+        x += DEVICE_GAP;
     }
     c
 }
@@ -102,15 +144,14 @@ pub fn summary(snapshot: &Snapshot) -> String {
         .devices
         .iter()
         .filter_map(|d| {
-            let (name, level) = (
-                t(lang, &format!("device.{}", d.kind.id())),
-                d.lowest()?.percent.to_string(),
-            );
-            Some(tf(
-                lang,
-                "tray.level",
-                &[("device", &name), ("percent", &level)],
-            ))
+            let name = t(lang, &format!("device.{}", d.kind.id()));
+            if on_cable(d) {
+                return Some(tf(lang, "tray.cable", &[("device", &name)]));
+            }
+            let levels: Vec<_> = levels(d, lang).into_iter().map(|(_, text)| text).collect();
+            let level = levels.join(" ");
+            let values = [("device", name.as_str()), ("level", level.as_str())];
+            (!levels.is_empty()).then(|| tf(lang, "tray.level", &values))
         })
         .collect();
     let name = t(lang, "app.name");
@@ -646,21 +687,47 @@ mod tests {
     }
 
     #[test]
-    fn block_shows_only_devices_with_a_level() {
-        let width = |sim| {
-            block(&snapshot(sim, Lang::Uk), 1.0, &palette("light"), false)
-                .pixels
-                .width()
-        };
-        assert!(width("mouse,buds,keyboard") > width("mouse"));
-        assert_eq!(width("mouse"), width("mouse,keyboard"));
-        assert!(width("none") > 0);
+    fn block_shows_the_keyboard_and_each_earbud() {
+        let light = palette("light");
+        let width = |s: &Snapshot| block(s, 1.0, &light, false).pixels.width();
+        let sim = |sim| width(&snapshot(sim, Lang::Uk));
+        assert!(sim("none") > 0);
+        // Кабель - самий значок, бездротова - ще й заряд, без клавіатури місця не займає.
+        let mouse = sim("mouse");
+        assert_eq!(sim("mouse,keyboard:absent"), mouse);
+        assert!(sim("mouse,keyboard") > mouse);
+        assert!(sim("mouse,keyboard:bluetooth") > sim("mouse,keyboard"));
+        // Другий навушник додає своє число, кейс - ні.
+        let mut s = snapshot("buds", Lang::Uk);
+        let both = width(&s);
+        let buds = s.devices.iter_mut().find(|d| d.device == DeviceId::ENCO);
+        let battery = &mut buds.unwrap().battery;
+        battery.retain(|c| c.part != Part::Case);
+        assert_eq!(battery.len(), 2);
+        assert_eq!(width(&s), both);
+        let buds = s.devices.iter_mut().find(|d| d.device == DeviceId::ENCO);
+        buds.unwrap().battery.pop();
+        assert!(width(&s) < both);
+    }
+
+    /// Доки заряду не прочитано, самий значок означав би кабель.
+    #[test]
+    fn a_wireless_keyboard_without_a_level_is_hidden() {
+        let mut s = snapshot("mouse,keyboard:bluetooth", Lang::Uk);
+        let id = DeviceId::S75;
+        let keyboard = s.devices.iter_mut().find(|d| d.device == id).unwrap();
+        assert_eq!(keyboard.connection, Some(Connection::Bluetooth));
+        assert!(!keyboard.battery.is_empty());
+        keyboard.battery.clear();
+        assert_eq!(summary(&s), "Device Hub: Миша 64%");
     }
 
     #[test]
     fn words_for_the_tray() {
         let uk = summary(&snapshot("mouse,buds", Lang::Uk));
-        assert_eq!(uk, "Device Hub: Миша 64%, Навушники 75%");
+        assert_eq!(uk, "Device Hub: Миша 64%, Навушники Л 80% П 75%");
+        let en = summary(&snapshot("mouse,keyboard", Lang::En));
+        assert_eq!(en, "Device Hub: Mouse 64%, Keyboard on cable");
         assert_eq!(summary(&snapshot("none", Lang::En)), "Device Hub");
     }
 
@@ -852,6 +919,8 @@ mod tests {
                     .unwrap();
             };
             save("block", block(&s, 2.0, colors, true));
+            let low = snapshot("mouse,buds:low,keyboard:bluetooth", Lang::Uk);
+            save("block-wireless", block(&low, 2.0, colors, false));
             save("card", popup(Popup::Card, &s, 2.0, colors, Some(1)));
             save(
                 "card-full",
