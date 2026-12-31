@@ -46,7 +46,7 @@ impl Port for HidPort {
             .any(|c| c.kind == DeviceKind::Keyboard)
     }
 
-    fn cable(&self) -> Result<Box<dyn Cable>, ErrorCode> {
+    fn cable(&self) -> Result<Box<dyn Cable + Send>, ErrorCode> {
         let api = api()?;
         // Команди приймає та колекція, що має звіт на 64 байти. Перевіряємо читанням.
         api.device_list()
@@ -60,7 +60,7 @@ impl Port for HidPort {
             .find_map(|mut hid| {
                 hid.receive()
                     .is_ok()
-                    .then(|| Box::new(hid) as Box<dyn Cable>)
+                    .then(|| Box::new(hid) as Box<dyn Cable + Send>)
             })
             .ok_or(ErrorCode::Io)
     }

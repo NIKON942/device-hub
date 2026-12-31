@@ -6,6 +6,7 @@
 mod copy;
 mod device;
 mod hid;
+pub mod live;
 pub mod protocol;
 mod sim;
 #[cfg(test)]

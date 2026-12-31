@@ -1,9 +1,11 @@
 //! Стан усієї програми: пристрої, налаштування, сповіщення. Про вікна тут нічого немає.
 
+use crate::live::Plan;
 use crate::system;
 use hub_core::battery::{LowBattery, LowBatteryWatch};
 use hub_core::conflicts::{self, Conflict};
 use hub_core::journal::Journal;
+use hub_core::live::{Frame, LiveMode};
 use hub_core::settings::{Settings, Store, Wheel};
 use hub_core::sim::{Mode, Scenario};
 use hub_core::worker::{Device, Pace, Worker};
@@ -83,6 +85,27 @@ pub enum WheelState {
     Simulated,
 }
 
+/// Чи йдуть зараз кадри живої підсвітки.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveState {
+    #[default]
+    Off,
+    On,
+    /// Клавіші погашено.
+    Dark,
+    /// Власник ще не бачив, чи клавіатура приймає кадри.
+    Unchecked,
+    /// Клавіатури немає або вона не на кабелі.
+    NoCable,
+    /// З клавіатурою говорить інша програма.
+    Taken,
+    /// Останній запис обірвався: клавіатура може ще чекати на його дані.
+    Unfinished,
+    /// Клавіатура перестала приймати кадри.
+    Failed,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -102,6 +125,7 @@ pub struct Snapshot {
     pub ringing: bool,
     /// Скільки відсотків картинки вже на екрані клавіатури.
     pub progress: BTreeMap<DeviceId, u8>,
+    pub live_state: LiveState,
 }
 
 struct Inner {
@@ -126,6 +150,7 @@ struct Inner {
     /// Власник просить відключити, але спершу має стихнути звук.
     leaving: bool,
     progress: BTreeMap<DeviceId, u8>,
+    live_state: LiveState,
 }
 
 impl Inner {
@@ -168,6 +193,7 @@ impl Hub {
             stops_left: 0,
             leaving: false,
             progress: BTreeMap::new(),
+            live_state: LiveState::default(),
         };
         Self {
             mode,
@@ -292,6 +318,7 @@ impl Hub {
             autohotkey: inner.autohotkey,
             ringing: inner.ringing(),
             progress: inner.progress.clone(),
+            live_state: inner.live_state,
         }
     }
 
@@ -789,6 +816,55 @@ impl Hub {
         }
     }
 
+    /// Що зараз має показувати жива підсвітка. `locked` - комп'ютер заблоковано, `unlit` - монітор
+    /// згас.
+    pub fn live_wanted(&self, locked: bool, unlit: bool) -> Result<Plan, LiveState> {
+        const KEYBOARD: DeviceId = DeviceId::S75;
+        let inner = self.inner();
+        let live = inner.settings.live;
+        let plan = if (locked && live.dark_locked) || (unlit && live.dark_display) {
+            Plan::Dark
+        } else if live.mode != LiveMode::Off {
+            Plan::Show(live)
+        } else {
+            return Err(LiveState::Off);
+        };
+        let state = &inner.devices[&KEYBOARD];
+        let consents = inner.settings.consents.get(&KEYBOARD);
+        if !consents.is_some_and(|c| c.main.contains(&WriteKind::KeyboardLive)) {
+            Err(LiveState::Unchecked)
+        } else if (state.link, state.connection) != (Link::Ready, Some(Connection::Cable)) {
+            Err(LiveState::NoCable)
+        } else if inner.conflicts.iter().any(|c| c.kind == KEYBOARD.kind) {
+            Err(LiveState::Taken)
+        } else if matches!(&state.details, Some(Details::Keyboard(k)) if k.unsure.iter().any(|w| *w != WriteKind::KeyboardScreen))
+        {
+            Err(LiveState::Unfinished)
+        } else {
+            Ok(plan)
+        }
+    }
+
+    /// Починає спочатку: старі невдачі вже не рахуються.
+    pub fn live_anew(&self) {
+        if let Some(w) = self.workers.get().and_then(|w| w.get(&DeviceId::S75)) {
+            w.live_anew();
+        }
+    }
+
+    /// Повертає, скільки кадрів поспіль не вийшло.
+    pub fn live_frame(&self, frame: Frame) -> u32 {
+        let workers = self.workers.get();
+        let worker = workers.and_then(|w| w.get(&DeviceId::S75));
+        worker.map_or(0, |w| w.live(frame))
+    }
+
+    pub fn set_live_state(&self, state: LiveState) {
+        if std::mem::replace(&mut self.inner().live_state, state) != state {
+            self.emit(Event::Changed);
+        }
+    }
+
     pub fn set_wheel_state(&self, state: WheelState) {
         if std::mem::replace(&mut self.inner().wheel_state, state) != state {
             self.emit(Event::Changed);
@@ -878,6 +954,40 @@ mod tests {
         hub.set_scenario(KEYBOARD, Scenario::Absent);
         wait(&hub, "absent", |s| link(s, KEYBOARD) == Link::Absent);
         assert_eq!(hub.wheel_wanted(false), Err(WheelState::NoKeyboard));
+    }
+
+    #[test]
+    fn live_lighting_needs_a_test_and_the_cable() {
+        const KEYBOARD: DeviceId = DeviceId::S75;
+        let (hub, _rx) = hub("live", "keyboard");
+        wait(&hub, "ready", |s| link(s, KEYBOARD) == Link::Ready);
+        assert_eq!(hub.live_wanted(true, true), Err(LiveState::Off));
+        let patch = json!({"live": {"mode": "music", "darkLocked": true, "speed": 99}});
+        hub.patch(patch.as_object().unwrap().clone()).unwrap();
+        assert_eq!(hub.settings().live.speed, 5);
+        assert_eq!(hub.live_wanted(false, false), Err(LiveState::Unchecked));
+        // Перша перевірка питає, а вдала запам'ятовується.
+        let asked = hub.apply(KEYBOARD, Change::LiveTry, false);
+        assert_eq!(asked, Err(CONSENT));
+        hub.apply(KEYBOARD, Change::LiveTry, true).unwrap();
+        wait(
+            &hub,
+            "tested",
+            |s| matches!(s.writes.get(&KEYBOARD), Some(w) if w.state == WriteState::Applied),
+        );
+        assert!(matches!(hub.live_wanted(false, false), Ok(Plan::Show(_))));
+        assert_eq!(hub.live_wanted(true, false), Ok(Plan::Dark));
+        // Гасити з монітором власник не просив.
+        assert!(matches!(hub.live_wanted(false, true), Ok(Plan::Show(_))));
+        assert_eq!(hub.live_frame(dev_aula::live::dark()), 0);
+        // Через донгл жива підсвітка не працює.
+        hub.set_scenario(KEYBOARD, Scenario::Low);
+        wait(&hub, "dongle", |s| {
+            s.devices
+                .iter()
+                .any(|d| d.connection == Some(Connection::Dongle))
+        });
+        assert_eq!(hub.live_wanted(true, false), Err(LiveState::NoCable));
     }
 
     #[test]

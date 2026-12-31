@@ -1,12 +1,14 @@
 //! Порядок обміну з клавіатурою: що й коли надсилати, коли зупинитися.
 
 use crate::copy::Copy;
+use crate::live;
 use crate::protocol::{
     self, BLOCK, END, Frame, Glowing, Packet, READ_COLORS, Session, Stored, Write,
 };
 use crate::{CABLE, DONGLES};
 use hub_core::bluetooth::Nearby;
 use hub_core::journal::{Access, Journal};
+use hub_core::live::Frame as Lights;
 use hub_core::worker::{Device, Written};
 use hub_core::{
     Cell, Change, Connection, Details, DeviceId, ErrorCode, Glow, KeyAction, KeyBind, KeyColor,
@@ -14,7 +16,7 @@ use hub_core::{
     Reading, WriteKind,
 };
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub trait Port: Send {
     /// Чи запущено програму, що говорить із клавіатурою. Наша команда посеред її запису могла б
     /// завершити його раніше часу, тому тоді мовчимо зовсім.
     fn is_taken(&self) -> bool;
-    fn cable(&self) -> Result<Box<dyn Cable>, ErrorCode>;
+    fn cable(&self) -> Result<Box<dyn Cable + Send>, ErrorCode>;
     /// Окремий канал екрана: лише кабель. Відкриття нічого не надсилає.
     fn screen(&self) -> Result<Box<dyn Screen>, ErrorCode>;
     /// Канал донгла, на якому клавіатура відповіла на цей запит читання, і сама відповідь.
@@ -73,6 +75,14 @@ pub struct Pace {
     mode: Duration,
     /// Через стільки тиші клавіатура сама кидає обірваний запис екрана: 2 секунди (розбір 1.03).
     abandon: Duration,
+    /// Довкола відповідей живої підсвітки, між її пакетами й перед повтором.
+    live: Duration,
+    packet: Duration,
+    busy: Duration,
+    /// Скільки після живого кадру не писати в пам'ять. Команди запису стирають сторінку одразу, а
+    /// позначка живого режиму (лічильник `0x32` у розборі 1.03, одиниці невідомі) могла б відвести
+    /// їхні дані в кольори. Беремо найдовше можливе, із запасом.
+    lit: Duration,
 }
 
 impl Pace {
@@ -84,6 +94,17 @@ impl Pace {
         frame: Duration::from_millis(2),
         mode: Duration::from_millis(50),
         abandon: Duration::from_millis(2200),
+        live: Duration::from_millis(5),
+        packet: Duration::from_millis(2),
+        busy: Duration::from_millis(20),
+        lit: Duration::from_millis(5200),
+    };
+    /// Без пауз, крім тих, які тест вимірює.
+    #[cfg(test)]
+    pub const TIMED: Pace = Pace {
+        abandon: Duration::from_millis(60),
+        lit: Duration::from_millis(120),
+        ..Pace::NONE
     };
     pub const NONE: Pace = Pace {
         write: Duration::ZERO,
@@ -93,6 +114,10 @@ impl Pace {
         frame: Duration::ZERO,
         mode: Duration::ZERO,
         abandon: Duration::ZERO,
+        live: Duration::ZERO,
+        packet: Duration::ZERO,
+        busy: Duration::ZERO,
+        lit: Duration::ZERO,
     };
 }
 
@@ -131,6 +156,16 @@ pub struct Keyboard {
     connection: Option<Connection>,
     /// Скільки відсотків картинки вже на екрані. `None` - нічого не записується.
     progress: Box<dyn Fn(Option<u8>) + Send>,
+    /// Канал, яким ідуть кадри живої підсвітки: відкривати його щоразу надто довго.
+    stream: Option<Box<dyn Cable + Send>>,
+    /// Коли востаннє перевіряли, чи клавіатуру не взяла інша програма.
+    looked: Option<Instant>,
+    /// Коли надіслано останній живий кадр.
+    lit: Option<Instant>,
+    /// Коли кадр обірвався: доти, доки клавіатура його не забуде, їй нічого не надсилаємо.
+    stray: Option<Instant>,
+    /// Скільки разів поспіль на кадр відповіли "зайнята".
+    refused: u32,
 }
 
 /// Чому запис не вдався і чи встигла клавіатура почати його.
@@ -162,6 +197,11 @@ impl Keyboard {
             radio_firmware: None,
             connection: None,
             progress: Box::new(|_| {}),
+            stream: None,
+            looked: None,
+            lit: None,
+            stray: None,
+            refused: 0,
         }
     }
 
@@ -652,6 +692,146 @@ impl Keyboard {
         }
     }
 
+    /// Скільки ще клавіатура може пам'ятати обірваний кадр.
+    fn stray_left(&self) -> Duration {
+        let left = |at: Instant| self.pace.abandon.saturating_sub(at.elapsed());
+        self.stray.map_or(Duration::ZERO, left)
+    }
+
+    /// Чекає, доки після живих кадрів можна писати в пам'ять.
+    fn settle_live(&mut self) {
+        self.stream = None;
+        let lit = |at: Instant| self.pace.lit.saturating_sub(at.elapsed());
+        let left = self.lit.map_or(Duration::ZERO, lit);
+        sleep(left.max(self.stray_left()));
+        (self.lit, self.stray) = (None, None);
+    }
+
+    /// Дві секунди веселки: якщо клавіатура її показала, кадри працюють.
+    fn try_live(&mut self) -> Result<Written, ErrorCode> {
+        const FRAMES: usize = 50;
+        sleep(self.stray_left());
+        self.stray = None;
+        let mut shown = 0;
+        for i in 0..FRAMES {
+            let time = i as f32 / 8.0;
+            let frame = live::animation(hub_core::live::Animation::Wave, [0; 3], time, 1.0);
+            shown += usize::from(self.show_frame(&frame, i == 0)?);
+        }
+        // Поодинокі пропуски буває, але більшість кадрів має дійти.
+        if shown * 2 < FRAMES {
+            return Err(ErrorCode::Refused);
+        }
+        Ok(Written {
+            details: Some(self.details()),
+            wrote: true,
+        })
+    }
+
+    /// Один кадр живої підсвітки. Лише оперативна пам'ять: за розбором, коли кадри припиняються,
+    /// клавіатура сама повертає збережене (на 1.10 ще не бачили).
+    /// `false` - кадр пропущено.
+    fn show_frame(&mut self, frame: &Lights, first: bool) -> Result<bool, ErrorCode> {
+        // Чужа програма могла щойно почати свій запис.
+        const TAKEN: Duration = Duration::from_millis(500);
+        /// Стільки відмов поспіль уже не випадковість: клавіатура застрягла посеред чогось.
+        const REFUSED: u32 = 30;
+        let packets = protocol::live(frame)?;
+        if self.connection != Some(Connection::Cable) {
+            return Err(ErrorCode::OnlyCable);
+        }
+        // Після обірваного запису клавіатура ще може чекати на його дані.
+        if self.quiet || self.is_broken() {
+            return Err(ErrorCode::Unfinished);
+        }
+        if !self.stray_left().is_zero() {
+            return Ok(false);
+        }
+        if self.looked.is_none_or(|at| at.elapsed() > TAKEN) {
+            if self.port.is_taken() {
+                self.stream = None;
+                return Err(ErrorCode::Conflict);
+            }
+            self.looked = Some(Instant::now());
+        }
+        let mut cable = match self.stream.take() {
+            Some(cable) => cable,
+            None => self.port.cable()?,
+        };
+        self.lit = Some(Instant::now());
+        let mut step = "start";
+        let mut shown = self.stream_frame(cable.as_mut(), &packets, first, &mut step);
+        self.lit = Some(Instant::now());
+        self.refused = match shown {
+            Ok(false) => self.refused + 1,
+            _ => 0,
+        };
+        if self.refused >= REFUSED {
+            self.refused = 0;
+            shown = Err(ErrorCode::Refused);
+        }
+        match shown {
+            Ok(_) => self.stream = Some(cable),
+            Err(error) => {
+                self.log(
+                    Access::Reply,
+                    format!("live {step}: {}", error.code()).as_bytes(),
+                );
+                self.stray = Some(Instant::now());
+            }
+        }
+        shown
+    }
+
+    /// `first` - записати обмін у журнал: якщо перша перевірка не вдасться, причину видно там.
+    fn stream_frame(
+        &self,
+        cable: &mut dyn Cable,
+        packets: &[Packet],
+        first: bool,
+        step: &mut &str,
+    ) -> Result<bool, ErrorCode> {
+        let log = |access, bytes: &[u8]| {
+            if first {
+                self.log(access, bytes);
+            }
+        };
+        let start = protocol::command(protocol::LIVE, protocol::LIVE_PACKETS);
+        let mut reply = [0; 64];
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                sleep(self.pace.busy);
+            }
+            log(Access::Write, &start);
+            cable.send(&start)?;
+            sleep(self.pace.live);
+            reply = cable.receive()?;
+            log(Access::Reply, &reply);
+            if reply[1] != protocol::LIVE || reply[3] != BUSY {
+                break;
+            }
+        }
+        match (reply[1], reply[3]) {
+            (protocol::LIVE, ACCEPTED) => {}
+            (protocol::LIVE, BUSY) => return Ok(false),
+            _ => return Err(ErrorCode::BadReply),
+        }
+        *step = "data";
+        log(Access::Write, &packets[0]);
+        for packet in packets {
+            cable.send(packet)?;
+            sleep(self.pace.packet);
+        }
+        sleep(self.pace.live);
+        // Без цього читання кадр не з'явиться. Саму відповідь офіційний драйвер теж не розбирає.
+        *step = "end";
+        cable.send(&protocol::command(END, 0))?;
+        sleep(self.pace.live);
+        let reply = cable.receive()?;
+        log(Access::Reply, &reply);
+        Ok(true)
+    }
+
     /// Лише кабелем: кожен крок звіряється читанням, а невдалий зупиняє решту. Однакове не пишеться.
     fn reset(&mut self) -> Result<Written, ErrorCode> {
         if self.now()? != Connection::Cable {
@@ -732,8 +912,12 @@ impl Keyboard {
         if self.quiet || self.is_broken() || self.port.is_taken() {
             return;
         }
+        sleep(self.stray_left());
+        self.stray = None;
+        // Одразу після живого кадру там він, а не збережене.
+        let lit = self.lit.is_some_and(|at| at.elapsed() < self.pace.lit);
         // Доки не вдасться, а потім уже ні: це вигляд до запису, а не живий.
-        if self.shown.is_empty() {
+        if self.shown.is_empty() && !lit {
             self.shown = self.read_colors().unwrap_or_default();
         }
         if self.fresh && self.copy.now.options_raw.is_none() && self.option_tries > 0 {
@@ -1050,7 +1234,12 @@ impl Device for Keyboard {
         DeviceId::S75
     }
 
+    fn live(&mut self, frame: &Lights) -> Result<bool, ErrorCode> {
+        self.show_frame(frame, false)
+    }
+
     fn read(&mut self) -> Result<Reading, ErrorCode> {
+        self.stream = None;
         let all = self.port.list()?;
         let cable = all.iter().find(|d| d.id == CABLE);
         let dongle = || all.iter().find(|d| DONGLES.contains(&d.id));
@@ -1103,6 +1292,12 @@ impl Device for Keyboard {
 
     fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
         change.check()?;
+        self.stream = None;
+        self.looked = None;
+        if *change == Change::LiveTry {
+            return self.try_live();
+        }
+        self.settle_live();
         if *change == Change::ResetKeyboard {
             return self.reset();
         }

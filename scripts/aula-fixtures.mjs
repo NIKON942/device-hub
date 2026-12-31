@@ -159,6 +159,17 @@ async function screen(delays) {
   if (packets.length !== 3 || !packets[0].startsWith("0418") || !packets[2].startsWith("0402")) throw new Error(packets.join());
   return { delays, header: packets[1], size: image.length, head: hex(image.subarray(0, 512)), sum: image.reduce((s, b) => (Math.imul(s, 31) + b) >>> 0, 0), chunks: chunks.length };
 }
+async function live() {
+  const packets = [];
+  const main = {
+    exclusive: (run) => run(),
+    sendFeature: async (_id, bytes) => void packets.push(hex(bytes)),
+    getFeature: async () => Buffer.from([0, ...Buffer.from(packets.at(-1), "hex").subarray(0, 3), 1, ...new Uint8Array(60)]),
+  };
+  const driver = new Aula04Driver(S75PRO, { main, screenCandidates: [] }, { log() {} });
+  await driver.setLiveLight(Object.fromEntries(S75PRO.layout.map((k, i) => [k.code, [i, 255 - i, 7]])));
+  return packets;
+}
 const toolkitMacros = (list) =>
   list.map((m) => ({
     steps: m.steps.map((s) => (s.type === "pause" ? { kind: "delay", ms: s.ms } : { kind: EVENTS[s.type], code: s.key ?? s.button })),
@@ -178,6 +189,7 @@ const fixtures = {
   macros: await all(macros, (d, m) => d.setMacros(toolkitMacros(m))),
   options: await all(options, (d, o) => d.setSettings(toolkitOptions(o))),
   clock: await all(clock, (d, t) => at(t, () => d.syncTime())),
+  live: await live(),
   screen: [await screen([510]), await screen([32, 100, 333]), await screen(Array(140).fill(40))],
   readColors: hex(P.command(P.OP.USER_LIGHT_READ, 0, P.BLOCK / 64)),
   end: hex(P.command(P.OP.END)),

@@ -199,7 +199,7 @@ export type Change =
   | { type: "macros"; macros: Macro[] }
   | { type: "screen"; picture: Picture; again: boolean }
   | ({ type: "keyboardOptions" } & KeyboardOptions)
-  | { type: "keyboardClock" | "resetKeyboard" }
+  | { type: "keyboardClock" | "resetKeyboard" | "liveTry" }
   | { type: "connect" | "disconnect" | "takeSound" };
 
 /** Тип команди запису. Дії Windows його не мають: пристрою вони нічого не пишуть. */
@@ -224,6 +224,7 @@ export const WRITE_KINDS = {
   keyboardClock: "keyboardClock",
   resetKeyboard: "keyboardReset",
   screen: "keyboardScreen",
+  liveTry: "keyboardLive",
 } as const;
 export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS] | "keyboardBase" | "keyboardFn";
 
@@ -285,6 +286,19 @@ export function consentsOf(settings: Settings, { device, kind, connection }: Dev
   return settings.consents[device]?.[kind === "keyboard" && connection === "dongle" ? "dongle" : "main"] ?? [];
 }
 
+/** Жива підсвітка клавіатури. */
+export interface Live {
+  mode: "off" | "music" | "animation";
+  scheme: "traffic" | "rainbow" | "gradient" | "cycle" | "color" | "pulse";
+  animation: "wave" | "breathe" | "ripple" | "rain" | "stars";
+  color: [number, number, number];
+  brightness: number;
+  speed: number;
+  sensitivity: number;
+  darkLocked: boolean;
+  darkDisplay: boolean;
+}
+
 export interface Settings {
   /** `system` або назва однієї теми. */
   theme: string;
@@ -303,6 +317,7 @@ export interface Settings {
   consents: Partial<Record<DeviceId, Consents>>;
   hotkeys: { connect: Combo | null; noise: Combo | null };
   wheel: Wheel;
+  live: Live;
   /** Порожній список програма замінює типовим. */
   popup: PopupDevice[];
 }
@@ -323,6 +338,7 @@ export interface Snapshot {
   ringing: boolean;
   /** Скільки відсотків картинки вже на екрані клавіатури. */
   progress: Partial<Record<DeviceId, number>>;
+  liveState: "off" | "on" | "dark" | "unchecked" | "noCable" | "taken" | "unfinished" | "failed";
 }
 
 export interface Api {

@@ -83,9 +83,9 @@ export function Tabs<T extends string>(p: { value: T; options: Choice<T>[]; onCh
   );
 }
 
-export function Select<T extends string>(p: { label: string; value: T; options: Choice<T>[]; onChange(v: T): void }) {
+export function Select<T extends string>(p: { label: string; value: T; options: Choice<T>[]; disabled?: boolean; onChange(v: T): void }) {
   return (
-    <select className="key" aria-label={p.label} value={p.value} onChange={(e) => p.onChange(e.target.value as T)}>
+    <select className="key" aria-label={p.label} value={p.value} disabled={p.disabled} onChange={(e) => p.onChange(e.target.value as T)}>
       {p.options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
@@ -104,17 +104,17 @@ export function Switch(p: { label: string; on: boolean; disabled?: boolean; onCh
 }
 
 /** Від 0 до `max`. Лише змінює чернетку: у пристрій значення йде окремою кнопкою. */
-export function Range(p: { label: string; max: number; value: number; disabled?: boolean; onChange(v: number): void }) {
+export function Range(p: { label: string; min?: number; max: number; value: number; disabled?: boolean; onChange(v: number): void }) {
   return (
     <span className="range">
       <input
         type="range"
-        min={0}
+        min={p.min ?? 0}
         max={p.max}
         value={p.value}
         disabled={p.disabled}
         aria-label={p.label}
-        style={{ "--at": `${(p.value / p.max) * 100}%` } as CSSProperties}
+        style={{ "--at": `${((p.value - (p.min ?? 0)) / (p.max - (p.min ?? 0))) * 100}%` } as CSSProperties}
         onChange={(e) => p.onChange(e.target.valueAsNumber)}
       />
       <output>{p.value}</output>

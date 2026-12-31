@@ -633,6 +633,7 @@ mod tests {
             autohotkey: false,
             ringing: false,
             progress: Default::default(),
+            live_state: Default::default(),
         }
     }
 

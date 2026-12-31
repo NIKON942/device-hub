@@ -4,6 +4,7 @@
 //! натискає замість них інші.
 
 mod hook;
+pub mod sound;
 pub mod wheel;
 
 pub use hook::Hook;

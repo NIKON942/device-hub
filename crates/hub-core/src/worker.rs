@@ -1,14 +1,16 @@
 //! Один потік на пристрій. Він єдиний звертається до пристрою, тому дві команди водночас неможливі.
 
+use crate::live::Frame;
 use crate::{
     Change, Connection, Details, DeviceId, DeviceState, ErrorCode, Link, Reading, unix_now,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub trait Device: Send {
     fn id(&self) -> DeviceId;
@@ -16,6 +18,10 @@ pub trait Device: Send {
     fn read(&mut self) -> Result<Reading, ErrorCode>;
     /// Одна зміна: прочитати поточне, записати, якщо воно інше, перечитати й порівняти.
     fn write(&mut self, _change: &Change) -> Result<Written, ErrorCode> {
+        Err(ErrorCode::NotSupported)
+    }
+    /// Кадр живої підсвітки, у пам'ять не пишеться. `false` - пристрій зайнятий, кадр пропущено.
+    fn live(&mut self, _frame: &Frame) -> Result<bool, ErrorCode> {
         Err(ErrorCode::NotSupported)
     }
 }
@@ -84,10 +90,21 @@ type Done = Box<dyn FnOnce(Result<bool, ErrorCode>) + Send>;
 enum Command {
     Refresh,
     Change(Change, Option<Connection>, Option<Box<Details>>, Done),
+    /// Кадр лежить у `Live`.
+    Frame,
     Stop,
 }
 
+/// Найновіший кадр живої підсвітки. Старіший, якого ще не надіслано, вже нікому не потрібен.
+#[derive(Default)]
+struct Live {
+    frame: Mutex<Option<Frame>>,
+    /// Скільки кадрів поспіль не вийшло.
+    failures: AtomicU32,
+}
+
 pub struct Worker {
+    live: Arc<Live>,
     commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
 }
@@ -100,12 +117,15 @@ impl Worker {
         mut report: impl FnMut(DeviceState) + Send + 'static,
     ) -> Self {
         let (commands, inbox) = channel();
+        let live = Arc::new(Live::default());
+        let shown = live.clone();
         let body = move || {
             let mut state = DeviceState::new(device.id());
             let mut again = AGAIN;
             let mut queue = VecDeque::new();
             loop {
                 let result = read(device.as_mut());
+                let checked = Instant::now();
                 let before = state.clone();
                 state.apply(result, unix_now());
                 if state != before {
@@ -113,10 +133,29 @@ impl Worker {
                 }
                 loop {
                     let settling = again > 0 && state.link != Link::Ready;
-                    match wait(&inbox, &mut queue, state.link, settling, pace) {
+                    match wait(&inbox, &mut queue, state.link, settling, pace, checked) {
                         Wake::Stop => return,
                         Wake::Event => again = AGAIN,
                         Wake::Time => again = if settling { again - 1 } else { 0 },
+                        Wake::Frame => {
+                            let frame = shown
+                                .frame
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .take();
+                            // Стан від кадру не змінюється, тож і перечитувати нічого.
+                            if let Some(frame) = frame.filter(|_| state.link == Link::Ready) {
+                                match alone(device.as_mut(), |d| d.live(&frame)) {
+                                    Ok(true) => shown.failures.store(0, Ordering::Relaxed),
+                                    // Пропущений нічого не доводить.
+                                    Ok(false) => {}
+                                    Err(_) => {
+                                        shown.failures.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         Wake::Change(change, over, seen, done) => {
                             // Поки зміна чекала, пристрій могли перемкнути: згоди на це не було.
                             let moved = over.is_some() && state.connection != over;
@@ -151,6 +190,7 @@ impl Worker {
         };
         let thread = std::thread::spawn(body);
         Self {
+            live,
             commands,
             thread: Some(thread),
         }
@@ -159,6 +199,25 @@ impl Worker {
     /// Перечитати зараз. Кілька прохань підряд дають одне читання.
     pub fn refresh(&self) {
         let _ = self.commands.send(Command::Refresh);
+    }
+
+    /// Нова спроба: старі невдачі вже не рахуються.
+    pub fn live_anew(&self) {
+        self.live.failures.store(0, Ordering::Relaxed);
+    }
+
+    /// Показує кадр, щойно пристрій вільний. Повертає, скільки кадрів поспіль не вийшло.
+    pub fn live(&self, frame: Frame) -> u32 {
+        let mut slot = self
+            .live
+            .frame
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Попередній ще чекає - отже, і прохання про нього вже в черзі.
+        if slot.replace(frame).is_none() {
+            let _ = self.commands.send(Command::Frame);
+        }
+        self.live.failures.load(Ordering::Relaxed)
     }
 
     /// Стає в чергу. `done` викликається з потоку пристрою один раз, коли зміну підтверджено або
@@ -184,6 +243,7 @@ impl Worker {
 enum Wake {
     Event,
     Change(Change, Option<Connection>, Option<Box<Details>>, Done),
+    Frame,
     Time,
     Stop,
 }
@@ -195,12 +255,17 @@ fn wait(
     link: Link,
     settling: bool,
     pace: Pace,
+    checked: Instant,
 ) -> Wake {
     let first = match link {
         _ if !queue.is_empty() => queue.pop_front().ok_or(RecvTimeoutError::Timeout),
         _ if settling => inbox.recv_timeout(pace.settle),
         Link::Absent => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        Link::Ready => inbox.recv_timeout(pace.ready),
+        Link::Ready => {
+            // Відлік від перевірки: інакше живі кадри відкладали б її без кінця.
+            let left = pace.ready.saturating_sub(checked.elapsed());
+            inbox.recv_timeout(left)
+        }
         _ => inbox.recv_timeout(pace.retry),
     };
     match first {
@@ -214,6 +279,7 @@ fn wait(
             queue.retain(|c| !matches!(c, Command::Refresh));
             Wake::Event
         }
+        Ok(Command::Frame) => Wake::Frame,
         Ok(Command::Change(change, over, seen, done)) => Wake::Change(change, over, seen, done),
     }
 }
@@ -251,6 +317,13 @@ mod tests {
                 }
             };
             next.expect("scripted panic")
+        }
+        /// Червоний кадр не вдається.
+        fn live(&mut self, frame: &Frame) -> Result<bool, ErrorCode> {
+            if frame[0].color[0] == 255 {
+                return Err(ErrorCode::Io);
+            }
+            Ok(true)
         }
         /// Вдається лише частота: решта змін - відмова.
         fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
@@ -337,6 +410,36 @@ mod tests {
         let (_w, rx) = run(vec![absent(), absent(), Some(Ok(reading(5)))], pace);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Absent);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
+    }
+
+    /// Кадри не перечитують пристрій, не стають у чергу один за одним і рахують невдачі поспіль.
+    #[test]
+    fn live_frames_replace_each_other() {
+        let (w, rx) = run(vec![Some(Ok(reading(5)))], NEVER);
+        assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
+        let frame = |red| {
+            let color = [red, 0, 0];
+            vec![crate::KeyColor { key: 4, color }]
+        };
+        let until = |red, wanted: fn(u32) -> bool| {
+            let start = std::time::Instant::now();
+            while !wanted(w.live(frame(red))) {
+                assert!(start.elapsed() < LONG);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        until(255, |failures| failures >= 10);
+        until(0, |failures| failures == 0);
+        until(255, |failures| failures > 0);
+        for _ in 0..1000 {
+            w.live(frame(0));
+        }
+        // Після всіх кадрів зміна йде одразу.
+        let (tx, results) = channel();
+        let change = Change::Polling { hz: 500 };
+        w.change(change, None, None, move |r| tx.send(r).unwrap());
+        assert_eq!(results.recv_timeout(LONG).unwrap(), Ok(true));
+        w.live_anew();
     }
 
     /// Згода була для одного з'єднання, а поки зміна чекала, пристрій перейшов на інше.

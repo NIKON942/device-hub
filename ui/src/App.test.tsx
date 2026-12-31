@@ -689,6 +689,27 @@ test("власні кольори не губить чернетку ефект�
   expect(screen.getByText(uk["effect.7"]).getAttribute("aria-pressed")).toBe("true");
 });
 
+test("жива підсвітка: спершу перевірка, потім усе застосовується одразу", async () => {
+  const api = await start();
+  const apply = vi.spyOn(api, "apply");
+  const settings = vi.spyOn(api, "changeSettings");
+  go(uk["device.keyboard"]);
+  tab(uk["tab.live"]);
+  expect(screen.getByRole("button", { name: uk["live.mode.music"] }).matches(":disabled")).toBe(true);
+  fireEvent.click(screen.getByText(uk["live.try"]));
+  expect((await screen.findByRole("alertdialog")).textContent).toContain("У пам'ять нічого не пишеться");
+  fireEvent.click(screen.getByText(uk["consent.write"]));
+  await waitFor(() => expect(screen.queryByText(uk["live.try"])).toBeNull());
+  expect(apply.mock.calls.at(-1)!.slice(1, 3)).toEqual([{ type: "liveTry" }, true]);
+  fireEvent.click(screen.getByRole("button", { name: uk["live.mode.music"] }));
+  expect(settings.mock.calls.at(-1)![0]).toMatchObject({ live: { mode: "music" } });
+  await waitFor(() => expect(screen.getByLabelText(uk["live.sensitivity"])).toBeTruthy());
+  choose(uk["live.scheme"], uk["live.scheme.pulse"]);
+  expect(settings.mock.calls.at(-1)![0]).toMatchObject({ live: { mode: "music", scheme: "pulse" } });
+  fireEvent.click(screen.getByRole("switch", { name: uk["live.darkLocked"] }));
+  expect(settings.mock.calls.at(-1)![0]).toMatchObject({ live: { darkLocked: true } });
+});
+
 test("екран: час ставить кнопка, а без файлу записувати нічого", async () => {
   const apply = await keyboard("keyboardClock", "keyboardScreen");
   tab(uk["tab.screen"]);

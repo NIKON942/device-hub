@@ -26,6 +26,10 @@ struct Bench {
 }
 
 fn bench(name: &str) -> Bench {
+    bench_at(name, Pace::NONE)
+}
+
+fn bench_at(name: &str, pace: Pace) -> Bench {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/test-keyboard")
         .join(name);
@@ -34,7 +38,7 @@ fn bench(name: &str) -> Bench {
     let port = SimPort::new(handle.clone());
     let (memory, journal) = (port.memory(), Journal::default());
     let copy = Copy::new(Some(&folder), DeviceId::S75);
-    let keyboard = Keyboard::new(Box::new(port), journal.clone(), false, copy, Pace::NONE);
+    let keyboard = Keyboard::new(Box::new(port), journal.clone(), false, copy, pace);
     Bench {
         keyboard,
         memory,
@@ -434,7 +438,7 @@ impl Port for Fake {
     fn is_taken(&self) -> bool {
         self.taken
     }
-    fn cable(&self) -> Result<Box<dyn Cable>, ErrorCode> {
+    fn cable(&self) -> Result<Box<dyn Cable + Send>, ErrorCode> {
         assert!(!self.taken);
         Err(ErrorCode::Io)
     }
@@ -1265,4 +1269,101 @@ fn a_broken_picture_blocks_nothing_else() {
     let mut b = bench("screen-vague");
     lock(&b.memory).vague_end = true;
     assert!(b.keyboard.write(&picture(1, 9)).unwrap().wrote);
+}
+
+#[test]
+fn live_frames_never_reach_the_memory() {
+    let mut b = bench("live");
+    let frame = crate::live::dark();
+    // Доки клавіатури не впізнано, мовчимо.
+    assert_eq!(b.keyboard.live(&frame), Err(ErrorCode::OnlyCable));
+    b.details();
+    for _ in 0..30 {
+        assert_eq!(b.keyboard.live(&frame), Ok(true));
+    }
+    assert_eq!(lock(&b.memory).live_frames, 30);
+    assert_eq!(b.flash_writes(), 0);
+    // Зайнята: два повтори, тоді кадр пропускається.
+    lock(&b.memory).busy_live = 2;
+    assert_eq!(b.keyboard.live(&frame), Ok(true));
+    lock(&b.memory).busy_live = 3;
+    assert_eq!(b.keyboard.live(&frame), Ok(false));
+    // Між кадрами налаштування пишуться й читаються, як завжди.
+    b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap();
+    assert_eq!(b.keyboard.live(&frame), Ok(true));
+    assert!(b.details().unsure.is_empty());
+    assert!(b.keyboard.write(&Change::LiveTry).unwrap().wrote);
+    assert_eq!(b.flash_writes(), 1);
+    b.handle.set(Scenario::Low);
+    b.details();
+    assert_eq!(b.keyboard.live(&frame), Err(ErrorCode::OnlyCable));
+    let result = b.keyboard.write(&Change::LiveTry);
+    assert_eq!(result, Err(ErrorCode::OnlyCable));
+}
+
+/// Клавіатура, яка пам'ятає обірване до тиші, а після живого кадру пише дані не туди.
+fn strict(name: &str) -> Bench {
+    let mut b = bench_at(name, Pace::TIMED);
+    b.details();
+    let mut memory = lock(&b.memory);
+    memory.watchdog = Some(std::time::Duration::from_millis(40));
+    memory.lamp = std::time::Duration::from_millis(100);
+    drop(memory);
+    b
+}
+
+#[test]
+fn a_write_waits_until_live_light_is_over() {
+    let mut b = strict("live-then-write");
+    assert_eq!(b.keyboard.live(&crate::live::dark()), Ok(true));
+    assert!(b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap().wrote);
+    assert!(b.details().unsure.is_empty());
+}
+
+/// Обрив на кожному кроці: `20`, вісім пакетів, `02`.
+#[test]
+fn a_broken_frame_is_forgotten_before_anything_else() {
+    let frame = crate::live::dark();
+    for left in 0..10 {
+        for next in 0..4 {
+            let mut b = strict(&format!("live-cut-{left}-{next}"));
+            lock(&b.memory).cut_live = Some(left);
+            assert_eq!(b.keyboard.live(&frame), Err(ErrorCode::Io), "{left}");
+            lock(&b.memory).cut_live = None;
+            // Доки клавіатура не забула, кадри лише пропускаються.
+            assert_eq!(b.keyboard.live(&frame), Ok(false));
+            match next {
+                0 => assert!(b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap().wrote),
+                1 => assert!(b.keyboard.write(&picture(1, 9)).unwrap().wrote),
+                2 => assert!(b.keyboard.write(&Change::LiveTry).unwrap().wrote),
+                _ => {
+                    b.details();
+                    assert_eq!(b.keyboard.live(&frame), Ok(true));
+                }
+            }
+            assert!(b.details().unsure.is_empty());
+        }
+    }
+}
+
+#[test]
+fn endless_refusals_are_a_failure() {
+    let mut b = strict("live-refused");
+    lock(&b.memory).busy_live = usize::MAX;
+    let frame = crate::live::dark();
+    let all: Vec<_> = (0..31).map(|_| b.keyboard.live(&frame)).collect();
+    assert!(all[..29].iter().all(|r| *r == Ok(false)));
+    assert_eq!(all[29..], [Err(ErrorCode::Refused), Ok(false)]);
+}
+
+#[test]
+fn live_frames_wait_after_a_broken_write() {
+    let mut b = bench("live-broken");
+    b.details();
+    lock(&b.memory).cut_after = Some(4);
+    assert!(b.keyboard.write(&keymap(Layer::Fn, 4)).is_err());
+    lock(&b.memory).cut_after = None;
+    let result = b.keyboard.live(&crate::live::dark());
+    assert_eq!(result, Err(ErrorCode::Unfinished));
+    assert_eq!(lock(&b.memory).live_frames, 0);
 }

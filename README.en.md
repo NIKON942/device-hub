@@ -44,6 +44,7 @@ Other models are not supported, even similar ones.
 - shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
 - macros: record key presses, edit steps and pauses, repeat them, assign them to a key (not tested on the keyboard yet)
 - a picture or GIF on the keyboard screen: cropping, preview, size and write progress; the screen clock set from the computer (not tested on the keyboard yet)
+- live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (not tested on the keyboard yet)
 - blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (not tested on the keyboard yet)
 - saves everything from the keyboard to a file and opens it as a preview, resets the keyboard to factory state after a separate confirmation (reset not tested yet)
 - wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
@@ -180,7 +181,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
-- The keyboard has no music lighting or side strip control yet. The strip next to Home/End cannot be controlled from a computer.
+- The keyboard has no side strip control yet. The strip next to Home/End cannot be controlled from a computer.
 - The program does not look for updates.
 
 ## Credits

@@ -253,6 +253,24 @@ fn light(l: &Lighting) -> Session {
 /// Стільки байтів параметрів має зміст, решта - порожнє місце й мітка.
 pub const OPTIONS: usize = 14;
 
+/// Команда живої підсвітки. Діє лише в оперативній пам'яті, без початку й "застосувати".
+pub const LIVE: u8 = 0x20;
+pub const LIVE_PACKETS: u8 = 8;
+
+/// Кадр живої підсвітки: клавіші поспіль по 4 байти, решта - нулі, мітки в кінці немає.
+pub fn live(frame: &[KeyColor]) -> Result<Vec<Packet>, ErrorCode> {
+    let mut all = vec![[0; 64]; LIVE_PACKETS.into()];
+    let cells = all.as_flattened_mut().as_chunks_mut::<4>().0;
+    if frame.len() > cells.len() {
+        return Err(ErrorCode::Invalid);
+    }
+    for (cell, c) in cells.iter_mut().zip(frame) {
+        let index = index(c.key).ok_or(ErrorCode::Invalid)?;
+        *cell = [index, c.color[0], c.color[1], c.color[2]];
+    }
+    Ok(all)
+}
+
 /// Скільки байтів екрана клавіатура приймає за раз.
 pub const CHUNK: usize = 4096;
 const SCREEN: u8 = 0x72;
@@ -929,6 +947,24 @@ pub(crate) mod tests {
         for other in [&[][..], &[0x01], &[0x01, 0x5A, 0x03], &[0, 0, 0, 0]] {
             assert!(!is_chunk_saved(other));
         }
+    }
+
+    #[test]
+    fn live_frames_match_the_toolkit() {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/toolkit.json")).unwrap();
+        // Той самий вигаданий кадр, що й у скрипті: колір залежить від місця клавіші.
+        let mut frame = crate::live::dark();
+        for (i, c) in frame.iter_mut().enumerate() {
+            c.color = [i as u8, 255 - i as u8, 7];
+        }
+        let ours: Vec<String> = live(&frame).unwrap().iter().map(|p| hex(p)).collect();
+        let theirs: Vec<String> = serde_json::from_value(all["live"].clone()).unwrap();
+        // Команда, кадр, кінець.
+        assert_eq!(theirs[0], hex(&command(LIVE, LIVE_PACKETS)));
+        assert_eq!(theirs[1..9], ours);
+        assert_eq!(theirs[9], hex(&command(END, 0)));
+        assert_eq!(theirs.len(), 10);
     }
 
     #[test]

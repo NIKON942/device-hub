@@ -1,5 +1,6 @@
 //! Налаштування програми: один JSON із номером версії схеми та резервною копією.
 
+use crate::live::Live;
 use crate::sim::Mode;
 use crate::themes::{self, Theme};
 use crate::{Connection, DeviceId, DeviceKind, WriteKind};
@@ -254,6 +255,8 @@ pub struct Settings {
     pub consents: BTreeMap<DeviceId, Consents>,
     pub hotkeys: Hotkeys,
     pub wheel: Wheel,
+    /// Жива підсвітка клавіатури.
+    pub live: Live,
     pub popup: Vec<PopupDevice>,
 }
 
@@ -275,6 +278,7 @@ impl Default for Settings {
             consents: BTreeMap::new(),
             hotkeys: Hotkeys::default(),
             wheel: Wheel::default(),
+            live: Live::default(),
             popup: DeviceId::SUPPORTED.map(PopupDevice::new).to_vec(),
         }
     }
@@ -292,6 +296,7 @@ impl Settings {
         }
         // Межі ті самі, що в `SideEdge.tsx`: ширша панель не лишила б місця рисунку клавіатури.
         self.side_width = self.side_width.clamp(160, 280);
+        self.live.tidy();
         PopupDevice::tidy(&mut self.popup);
         self.tidy_themes();
     }
@@ -579,6 +584,7 @@ mod tests {
                 }),
                 noise: None,
             },
+            live: Live::default(),
             wheel: Wheel {
                 on: true,
                 turn: TurnAction::Volume,

@@ -106,6 +106,8 @@ pub enum Change {
     },
     /// Час комп'ютера на екран клавіатури. Йде в годинник, а не в пам'ять, що зношується.
     KeyboardClock,
+    /// Дві секунди живої підсвітки: чи клавіатура приймає кадри. У пам'ять нічого не йде.
+    LiveTry,
     /// Картинка на екран клавіатури. Прочитати попередню не можна.
     Screen {
         picture: Picture,
@@ -146,10 +148,11 @@ pub enum WriteKind {
     KeyboardClock,
     KeyboardReset,
     KeyboardScreen,
+    KeyboardLive,
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 21] = [
+    pub const ALL: [WriteKind; 22] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -171,6 +174,7 @@ impl WriteKind {
         WriteKind::KeyboardClock,
         WriteKind::KeyboardReset,
         WriteKind::KeyboardScreen,
+        WriteKind::KeyboardLive,
     ];
 
     pub fn id(self) -> &'static str {
@@ -196,6 +200,7 @@ impl WriteKind {
             WriteKind::KeyboardClock => "keyboardClock",
             WriteKind::KeyboardReset => "keyboardReset",
             WriteKind::KeyboardScreen => "keyboardScreen",
+            WriteKind::KeyboardLive => "keyboardLive",
         }
     }
 }
@@ -227,6 +232,7 @@ impl Change {
             Change::KeyboardClock => WriteKind::KeyboardClock,
             Change::ResetKeyboard => WriteKind::KeyboardReset,
             Change::Screen { .. } => WriteKind::KeyboardScreen,
+            Change::LiveTry => WriteKind::KeyboardLive,
             Change::Connect | Change::Disconnect | Change::TakeSound => return None,
         })
     }
@@ -250,7 +256,8 @@ impl Change {
                 | WriteKind::KeyboardOptions
                 | WriteKind::KeyboardClock
                 | WriteKind::KeyboardReset
-                | WriteKind::KeyboardScreen,
+                | WriteKind::KeyboardScreen
+                | WriteKind::KeyboardLive,
             ) => DeviceKind::Keyboard,
             _ => DeviceKind::Buds,
         }
@@ -390,8 +397,8 @@ impl Change {
             }
             // Попередньої картинки клавіатура не віддає: про це каже запитання перед записом.
             (Change::Screen { .. }, Details::Keyboard(_)) => true,
-            // Звук пошуку й час нічого не затирають.
-            (Change::KeyboardClock, Details::Keyboard(_)) => true,
+            // Звук пошуку, час і жива підсвітка нічого не затирають.
+            (Change::KeyboardClock | Change::LiveTry, Details::Keyboard(_)) => true,
             (Change::Find { .. }, Details::Buds(_)) => true,
             _ => false,
         }

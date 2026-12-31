@@ -11,7 +11,8 @@ pub use palette::Palette;
 pub use taskbar::apps_are_light;
 pub use views::{Action, Page};
 
-use crate::hub::{HotkeyAction, Hub, Snapshot, WheelState};
+use crate::hub::{HotkeyAction, Hub, LiveState, Snapshot, WheelState};
+use crate::live::{Plan, Runner};
 use canvas::Canvas;
 use hub_actions::Hook;
 use hub_core::DeviceId;
@@ -27,6 +28,11 @@ use views::Popup;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
@@ -166,6 +172,11 @@ struct Shell {
     hotkeys: Cell<Hotkeys>,
     /// Перехоплення коліщатка й налаштування, з якими воно діє. Без потреби його немає зовсім.
     wheel: RefCell<Option<(Wheel, Hook)>>,
+    /// Жива підсвітка й план, з яким її запущено.
+    live: RefCell<Option<(Plan, Runner)>>,
+    locked: Cell<bool>,
+    /// Монітор згас.
+    unlit: Cell<bool>,
 }
 
 /// Просить уже запущену копію показати вікно.
@@ -220,8 +231,18 @@ fn run(
             bar_hook: Cell::new(None),
             hotkeys: Cell::default(),
             wheel: RefCell::new(None),
+            live: RefCell::new(None),
+            locked: Cell::new(false),
+            unlit: Cell::new(false),
         };
         SHELL.with(|s| drop(s.set(shell)));
+        // Про блокування й монітор Windows каже лише тим вікнам, які попросили.
+        let _ = WTSRegisterSessionNotification(block, NOTIFY_FOR_THIS_SESSION);
+        let _ = RegisterPowerSettingNotification(
+            HANDLE(block.0),
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
         remote.0.window.store(block.0 as isize, Ordering::Release);
         for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER] {
             SetWinEventHook(
@@ -500,9 +521,42 @@ impl Shell {
         self.hub.set_wheel_state(state);
     }
 
+    /// Запускає, міняє або зупиняє живу підсвітку.
+    fn arm_live(&self) {
+        let mut now = self.live.borrow_mut();
+        let state = match self.hub.live_wanted(self.locked.get(), self.unlit.get()) {
+            Err(state) => {
+                now.take();
+                state
+            }
+            Ok(plan) => {
+                let alive = match now.as_mut() {
+                    Some((old, runner)) if *old == plan => runner.set(plan),
+                    Some((old, runner)) if runner.set(plan) => {
+                        *old = plan;
+                        true
+                    }
+                    // Нова спроба після невдачі: власник щось змінив.
+                    _ => {
+                        *now = Some((plan, Runner::start(Arc::downgrade(&self.hub), plan)));
+                        true
+                    }
+                };
+                match plan {
+                    _ if !alive => LiveState::Failed,
+                    Plan::Dark => LiveState::Dark,
+                    Plan::Show(_) => LiveState::On,
+                }
+            }
+        };
+        drop(now);
+        self.hub.set_live_state(state);
+    }
+
     fn update(&self) {
         self.register_hotkeys();
         self.arm_wheel();
+        self.arm_live();
         self.dock();
         self.refresh_tray();
         if self.open.borrow().is_some() {
@@ -663,6 +717,23 @@ impl Shell {
                 self.wheel.take();
                 self.arm_wheel();
                 self.after(REFRESH, WAKE_PAUSE)
+            }
+            WM_WTSSESSION_CHANGE => {
+                match wp.0 as u32 {
+                    WTS_SESSION_LOCK => self.locked.set(true),
+                    WTS_SESSION_UNLOCK => self.locked.set(false),
+                    _ => return None,
+                }
+                self.arm_live();
+            }
+            WM_POWERBROADCAST if wp.0 == PBT_POWERSETTINGCHANGE as usize => {
+                // SAFETY: для цього повідомлення Windows дає вказівник на структуру.
+                let setting = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
+                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    // 0 - згас, 1 - світить, 2 - притемнено.
+                    self.unlit.set(setting.Data[0] == 0);
+                    self.arm_live();
+                }
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 self.look_for_buttons();

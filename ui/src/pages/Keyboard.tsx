@@ -9,10 +9,12 @@ import { comboName, hex } from "../hid";
 import { type Key, useText } from "../i18n";
 import { Macros } from "./Macros";
 import { MEDIA } from "./Mouse";
+import type { Setter } from "./Buds";
+import { Live } from "./Live";
 import { Options } from "./Options";
 import { type Chosen, Screen } from "./Screen";
 
-export const KEYBOARD_TABS = ["light", "paint", "keys", "macros", "screen", "options"] as const;
+export const KEYBOARD_TABS = ["light", "live", "paint", "keys", "macros", "screen", "options"] as const;
 export type KeyboardTab = (typeof KEYBOARD_TABS)[number];
 
 /** Типовий ефект клавіатури після скидання (AULA Toolkit, `resetKeyboard`). */
@@ -354,7 +356,7 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
 }
 
 /** Чернетки живуть тут, щоб перехід між вкладками їх не губив. `tab` - `null` на вкладці "Про пристрій". */
-export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapshot: Snapshot; tab: KeyboardTab | null }) {
+export function KeyboardTabs({ device, snapshot, set, tab }: { device: Device; snapshot: Snapshot; set: Setter; tab: KeyboardTab | null }) {
   const { t } = useText();
   const [light, setLight] = useState<Lighting | null>(null);
   const [paint, setPaint] = useState<Paint | null>(null);
@@ -386,6 +388,7 @@ export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapsh
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "macros" && <Macros {...common} draft={macros} edit={setMacros} />}
+      {tab === "live" && <Live {...common} set={set} />}
       {tab === "screen" && <Screen {...common} chosen={chosen} choose={setChosen} />}
       {tab === "options" && (
         <Options

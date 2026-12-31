@@ -3,8 +3,8 @@
 
 use crate::device::{Answered, Cable, Port, Radio, Screen, Usb};
 use crate::protocol::{
-    APPLY, BEGIN, BEGIN_MACROS, BLOCK, CHUNK, END, Frame, MACRO_PACKETS, Packet, READ_COLORS,
-    Stored, Write,
+    APPLY, BEGIN, BEGIN_MACROS, BLOCK, CHUNK, END, Frame, LIVE, LIVE_PACKETS, MACRO_PACKETS,
+    Packet, READ_COLORS, Stored, Write,
 };
 use crate::{CABLE, DONGLES};
 use hub_core::ErrorCode;
@@ -12,6 +12,7 @@ use hub_core::bluetooth::Nearby;
 use hub_core::sim::{Scenario, SimHandle};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Step {
@@ -21,6 +22,8 @@ enum Step {
     BegunMacros,
     /// Команда запису й скільки пакетів даних ще має прийти.
     Data(u8, u8),
+    /// Скільки пакетів живого кадру ще має прийти.
+    Live(usize),
     /// Скільки шматків картинки ще має прийти окремим каналом.
     Screen(usize),
     Saved,
@@ -71,6 +74,18 @@ pub struct Memory {
     pub no_macros: bool,
     /// Останній установлений час.
     pub clock: Vec<u8>,
+    /// Останній живий кадр, скільки їх показано й скільки разів ще відмовити.
+    pub live: Vec<u8>,
+    pub live_frames: usize,
+    pub busy_live: usize,
+    /// Скільки ще пакетів живого кадру прийме кабель.
+    pub cut_live: Option<usize>,
+    /// Скільки тиші треба, щоб забути обірване. `None` - забуває, щойно канал відкрито знову.
+    pub watchdog: Option<Duration>,
+    /// Скільки після живого кадру дані запису йдуть не туди, хоча сторінку вже стерто.
+    pub lamp: Duration,
+    heard: Option<Instant>,
+    lit: Option<Instant>,
     /// Пам'ять екрана й скільки разів її записано.
     pub screen: Vec<u8>,
     pub screen_writes: usize,
@@ -133,6 +148,16 @@ impl Memory {
     }
 
     fn take(&mut self, p: &Packet) -> Result<(), ErrorCode> {
+        if let (Some(limit), Some(at)) = (self.watchdog, self.heard)
+            && at.elapsed() > limit
+        {
+            self.step = Step::Idle;
+        }
+        self.heard = Some(Instant::now());
+        let live = matches!(self.step, Step::Live(_)) || p[1] == LIVE;
+        if let Some(left) = self.cut_live.as_mut().filter(|_| live) {
+            *left = left.checked_sub(1).ok_or(ErrorCode::Io)?;
+        }
         let writing = matches!(p[1], BEGIN | BEGIN_MACROS)
             || matches!(
                 self.step,
@@ -151,6 +176,11 @@ impl Memory {
         {
             self.incoming.extend(p);
             self.step = Step::Data(op, left - 1);
+            return Ok(());
+        }
+        if let Step::Live(left @ 1..) = self.step {
+            self.incoming.extend(p);
+            self.step = Step::Live(left - 1);
             return Ok(());
         }
         let mut reply = *p;
@@ -191,6 +221,24 @@ impl Memory {
                 assert!(p[8] > 0 && usize::from(p[8]) <= MACRO_PACKETS);
                 self.incoming.clear();
                 Step::Data(op, p[8])
+            }
+            (Step::Idle, LIVE, _) if self.busy_live > 0 => {
+                self.busy_live -= 1;
+                reply[3] = 0xFF;
+                Step::Idle
+            }
+            (Step::Idle, LIVE, _) => {
+                assert_eq!(p[8], LIVE_PACKETS);
+                self.incoming.clear();
+                Step::Live(LIVE_PACKETS.into())
+            }
+            (Step::Live(0), END, _) => {
+                self.live = std::mem::take(&mut self.incoming);
+                self.live_frames += 1;
+                self.lit = Some(Instant::now());
+                // Так клавіатура інколи відповідає й на показаний кадр.
+                reply[3] = 0xFF;
+                Step::Idle
             }
             (Step::Begun, 0x72, _) => {
                 let count = usize::from(p[8]) | usize::from(p[9]) << 8;
@@ -236,7 +284,10 @@ impl Memory {
                     self.reply = Some(reply);
                     return Ok(());
                 }
-                if !self.stuck {
+                let astray = self.lit.is_some_and(|at| at.elapsed() < self.lamp);
+                if astray {
+                    self.flash.insert(op, vec![0xFF; data.len()]);
+                } else if !self.stuck {
                     self.flash.insert(op, data);
                 }
                 self.writes += 1;
@@ -415,9 +466,13 @@ impl Port for SimPort {
         false
     }
 
-    fn cable(&self) -> Result<Box<dyn Cable>, ErrorCode> {
+    fn cable(&self) -> Result<Box<dyn Cable + Send>, ErrorCode> {
         // Новий сеанс: усе, що обірвалося, забуто.
-        lock(&self.memory).step = Step::Idle;
+        let mut memory = lock(&self.memory);
+        if memory.watchdog.is_none() {
+            memory.step = Step::Idle;
+        }
+        drop(memory);
         Ok(Box::new(SimCable {
             refusing: self.handle.get() == Scenario::Refusing,
             memory: self.memory.clone(),
