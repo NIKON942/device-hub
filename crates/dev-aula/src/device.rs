@@ -340,13 +340,20 @@ impl Keyboard {
         let wanted = |key| paint.colors.iter().find(|c| c.key == key);
         let same = now
             .iter()
-            .all(|c| c.color == wanted(c.key).map_or([0; 3], |w| w.color));
+            .all(|c| close(c.color, wanted(c.key).map_or([0; 3], |w| w.color)));
         if same {
             Ok(())
         } else {
             Err(ErrorCode::NotApplied)
         }
     }
+}
+
+/// Прошивка 1.10 на повній яскравості замість `FF` віддає `FD`, тому точної рівності не вимагаємо.
+fn close(shown: [u8; 3], wanted: [u8; 3]) -> bool {
+    const SLACK: u8 = 4;
+    let near = |(a, b): (u8, u8)| a.abs_diff(b) <= SLACK;
+    shown.into_iter().zip(wanted).all(near)
 }
 
 /// Що саме записати, як після цього виглядатиме копія й чи просять записати те саме ще раз.

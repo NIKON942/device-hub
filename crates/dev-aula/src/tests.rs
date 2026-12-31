@@ -85,6 +85,25 @@ fn painted(brightness: u8) -> Change {
     }
 }
 
+/// Клавіатура віддає `FD` замість `FF`: це та сама фарба, а не невдалий запис.
+#[test]
+fn full_white_paint_is_confirmed() {
+    let mut b = bench("white");
+    let colors = vec![KeyColor {
+        key: 0x04,
+        color: [255; 3],
+    }];
+    let paint = Paint {
+        colors,
+        brightness: 5,
+    };
+    let change = Change::Paint {
+        paint,
+        again: false,
+    };
+    b.keyboard.write(&change).unwrap();
+}
+
 fn keymap(layer: Layer, key: u8) -> Change {
     let action = KeyAction::Media { usage: 0xCD };
     Change::Keymap {

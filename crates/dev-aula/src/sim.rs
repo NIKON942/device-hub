@@ -45,10 +45,10 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Рядок підсвітки: ефект чи власні кольори.
+    /// Рядок підсвітки: ефект чи власні кольори. Як і справжня прошивка, замість `FF` віддає `FD`.
     fn colors(&self) -> Vec<u8> {
         let light = self.flash.get(&(Write::Light as u8));
-        match light {
+        let mut all: Vec<u8> = match light {
             Some(l) if l[0] == 0x80 => {
                 let mut all = self.flash[&(Write::Colors as u8)].clone();
                 (0..BLOCK / 4 - 1).for_each(|i| all[i * 4] = i as u8);
@@ -62,7 +62,11 @@ impl Memory {
             _ => (0..BLOCK / 4)
                 .flat_map(|i| [i as u8, 255 - i as u8, (i * 5) as u8, 90])
                 .collect(),
+        };
+        for cell in all.as_chunks_mut::<4>().0 {
+            cell[1..].iter_mut().for_each(|v| *v = (*v).min(0xFD));
         }
+        all
     }
 
     fn take(&mut self, p: &Packet) -> Result<(), ErrorCode> {
