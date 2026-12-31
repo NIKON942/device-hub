@@ -1,12 +1,12 @@
 import { type ReactNode, useState } from "react";
 import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyClick, Layer, Lighting, Paint, Snapshot, WriteKind } from "../api";
-import { useChanges } from "../changes";
+import { ChangesContext, useChanges } from "../changes";
 import { Colors, Note, Range, Row, Segments, Select, Switch, Unverified } from "../components/controls";
 import { KeyboardPicture } from "../components/KeyboardPicture";
 import { KeyCapture } from "../components/KeyCapture";
 import { DIRECTIONS, EFFECTS, FN, FN_TAKEN, KEYS, type Rgb } from "../effects";
 import { comboName, hex } from "../hid";
-import { useText } from "../i18n";
+import { type Key, useText } from "../i18n";
 import { MEDIA } from "./Mouse";
 
 export type KeyboardTab = "light" | "paint" | "keys";
@@ -53,12 +53,18 @@ function useActionName() {
   };
 }
 
+/** Чому зараз записати не можна. */
+function blocked({ connection, details }: Device): Key | null {
+  if (connection === "bluetooth") return "error.overBluetooth";
+  return connection === "dongle" && details?.type === "keyboard" && !details.confirmed ? "keyboard.unconfirmed" : null;
+}
+
 /** Низ вкладки: усе вище - лише перегляд, у клавіатуру пише тільки "Застосувати". */
 function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; saved: boolean; dirty: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
   const { t } = useText();
   const { send } = useChanges();
   const unsure = (p.device.details as KeyboardDetails).unsure.includes(p.write);
-  const ready = p.device.link === "ready" && p.device.connection === "cable" && p.snapshot.writes.keyboard?.state !== "pending";
+  const ready = p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes.keyboard?.state !== "pending";
   const fresh = p.saved && !p.dirty && !unsure;
   return (
     <div className="foot">
@@ -322,18 +328,21 @@ function Keys({ device, snapshot, d, drafts, edit }: Tab & { drafts: Layers; edi
 /** Чернетки живуть тут, щоб перехід між вкладками їх не губив. `tab` - `null` на вкладці "Про пристрій". */
 export function KeyboardTabs({ device, snapshot, tab }: { device: Device; snapshot: Snapshot; tab: KeyboardTab | null }) {
   const { t } = useText();
+  const changes = useChanges();
   const [light, setLight] = useState<Lighting | null>(null);
   const [paint, setPaint] = useState<Paint | null>(null);
   const [layers, setLayers] = useState<Layers>({ base: null, fn: null });
   const d = device.details;
   if (d?.type !== "keyboard" || !tab) return null;
   const common = { device, snapshot, d };
+  const why = blocked(device);
+  const consents = device.connection === "dongle" ? snapshot.settings.dongleConsents : changes.consents;
   return (
-    <>
-      {device.connection !== "cable" && <Note>{t(d.confirmed ? "error.needCable" : "keyboard.unconfirmed")}</Note>}
+    <ChangesContext value={{ ...changes, consents }}>
+      {why && <Note>{t(why)}</Note>}
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "keys" && <Keys {...common} drafts={layers} edit={setLayers} />}
-    </>
+    </ChangesContext>
   );
 }

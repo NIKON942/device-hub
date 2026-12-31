@@ -2,6 +2,7 @@
 //! Про конкретні протоколи тут нічого немає, вони у крейтах `dev-*`.
 
 pub mod battery;
+pub mod bluetooth;
 pub mod change;
 pub mod conflicts;
 pub mod i18n;

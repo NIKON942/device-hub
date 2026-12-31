@@ -3,6 +3,7 @@
 
 use crate::device::{Port, Transport};
 use crate::protocol::{Query, REPORT_LEN, Report, button_code, is_known_write, is_read, reply};
+use hub_core::bluetooth::Nearby;
 use hub_core::sim::{Scenario, SimHandle};
 use hub_core::{ErrorCode, MouseButton};
 use std::collections::BTreeMap;
@@ -98,13 +99,17 @@ impl SimPort {
 impl Port for SimPort {
     fn open(&self) -> Result<Box<dyn Transport>, ErrorCode> {
         match self.handle.get() {
-            Scenario::Absent => Err(ErrorCode::NotFound),
+            Scenario::Absent | Scenario::Bluetooth => Err(ErrorCode::NotFound),
             scenario => Ok(Box::new(SimMouse {
                 scenario,
                 memory: self.memory.clone(),
                 last: [0; REPORT_LEN],
             })),
         }
+    }
+
+    fn bluetooth(&self) -> Option<Nearby> {
+        (self.handle.get() == Scenario::Bluetooth).then_some(Nearby { battery: Some(64) })
     }
 }
 

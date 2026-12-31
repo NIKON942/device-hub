@@ -1,7 +1,8 @@
 //! Кодування команд S75 Pro. Лише байти, без введення-виведення.
 //!
 //! Кабель: пакети по 64 байти. Керівна команда - `04 <op>`, кількість пакетів даних у байтах 8-9,
-//! дані закінчуються на `AA 55`. Донгл: кадри по 32 байти, останній - сума попередніх.
+//! дані закінчуються на `AA 55`. Донгл: кадри `команда, довжина, номер, 28 байтів, сума`, сеансу немає,
+//! кожен кадр пишеться одразу.
 
 use hub_core::change::FN_KEY;
 use hub_core::{ErrorCode, KeyAction, KeyBind, KeyClick, KeyColor, Lighting, Paint};
@@ -21,6 +22,9 @@ pub const READ_COLORS: u8 = 0xF5;
 /// Режим підсвітки, що показує власні кольори клавіш.
 const PAINT_MODE: u8 = 0x80;
 const BATTERY: u8 = 0x20;
+const INFO: u8 = 0x02;
+/// Дані одного кадру донгла.
+const PART: usize = 28;
 
 /// Усі команди запису, які вміє програма. Кожна пише у flash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +37,16 @@ pub enum Write {
 
 impl Write {
     pub const ALL: [Write; 4] = [Write::Light, Write::Colors, Write::BaseKeys, Write::FnKeys];
+
+    /// Та сама команда через донгл.
+    pub fn over_dongle(self) -> u8 {
+        match self {
+            Write::Light => 0x05,
+            Write::BaseKeys => 0x10,
+            Write::FnKeys => 0x12,
+            Write::Colors => 0x14,
+        }
+    }
 }
 
 /// Один запис: початок, команда, дані, кінець, застосувати.
@@ -52,6 +66,22 @@ impl Session {
         all.extend(&self.data);
         all.extend([command(END, 0), command(APPLY, 0)]);
         all
+    }
+
+    /// Те саме кадрами донгла. Номер кадру задає місце в пам'яті, а меж прошивка не перевіряє: більший
+    /// за 20 стер би сусідні дані. Тому блок завжди рівно один, 21 кадр.
+    pub fn frames(&self) -> Vec<Frame> {
+        let command = self.write.over_dongle();
+        let all = self.data.concat();
+        if self.write == Write::Light {
+            let mut part = [0; 16];
+            part[..14].copy_from_slice(&all[..14]);
+            part[14..].copy_from_slice(&[0xAA, 0x55]);
+            return vec![frame(command, 0, &part)];
+        }
+        assert_eq!(all.len(), BLOCK);
+        let parts = all.chunks(PART).enumerate();
+        parts.map(|(i, p)| frame(command, i as u8, p)).collect()
     }
 }
 
@@ -165,16 +195,37 @@ pub fn colors(block: &[u8; BLOCK]) -> Option<Vec<KeyColor>> {
     if signed { all } else { None }
 }
 
-pub fn battery_request() -> Frame {
+fn frame(command: u8, number: u8, part: &[u8]) -> Frame {
     let mut f = [0; 32];
-    (f[0], f[1]) = (BATTERY, 0x01);
+    (f[0], f[1], f[2]) = (command, part.len() as u8, number);
+    f[3..3 + part.len()].copy_from_slice(part);
     f[31] = f[..31].iter().fold(0, |sum: u8, b| sum.wrapping_add(*b));
     f
 }
 
+pub fn battery_request() -> Frame {
+    frame(BATTERY, 0, &[0])
+}
+
+/// Хто на зв'язку з донглом (`Aula_S75_Pro`, `read_device_info`).
+pub fn info_request() -> Frame {
+    frame(INFO, 0, &[])
+}
+
+/// Прошивка клавіатури, якщо це саме S75 Pro. `None` - інша клавіатура або незрозуміла відповідь.
+pub fn info(reply: &Frame) -> Option<u16> {
+    let word = |at: usize| u16::from_le_bytes([reply[at], reply[at + 1]]);
+    (is_echo(&info_request(), reply) && (word(7), word(9)) == crate::CABLE).then(|| word(11))
+}
+
+/// Клавіатура підтверджує кадр, повертаючи його команду, довжину й номер.
+pub fn is_echo(sent: &Frame, reply: &Frame) -> bool {
+    sent[..3] == reply[..3]
+}
+
 /// Відсотки з відповіді донгла. `None`, якщо це відповідь на інше або заряд ще невідомий.
 pub fn battery(reply: &Frame) -> Option<u8> {
-    let known = reply[..3] == battery_request()[..3] && reply[3] != 0;
+    let known = is_echo(&battery_request(), reply) && reply[3] != 0;
     known.then(|| reply[3].min(100))
 }
 
@@ -259,6 +310,66 @@ pub(crate) mod tests {
                 assert_eq!(sent(&keys(write, &binds).unwrap()), packets, "{binds:?}");
             }
         }
+    }
+
+    /// Кадри донгла для тих самих прикладів.
+    fn over_dongle<T: DeserializeOwned>(name: &str) -> Vec<(T, Vec<String>)> {
+        let all = toolkit()[name].as_array().unwrap().clone();
+        let get = |c: &Value| {
+            (
+                serde_json::from_value(c["input"].clone()).unwrap(),
+                serde_json::from_value(c["frames"].clone()).unwrap(),
+            )
+        };
+        all.iter().map(get).collect()
+    }
+
+    fn framed(sessions: &[Session]) -> Vec<String> {
+        let frames = sessions.iter().flat_map(Session::frames);
+        frames.map(|f| hex(&f)).collect()
+    }
+
+    #[test]
+    fn dongle_frames_match_the_toolkit() {
+        for (l, frames) in over_dongle::<Lighting>("effects") {
+            assert_eq!(framed(&effect(&l)), frames, "{l:?}");
+        }
+        for (p, frames) in over_dongle::<Paint>("paints") {
+            assert_eq!(framed(&paint(&p).unwrap()), frames, "{p:?}");
+        }
+        for (name, write) in [("base", Write::BaseKeys), ("fn", Write::FnKeys)] {
+            for (binds, frames) in over_dongle::<Vec<KeyBind>>(name) {
+                assert_eq!(framed(&keys(write, &binds).unwrap()), frames, "{binds:?}");
+            }
+        }
+    }
+
+    /// Номер понад 20 стер би в клавіатурі чужу сторінку пам'яті.
+    #[test]
+    fn dongle_frames_stay_inside_their_page() {
+        for write in [Write::Colors, Write::BaseKeys, Write::FnKeys] {
+            let frames = block(write, &[(143 - 1, [9; 4])]).frames();
+            let numbers: Vec<u8> = frames.iter().map(|f| f[2]).collect();
+            assert_eq!(numbers, (0..=20).collect::<Vec<u8>>());
+            assert_eq!(
+                (frames[20][1], &frames[20][15..19]),
+                (16, &[0, 0, 0xAA, 0x55][..])
+            );
+        }
+    }
+
+    #[test]
+    fn only_this_keyboard_is_recognised() {
+        let mut reply = info_request();
+        assert_eq!(
+            (hex(&reply), info(&reply)),
+            (format!("02{}02", "00".repeat(30)), None)
+        );
+        // Мітка, VID, PID, прошивка: `PROTOCOL.md`, команда 02.
+        reply[3..13].copy_from_slice(&[0x40, 0x30, 0, 0, 0x45, 0x0C, 0x0A, 0x80, 0x10, 0x01]);
+        assert_eq!(info(&reply), Some(0x0110));
+        reply[9] = 0x0B;
+        assert_eq!(info(&reply), None);
     }
 
     #[test]

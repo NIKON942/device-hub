@@ -159,6 +159,8 @@ pub struct Settings {
     pub keyboard_seen: bool,
     /// Типи запису, на які власник погодився і які пристрій уже підтвердив.
     pub consents: Vec<WriteKind>,
+    /// Те саме для запису в клавіатуру через донгл: там інші команди.
+    pub dongle_consents: Vec<WriteKind>,
     pub hotkeys: Hotkeys,
     pub popup: Vec<PopupDevice>,
 }
@@ -178,6 +180,7 @@ impl Default for Settings {
             low_thresholds: vec![20, 10],
             keyboard_seen: false,
             consents: vec![],
+            dongle_consents: vec![],
             hotkeys: Hotkeys::default(),
             popup: DeviceKind::ALL.map(PopupDevice::new).to_vec(),
         }
@@ -234,7 +237,7 @@ impl Store {
     pub fn load(&self) -> Settings {
         let main = self.folder.join(FILE);
         match read(&main) {
-            Read::Good(s) => return s,
+            Read::Good(s) => return *s,
             Read::Missing => {}
             Read::Broken => drop(fs::copy(&main, self.folder.join("settings.broken.json"))),
             Read::Newer(v) => {
@@ -243,7 +246,7 @@ impl Store {
             }
         }
         match read(&self.folder.join(BACKUP)) {
-            Read::Good(s) => s,
+            Read::Good(s) => *s,
             _ => Settings::default(),
         }
     }
@@ -261,7 +264,7 @@ impl Store {
 }
 
 enum Read {
-    Good(Settings),
+    Good(Box<Settings>),
     Missing,
     Broken,
     Newer(u32),
@@ -341,7 +344,7 @@ mod tests {
         s.save(&dark()).unwrap();
         fs::write(s.folder.join(FILE), "{ oops").unwrap();
         s.save(&Settings::default()).unwrap();
-        assert!(matches!(read(&s.folder.join(BACKUP)), Read::Good(b) if b == dark()));
+        assert!(matches!(read(&s.folder.join(BACKUP)), Read::Good(b) if *b == dark()));
     }
 
     #[test]

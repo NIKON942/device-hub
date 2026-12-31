@@ -1,10 +1,11 @@
 //! Поведінка всього крейта на імітації: порядок команд, збої, зношення пам'яті.
 
 use crate::copy::Copy;
-use crate::device::{Cable, Keyboard, Pace, Port, Usb};
+use crate::device::{Answered, Cable, Keyboard, Pace, Port, Usb};
 use crate::protocol::Frame;
 use crate::sim::{Memory, SimPort, lock};
 use crate::{CABLE, DONGLES};
+use hub_core::bluetooth::Nearby;
 use hub_core::change::FN_KEY;
 use hub_core::journal::{Access, Journal};
 use hub_core::sim::{Scenario, SimHandle};
@@ -246,27 +247,138 @@ fn a_busy_keyboard_gets_a_second_chance() {
     assert_eq!(b.flash_writes(), 1);
 }
 
+/// Клавіатуру впізнали через кабель, потім кабель від'єднали.
+fn on_dongle(name: &str) -> Bench {
+    let mut b = bench(name);
+    b.details();
+    b.handle.set(Scenario::Low);
+    b.details();
+    b
+}
+
 #[test]
-fn dongle_reads_the_battery_and_refuses_writes() {
+fn an_unknown_dongle_is_left_alone() {
     let mut b = bench("dongle");
     b.handle.set(Scenario::Low);
     // Доки клавіатуру не бачили через кабель, донгл не питаємо.
     let r = b.keyboard.read().unwrap();
     assert!(r.battery.is_empty() && !details(&r).confirmed);
+    let result = b.keyboard.write(&effect(1, false));
+    assert_eq!(result, Err(ErrorCode::NeedCable));
     assert_eq!(b.journal.counts(), (0, 0));
-    b.handle.set(Scenario::Ready);
+}
+
+#[test]
+fn dongle_gives_the_battery_and_the_firmware() {
+    let mut b = on_dongle("dongle-read");
+    let r = b.keyboard.read().unwrap();
+    assert_eq!(
+        (r.connection, r.battery[0].percent, r.firmware.as_deref()),
+        (Connection::Dongle, 9, Some("1.10"))
+    );
+    // За цим ID лежать кольори, збережені через кабель.
+    assert_eq!(r.id, "0C45:800A");
+    assert_eq!(b.journal.counts().1, 0);
+}
+
+#[test]
+fn dongle_writes_the_same_memory_as_the_cable() {
+    let changes = [
+        effect(7, false),
+        painted(3),
+        keymap(Layer::Base, 0x04),
+        keymap(Layer::Fn, 0x2C),
+    ];
+    let (mut cable, mut radio) = (bench("same-cable"), on_dongle("same-dongle"));
+    for change in &changes {
+        for b in [&mut cable, &mut radio] {
+            assert!(b.keyboard.write(change).unwrap().wrote, "{change:?}");
+            let (writes, sent) = (b.flash_writes(), b.journal.counts());
+            assert!(!b.keyboard.write(change).unwrap().wrote);
+            assert_eq!((b.flash_writes(), b.journal.counts()), (writes, sent));
+        }
+    }
+    let flash = |b: &Bench| lock(&b.memory).flash.clone();
+    let (mut a, mut b) = (flash(&cable), flash(&radio));
+    // Кінцева мітка ефекту стоїть в іншому місці: пакет удвічі довший за кадр.
+    for all in [&mut a, &mut b] {
+        all.get_mut(&0x13).unwrap().truncate(14);
+    }
+    assert_eq!(a, b);
+}
+
+/// Кадр загубився: після кожного з кадрів по черзі.
+#[test]
+fn a_lost_frame_stops_the_dongle_write() {
+    for left in 0..21 {
+        let mut b = on_dongle(&format!("lost-{left}"));
+        // Ще один кадр - запитання, чи це S75 Pro.
+        lock(&b.memory).cut_after = Some(left + 1);
+        let result = b.keyboard.write(&keymap(Layer::Fn, 0x2C));
+        let error = if left == 20 {
+            ErrorCode::Unconfirmed
+        } else {
+            ErrorCode::Interrupted
+        };
+        assert_eq!(result, Err(error), "{left}");
+        assert_eq!(b.journal.counts().1, left + 1);
+        assert_eq!(
+            b.keyboard.write(&keymap(Layer::Fn, 0x2C)),
+            Err(ErrorCode::Asleep)
+        );
+        assert_eq!(b.journal.counts().1, left + 1);
+        lock(&b.memory).cut_after = None;
+        assert_eq!(b.details().unsure, [WriteKind::KeyboardFn]);
+        assert!(b.keyboard.write(&keymap(Layer::Fn, 0x2C)).unwrap().wrote);
+        assert!(b.details().unsure.is_empty());
+    }
+}
+
+#[test]
+fn a_failed_send_still_counts_as_written() {
+    let mut b = on_dongle("broken-send");
+    lock(&b.memory).broken_send = true;
+    let result = b.keyboard.write(&effect(1, false));
+    assert_eq!(result, Err(ErrorCode::Interrupted));
+    assert_eq!(b.journal.counts().1, 1);
+    assert_eq!(b.details().unsure, [WriteKind::KeyboardLight]);
+}
+
+#[test]
+fn a_silent_or_foreign_keyboard_gets_no_write() {
+    let mut b = on_dongle("foreign");
+    lock(&b.memory).cut_after = Some(0);
+    assert_eq!(b.keyboard.write(&effect(1, false)), Err(ErrorCode::Asleep));
+    lock(&b.memory).cut_after = None;
+    lock(&b.memory).foreign = true;
+    let result = b.keyboard.write(&effect(1, false));
+    assert_eq!(result, Err(ErrorCode::NeedCable));
+    assert_eq!((b.journal.counts().1, b.flash_writes()), (0, 0));
+    assert!(b.details().unsure.is_empty());
+}
+
+#[test]
+fn consent_for_one_connection_is_not_used_for_another() {
+    let mut b = bench("moved");
     b.details();
     b.handle.set(Scenario::Low);
+    assert_eq!(b.keyboard.write(&effect(1, false)), Err(ErrorCode::Moved));
+    assert_eq!(b.journal.counts().1, 0);
+}
+
+#[test]
+fn bluetooth_gives_only_the_battery() {
+    let mut b = on_dongle("bluetooth");
+    let sent = b.journal.counts();
+    b.handle.set(Scenario::Bluetooth);
     let r = b.keyboard.read().unwrap();
     assert_eq!(
         (r.connection, r.battery[0].percent),
-        (Connection::Dongle, 9)
+        (Connection::Bluetooth, 64)
     );
-    assert_eq!(
-        b.keyboard.write(&effect(1, false)),
-        Err(ErrorCode::NeedCable)
-    );
-    assert_eq!(b.journal.counts().1, 0);
+    let result = b.keyboard.write(&effect(1, false));
+    assert_eq!(result, Err(ErrorCode::OverBluetooth));
+    assert_eq!(b.journal.counts(), sent);
 }
 
 #[test]
@@ -296,9 +408,12 @@ impl Port for Fake {
         assert!(!self.taken);
         Err(ErrorCode::Io)
     }
-    fn ask_dongle(&self, _: &Frame) -> Result<Option<Frame>, ErrorCode> {
+    fn radio(&self, _: &Frame) -> Result<Option<Answered>, ErrorCode> {
         assert!(!self.taken);
         Ok(None)
+    }
+    fn bluetooth(&self) -> Option<Nearby> {
+        None
     }
 }
 

@@ -25,16 +25,19 @@ pub enum Scenario {
     Busy,
     /// Читається, але змінити нічого не дає: миша не підтримує запис, навушники не у вухах.
     Refusing,
+    /// Клавіатура й миша під'єднані через Bluetooth: відомий лише заряд.
+    Bluetooth,
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 6] = [
+    pub const ALL: [Scenario; 7] = [
         Scenario::Ready,
         Scenario::Low,
         Scenario::Asleep,
         Scenario::Absent,
         Scenario::Busy,
         Scenario::Refusing,
+        Scenario::Bluetooth,
     ];
 
     pub fn id(self) -> &'static str {
@@ -45,6 +48,7 @@ impl Scenario {
             Scenario::Absent => "absent",
             Scenario::Busy => "busy",
             Scenario::Refusing => "refusing",
+            Scenario::Bluetooth => "bluetooth",
         }
     }
 }

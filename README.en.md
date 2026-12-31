@@ -12,9 +12,9 @@ One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbu
 
 | Device | Connection | Tested on the device |
 |---|---|---|
-| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle | not yet |
+| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | not yet |
 | OPPO Enco Air2 Pro earbuds | Bluetooth | not yet |
-| AULA S75 Pro keyboard | cable; battery level only over the dongle | not yet |
+| AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | not yet |
 
 Other models are not supported, even similar ones.
 
@@ -72,7 +72,7 @@ To remove the program, turn off starting with Windows in its settings, quit it f
 3. Click the block for the popup, right-click it for the menu. The block can be dragged.
 4. Closing the window does not quit the program. Quit from the menu of the block or the icon.
 
-Connect the keyboard with a cable: changes are written only over it. Until the program has seen the keyboard over the cable at least once, it does not ask for the battery level over the dongle either, because other keyboards use the same dongle.
+The keyboard can be changed over the cable and over the dongle. Connect it with the cable the first time: other keyboards use the same dongle, so until then the program does not talk to it over the dongle. Over Bluetooth the mouse and keyboard do not accept settings, only the battery level is shown.
 
 Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
 
@@ -95,7 +95,7 @@ $env:HUB_SIM = 'mouse,keyboard,buds'
 ./target/release/device-hub.exe
 ```
 
-The state of each device can be changed at the bottom of the Settings page. It can also be set at once, for example `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`. To return to real devices:
+The state of each device can be changed at the bottom of the Settings page. It can also be set at once, for example `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`, `bluetooth`. To return to real devices:
 
 ```powershell
 Remove-Item Env:HUB_SIM
@@ -170,6 +170,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - The block works on the main monitor with a horizontal taskbar.
 - The keyboard does not report which effect and assignments it holds. The program shows what it wrote itself. Writing a key layer replaces the whole layer, including anything another program set.
 - The effect preview is approximate.
+- Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
 - The keyboard has no macros, screen, music lighting or side strip control yet. The strip next to Home/End cannot be controlled from a computer.
 - The program does not look for updates.
 

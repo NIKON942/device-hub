@@ -289,7 +289,10 @@ impl Hub {
         for (key, new) in patch {
             // Службові поля інтерфейс не змінює, незнайомі - помилка.
             match value.get_mut(&key) {
-                Some(old) if !["schema", "keyboardSeen", "consents"].contains(&key.as_str()) => {
+                Some(old)
+                    if !["schema", "keyboardSeen", "consents", "dongleConsents"]
+                        .contains(&key.as_str()) =>
+                {
                     *old = new;
                 }
                 _ => return Err("settings"),
@@ -303,6 +306,7 @@ impl Hub {
             *s = Settings {
                 keyboard_seen: s.keyboard_seen,
                 consents: std::mem::take(&mut s.consents),
+                dongle_consents: std::mem::take(&mut s.dongle_consents),
                 ..next
             }
         })
@@ -334,6 +338,10 @@ impl Hub {
         let (Link::Ready, Some(id), Some(details)) = (state.link, &state.id, &state.details) else {
             return Ok(());
         };
+        // Через Bluetooth миша не віддає нічого, що можна зберегти.
+        if state.kind == DeviceKind::Mouse && state.connection == Some(Connection::Bluetooth) {
+            return Ok(());
+        }
         // Від клавіатури сюди йдуть лише прочитані кольори: копію записаного веде сам `dev-aula`.
         let shown;
         let details = match details {
@@ -352,29 +360,44 @@ impl Hub {
 
     /// Ставить зміну в чергу пристрою. `confirmed` - власник щойно погодився саме на неї.
     /// Помилка тут означає, що до пристрою нічого не пішло; як закінчився запис, видно у `writes`.
-    pub fn apply(
+    pub fn apply(self: &Arc<Self>, change: Change, confirmed: bool) -> Result<(), &'static str> {
+        let now = self.inner().devices[&change.device()].connection;
+        self.apply_over(change, confirmed, now)
+    }
+
+    /// `over` - з'єднання, яке бачив власник, коли натискав. Через інше не пишемо.
+    pub fn apply_over(
         self: &Arc<Self>,
         mut change: Change,
         confirmed: bool,
+        over: Option<Connection>,
     ) -> Result<(), &'static str> {
+        let mut only = None;
         if change == (Change::Find { on: false }) {
             self.inner().stops_left = STOP_TRIES;
         }
         match (&change, change.write_kind()) {
             // Гучний звук вимикаємо за будь-яких умов.
             (Change::Find { on: false }, _) | (_, None) => {}
-            (_, Some(write)) => self.allow(&mut change, write, confirmed)?,
+            (_, Some(write)) => {
+                self.allow(&mut change, write, confirmed, over)?;
+                only = over;
+            }
         }
         if change == Change::Disconnect && self.is_ringing() {
             // Саме відключення поставить у чергу `finished`.
             self.inner().leaving = true;
             return self.apply(Change::Find { on: false }, false);
         }
-        self.enqueue(change)
+        self.enqueue(change, only)
     }
 
     /// Без умов: їх перевіряє `apply`.
-    fn enqueue(self: &Arc<Self>, change: Change) -> Result<(), &'static str> {
+    fn enqueue(
+        self: &Arc<Self>,
+        change: Change,
+        over: Option<Connection>,
+    ) -> Result<(), &'static str> {
         let kind = change.device();
         change.check().map_err(ErrorCode::code)?;
         let worker = self
@@ -401,9 +424,9 @@ impl Hub {
         }
         self.emit(Event::Changed);
         let hub = Arc::downgrade(self);
-        worker.change(change.clone(), move |result| {
+        worker.change(change.clone(), over, move |result| {
             if let Some(hub) = hub.upgrade() {
-                hub.finished(&change, result);
+                hub.finished(&change, over, result);
             }
         });
         Ok(())
@@ -415,25 +438,33 @@ impl Hub {
         change: &mut Change,
         write: WriteKind,
         confirmed: bool,
+        over: Option<Connection>,
     ) -> Result<(), &'static str> {
         let kind = change.device();
         self.check_conflicts();
         let (state, conflict, known) = {
-            let inner = self.inner();
+            let inner = &mut *self.inner();
             (
                 inner.devices[&kind].clone(),
                 inner.conflicts.iter().any(|c| c.kind == kind),
-                inner.settings.consents.contains(&write),
+                consents(&mut inner.settings, inner.devices[&kind].connection, kind)
+                    .contains(&write),
             )
         };
         if conflict {
             return Err(ErrorCode::Conflict.code());
         }
-        if kind == DeviceKind::Keyboard
-            && state.link == Link::Ready
-            && state.connection != Some(Connection::Cable)
-        {
-            return Err(ErrorCode::NeedCable.code());
+        if state.connection != over {
+            return Err(ErrorCode::Moved.code());
+        }
+        match (state.connection, &state.details) {
+            (Some(Connection::Bluetooth), _) if kind != DeviceKind::Buds => {
+                return Err(ErrorCode::OverBluetooth.code());
+            }
+            (Some(Connection::Dongle), Some(Details::Keyboard(k))) if !k.confirmed => {
+                return Err(ErrorCode::NeedCable.code());
+            }
+            _ => {}
         }
         let (Some(id), Some(details)) = (&state.id, &state.details) else {
             return Err(ErrorCode::NotFound.code());
@@ -484,13 +515,19 @@ impl Hub {
         Ok(())
     }
 
-    fn finished(self: &Arc<Self>, change: &Change, result: Result<bool, ErrorCode>) {
+    fn finished(
+        self: &Arc<Self>,
+        change: &Change,
+        over: Option<Connection>,
+        result: Result<bool, ErrorCode>,
+    ) {
         let kind = change.device();
         // Без справжнього запису команда лишається неперевіреною.
         if let (Ok(true), Some(write)) = (result, change.write_kind()) {
             let _ = self.change(|s| {
-                if !s.consents.contains(&write) {
-                    s.consents.push(write);
+                let known = consents(s, over, kind);
+                if !known.contains(&write) {
+                    known.push(write);
                 }
             });
         }
@@ -550,7 +587,7 @@ impl Hub {
             }
         }
         if let Some(next) = next {
-            let _ = self.enqueue(next);
+            let _ = self.enqueue(next, None);
         }
         self.emit(Event::Changed);
         if *change == (Change::Find { on: true }) && self.is_ringing() {
@@ -582,7 +619,7 @@ impl Hub {
         }
         let due = elapsed >= FIND_TIME || left < STOP_TRIES || self.is_worn();
         if link == Link::Ready && due {
-            let _ = self.enqueue(Change::Find { on: false });
+            let _ = self.enqueue(Change::Find { on: false }, None);
         } else if link != Link::Absent
             && elapsed < FIND_WATCH
             && let Some(worker) = self.workers.get().and_then(|w| w.get(&buds))
@@ -616,8 +653,8 @@ impl Hub {
             let (done, wait) = channel();
             let hub = self.clone();
             let off = Change::Find { on: false };
-            worker.change(off.clone(), move |result| {
-                hub.finished(&off, result);
+            worker.change(off.clone(), None, move |result| {
+                hub.finished(&off, None, result);
                 let _ = done.send(());
             });
             let _ = wait.recv_timeout(left);
@@ -667,6 +704,19 @@ fn next_noise(now: Option<NoiseMode>, cycle: Option<&[NoiseMode]>) -> NoiseMode 
     }
     let at = modes.iter().position(|m| Some(*m) == now);
     modes[at.map_or(0, |i| (i + 1) % modes.len())]
+}
+
+/// Згоди на запис. Через донгл клавіатура має інші команди, тому й згоди там окремі.
+fn consents(
+    settings: &mut Settings,
+    connection: Option<Connection>,
+    kind: DeviceKind,
+) -> &mut Vec<WriteKind> {
+    if (kind, connection) == (DeviceKind::Keyboard, Some(Connection::Dongle)) {
+        &mut settings.dongle_consents
+    } else {
+        &mut settings.consents
+    }
 }
 
 #[cfg(test)]
@@ -823,6 +873,35 @@ mod tests {
         let (radio, _rx) = hub("dongle", "keyboard:low");
         wait(&radio, "dongle", |s| link(s, KEYBOARD) == Link::Ready);
         assert_eq!(radio.apply(binds(0xCD), true), Err("needCable"));
+        // Впізнана через кабель, далі через донгл: згоди окремі.
+        radio.set_scenario(KEYBOARD, Scenario::Ready);
+        wait(&radio, "cable", |s| s.settings.keyboard_seen);
+        radio.apply(binds(0xCD), true).unwrap();
+        wait(&radio, "cable write", |s| {
+            write_state(s, KEYBOARD) == Some(WriteState::Applied)
+        });
+        radio.set_scenario(KEYBOARD, Scenario::Low);
+        let by = |c| {
+            move |s: &Snapshot| {
+                let k = s.devices.iter().find(|d| d.kind == KEYBOARD).unwrap();
+                k.connection == Some(c) && k.link == Link::Ready
+            }
+        };
+        wait(&radio, "dongle again", by(Connection::Dongle));
+        assert_eq!(radio.apply(binds(0xB5), false), Err(CONSENT));
+        // Питання з'явилося ще на кабелі.
+        let asked = Some(Connection::Cable);
+        assert_eq!(radio.apply_over(binds(0xB5), true, asked), Err("moved"));
+        radio.apply(binds(0xB5), true).unwrap();
+        let s = wait(&radio, "dongle write", |s| {
+            !s.settings.dongle_consents.is_empty()
+        });
+        assert_eq!(s.settings.dongle_consents, [WriteKind::KeyboardFn]);
+        let patch = json!({"dongleConsents": ["keyboardLight"]});
+        assert!(radio.patch(patch.as_object().unwrap().clone()).is_err());
+        radio.set_scenario(KEYBOARD, Scenario::Bluetooth);
+        wait(&radio, "bluetooth", by(Connection::Bluetooth));
+        assert_eq!(radio.apply(binds(0xB6), true), Err("overBluetooth"));
 
         let (hub, _rx) = hub("keyboard", "keyboard");
         wait(&hub, "keyboard", |s| link(s, KEYBOARD) == Link::Ready);
@@ -1064,7 +1143,7 @@ mod tests {
         hub.watch_sound(FIND_TIME);
         assert_eq!((left(), hub.is_ringing()), (STOP_TRIES, true));
         for n in (0..STOP_TRIES).rev() {
-            hub.enqueue(Change::Find { on: false }).unwrap();
+            hub.enqueue(Change::Find { on: false }, None).unwrap();
             wait(&hub, "tried", |_| left() == n);
         }
         hub.set_scenario(buds, Scenario::Refusing);

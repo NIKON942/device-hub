@@ -57,8 +57,12 @@ pub enum ErrorCode {
     NotApplied,
     /// Неприпустиме значення.
     Invalid,
-    /// Записувати в клавіатуру можна лише через кабель.
+    /// Донгл спільний для багатьох клавіатур, а ця ще не довела, що вона S75 Pro.
     NeedCable,
+    /// Через Bluetooth пристрій налаштувань не приймає.
+    OverBluetooth,
+    /// Пристрій щойно перейшов на інше з'єднання.
+    Moved,
     /// Запис обірвався посередині.
     Interrupted,
     /// Дані надіслано повністю, але пристрій цього не підтвердив.
@@ -69,7 +73,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 19] = [
+    pub const ALL: [ErrorCode; 21] = [
         ErrorCode::NotFound,
         ErrorCode::Asleep,
         ErrorCode::ChannelBusy,
@@ -85,6 +89,8 @@ impl ErrorCode {
         ErrorCode::NotApplied,
         ErrorCode::Invalid,
         ErrorCode::NeedCable,
+        ErrorCode::OverBluetooth,
+        ErrorCode::Moved,
         ErrorCode::Interrupted,
         ErrorCode::CopyFailed,
         ErrorCode::Unconfirmed,
@@ -108,6 +114,8 @@ impl ErrorCode {
             ErrorCode::NotApplied => "notApplied",
             ErrorCode::Invalid => "invalid",
             ErrorCode::NeedCable => "needCable",
+            ErrorCode::OverBluetooth => "overBluetooth",
+            ErrorCode::Moved => "moved",
             ErrorCode::Interrupted => "interrupted",
             ErrorCode::CopyFailed => "copyFailed",
             ErrorCode::Unconfirmed => "unconfirmed",
@@ -131,7 +139,7 @@ pub enum Link {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Connection {
     Dongle,

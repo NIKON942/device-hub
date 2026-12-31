@@ -1,6 +1,8 @@
 //! Один потік на пристрій. Він єдиний звертається до пристрою, тому дві команди водночас неможливі.
 
-use crate::{Change, Details, DeviceKind, DeviceState, ErrorCode, Link, Reading, unix_now};
+use crate::{
+    Change, Connection, Details, DeviceKind, DeviceState, ErrorCode, Link, Reading, unix_now,
+};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -75,7 +77,7 @@ type Done = Box<dyn FnOnce(Result<bool, ErrorCode>) + Send>;
 
 enum Command {
     Refresh,
-    Change(Change, Done),
+    Change(Change, Option<Connection>, Done),
     Stop,
 }
 
@@ -109,8 +111,14 @@ impl Worker {
                         Wake::Stop => return,
                         Wake::Event => again = AGAIN,
                         Wake::Time => again = if settling { again - 1 } else { 0 },
-                        Wake::Change(change, done) => {
-                            let result = write(device.as_mut(), &change);
+                        Wake::Change(change, over, done) => {
+                            // Поки зміна чекала, пристрій могли перемкнути: згоди на це не було.
+                            let moved = over.is_some() && state.connection != over;
+                            let result = if moved {
+                                Err(ErrorCode::Moved)
+                            } else {
+                                write(device.as_mut(), &change)
+                            };
                             let wrote = result.as_ref().map(|w| w.wrote).map_err(|e| *e);
                             if let Ok(Written {
                                 details: Some(details),
@@ -145,19 +153,22 @@ impl Worker {
 
     /// Стає в чергу. `done` викликається з потоку пристрою один раз, коли зміну підтверджено або
     /// вона не вдалася; `Ok(false)` - таке значення вже було, запису не знадобилося. Сам потік
-    /// невдалий запис не повторює.
+    /// невдалий запис не повторює. `over` - з'єднання, для якого дано згоду: через інше не пишемо.
     pub fn change(
         &self,
         change: Change,
+        over: Option<Connection>,
         done: impl FnOnce(Result<bool, ErrorCode>) + Send + 'static,
     ) {
-        let _ = self.commands.send(Command::Change(change, Box::new(done)));
+        let _ = self
+            .commands
+            .send(Command::Change(change, over, Box::new(done)));
     }
 }
 
 enum Wake {
     Event,
-    Change(Change, Done),
+    Change(Change, Option<Connection>, Done),
     Time,
     Stop,
 }
@@ -188,7 +199,7 @@ fn wait(
             queue.retain(|c| !matches!(c, Command::Refresh));
             Wake::Event
         }
-        Ok(Command::Change(change, done)) => Wake::Change(change, done),
+        Ok(Command::Change(change, over, done)) => Wake::Change(change, over, done),
     }
 }
 
@@ -305,13 +316,31 @@ mod tests {
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
     }
 
+    /// Згода була для одного з'єднання, а поки зміна чекала, пристрій перейшов на інше.
+    #[test]
+    fn a_change_for_another_connection_never_reaches_the_device() {
+        let (w, _rx) = run(vec![Some(Ok(reading(5)))], NEVER);
+        let now = reading(5).connection;
+        let other = [Connection::Cable, Connection::Dongle]
+            .into_iter()
+            .find(|c| *c != now);
+        let (tx, results) = channel();
+        for over in [other, Some(now)] {
+            let tx = tx.clone();
+            let change = Change::Polling { hz: 500 };
+            w.change(change, over, move |r| tx.send(r).unwrap());
+        }
+        let next = || results.recv_timeout(LONG).unwrap();
+        assert_eq!([next(), next()], [Err(ErrorCode::Moved), Ok(true)]);
+    }
+
     #[test]
     fn changes_wait_in_the_queue_and_none_is_lost() {
         let (w, rx) = run(vec![Some(Ok(reading(5)))], NEVER);
         let (tx, results) = channel();
         let ask = |change: Change| {
             let tx = tx.clone();
-            w.change(change, move |r| tx.send(r).unwrap());
+            w.change(change, None, move |r| tx.send(r).unwrap());
         };
         w.refresh();
         ask(Change::Polling { hz: 500 });

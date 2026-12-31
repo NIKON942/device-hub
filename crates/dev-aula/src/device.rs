@@ -3,6 +3,7 @@
 use crate::copy::Copy;
 use crate::protocol::{self, BLOCK, END, Frame, Packet, READ_COLORS, Session, Write};
 use crate::{CABLE, DONGLES};
+use hub_core::bluetooth::Nearby;
 use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
 use hub_core::{
@@ -31,8 +32,19 @@ pub trait Port: Send {
     /// завершити його раніше часу, тому тоді мовчимо зовсім.
     fn is_taken(&self) -> bool;
     fn cable(&self) -> Result<Box<dyn Cable>, ErrorCode>;
-    /// `None` - клавіатура не відповіла.
-    fn ask_dongle(&self, frame: &Frame) -> Result<Option<Frame>, ErrorCode>;
+    /// Канал донгла, на якому клавіатура відповіла на цей запит читання, і сама відповідь.
+    /// `None` - не відповіла.
+    fn radio(&self, request: &Frame) -> Result<Option<Answered>, ErrorCode>;
+    /// Клавіатура під'єднана через Bluetooth. Каже це Windows, самій клавіатурі нічого не йде.
+    fn bluetooth(&self) -> Option<Nearby>;
+}
+
+/// Відкритий канал донгла й перша відповідь на ньому.
+pub type Answered = (Box<dyn Radio>, Frame);
+
+pub trait Radio {
+    /// Надсилає кадр один раз. `None` - клавіатура його не підтвердила.
+    fn ask(&mut self, frame: &Frame) -> Result<Option<Frame>, ErrorCode>;
 }
 
 /// Паузи, без яких клавіатура губить пакети (`aula04Driver.ts`).
@@ -44,6 +56,9 @@ pub struct Pace {
     block: Duration,
     /// Доки нові кольори з'являться на клавішах.
     settle: Duration,
+    /// Між кадрами донгла й після зміни режиму (`aula04Driver.ts`, `aula_s75pro.py`).
+    frame: Duration,
+    mode: Duration,
 }
 
 impl Pace {
@@ -52,12 +67,16 @@ impl Pace {
         read: Duration::from_millis(10),
         block: Duration::from_millis(2),
         settle: Duration::from_millis(300),
+        frame: Duration::from_millis(2),
+        mode: Duration::from_millis(50),
     };
     pub const NONE: Pace = Pace {
         write: Duration::ZERO,
         read: Duration::ZERO,
         block: Duration::ZERO,
         settle: Duration::ZERO,
+        frame: Duration::ZERO,
+        mode: Duration::ZERO,
     };
 }
 
@@ -78,6 +97,10 @@ pub struct Keyboard {
     pace: Pace,
     /// Кольори, прочитані після під'єднання кабелю.
     shown: Vec<KeyColor>,
+    /// Прошивка, про яку клавіатура сказала через донгл. Питаємо раз на під'єднання.
+    radio_firmware: Option<Option<u16>>,
+    /// Як клавіатура була під'єднана під час останнього читання.
+    connection: Option<Connection>,
 }
 
 /// Чому запис не вдався і чи встигла клавіатура почати його.
@@ -101,6 +124,8 @@ impl Keyboard {
             copy,
             pace,
             shown: vec![],
+            radio_firmware: None,
+            connection: None,
         }
     }
 
@@ -170,12 +195,61 @@ impl Keyboard {
         protocol::colors(&block).ok_or(ErrorCode::BadReply)
     }
 
-    fn read_battery(&self) -> Result<u8, ErrorCode> {
-        let request = protocol::battery_request();
-        self.log(Access::Read, &request);
-        let reply = self.port.ask_dongle(&request)?.ok_or(ErrorCode::Asleep)?;
+    fn radio(&self, request: &Frame) -> Result<Answered, ErrorCode> {
+        self.log(Access::Read, request);
+        let (radio, reply) = self.port.radio(request)?.ok_or(ErrorCode::Asleep)?;
         self.log(Access::Reply, &reply);
-        protocol::battery(&reply).ok_or(ErrorCode::BadReply)
+        Ok((radio, reply))
+    }
+
+    fn read_battery(&mut self) -> Result<u8, ErrorCode> {
+        let (_, reply) = self.radio(&protocol::battery_request())?;
+        let percent = protocol::battery(&reply).ok_or(ErrorCode::BadReply)?;
+        if self.radio_firmware.is_none() {
+            // Дрібниця для сторінки "Про пристрій", тож без неї теж добре.
+            let known = self.radio(&protocol::info_request()).ok();
+            self.radio_firmware = Some(known.and_then(|(_, reply)| protocol::info(&reply)));
+        }
+        Ok(percent)
+    }
+
+    /// Канал для запису. Такий самий донгл мають інші клавіатури, тож щоразу питаємо, чи це S75 Pro.
+    fn own_radio(&self) -> Result<Box<dyn Radio>, ErrorCode> {
+        let (radio, reply) = self.radio(&protocol::info_request())?;
+        protocol::info(&reply).ok_or(ErrorCode::NeedCable)?;
+        Ok(radio)
+    }
+
+    /// Кожен кадр одразу пише в пам'ять і має бути підтверджений. Без підтвердження далі не йдемо й
+    /// нічого не повторюємо.
+    fn send_radio(&self, radio: &mut dyn Radio, sessions: &[Session]) -> Result<(), Failure> {
+        let mut left: usize = sessions.iter().map(|s| s.frames().len()).sum();
+        // Навіть невдале надсилання могло дійти: Windows інколи віддає помилку вже після передачі.
+        let started = true;
+        for session in sessions {
+            for frame in session.frames() {
+                self.log(Access::Write, &frame);
+                let reply = radio
+                    .ask(&frame)
+                    .map_err(|error| Failure { error, started })?;
+                left -= 1;
+                let Some(reply) = reply else {
+                    // Останній кадр надіслано, загубитися могла й сама відповідь.
+                    let error = if left == 0 {
+                        ErrorCode::Unconfirmed
+                    } else {
+                        ErrorCode::Asleep
+                    };
+                    return Err(Failure { error, started });
+                };
+                self.log(Access::Reply, &reply);
+                sleep(match session.write {
+                    Write::Light => self.pace.mode,
+                    _ => self.pace.frame,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Команда запису з повтором, доки клавіатура зайнята.
@@ -240,6 +314,20 @@ impl Keyboard {
             }
         }
         unclear.map_or(Ok(()), Err)
+    }
+
+    /// Як клавіатура під'єднана саме зараз.
+    fn now(&self) -> Result<Connection, ErrorCode> {
+        let all = self.port.list()?;
+        if all.iter().any(|d| d.id == CABLE) {
+            Ok(Connection::Cable)
+        } else if self.port.bluetooth().is_some() {
+            Ok(Connection::Bluetooth)
+        } else if all.iter().any(|d| DONGLES.contains(&d.id)) {
+            Ok(Connection::Dongle)
+        } else {
+            Err(ErrorCode::NotFound)
+        }
     }
 
     /// Порівнює кольори на клавішах із записаними. Ефекти й призначення прочитати не можна.
@@ -314,9 +402,19 @@ impl Device for Keyboard {
         let all = self.port.list()?;
         let cable = all.iter().find(|d| d.id == CABLE);
         let dongle = || all.iter().find(|d| DONGLES.contains(&d.id));
+        // Донгл може лишатися в комп'ютері, поки сама клавіатура на Bluetooth.
+        let nearby = cable.is_none().then(|| self.port.bluetooth()).flatten();
         let mut battery = vec![];
-        let (found, connection) = match cable {
-            Some(d) => {
+        let single = |percent| Cell {
+            part: Part::Single,
+            percent,
+            charging: None,
+        };
+        if cable.is_some() || dongle().is_none() {
+            self.radio_firmware = None;
+        }
+        let (id, connection, release) = match (cable, nearby) {
+            (Some(d), _) => {
                 self.seen = true;
                 // Доки не вдасться, а потім уже ні: це значення до запису, а не живий вигляд.
                 // Після обірваного запису не читаємо: читання закінчується командою "кінець", і вона
@@ -326,28 +424,32 @@ impl Device for Keyboard {
                     // Без кольорів клавіатура так само корисна: лише підсвітку не змінити.
                     self.shown = self.read_colors().unwrap_or_default();
                 }
-                (d, Connection::Cable)
+                (d.id, Connection::Cable, Some(d.release))
             }
-            None => {
+            (None, Some(nearby)) => {
+                self.shown.clear();
+                battery.extend(nearby.battery.map(single));
+                (CABLE, Connection::Bluetooth, None)
+            }
+            (None, None) => {
                 self.shown.clear();
                 let d = dongle().ok_or(ErrorCode::NotFound)?;
-                // Чужу клавіатуру з таким самим донглом не питаємо ні про що.
+                // Поки клавіатуру не впізнано через кабель, донгл не питаємо: він може бути чужий.
                 if self.seen && !self.port.is_taken() {
-                    battery.push(Cell {
-                        part: Part::Single,
-                        percent: self.read_battery()?,
-                        charging: None,
-                    });
+                    battery.push(single(self.read_battery()?));
                 }
-                (d, Connection::Dongle)
+                // Впізнана клавіатура та сама, хоч як під'єднана: за цим ID лежать її початкові
+                // кольори. REV донгла - це прошивка донгла, а не клавіатури.
+                let id = if self.seen { CABLE } else { d.id };
+                (id, Connection::Dongle, self.radio_firmware.flatten())
             }
         };
+        self.connection = Some(connection);
         Ok(Reading {
             connection,
             model: "AULA S75 Pro".into(),
-            id: format!("{:04X}:{:04X}", found.id.0, found.id.1),
-            // REV донгла - це прошивка донгла, а не клавіатури.
-            firmware: (connection == Connection::Cable).then(|| firmware(found.release)),
+            id: format!("{:04X}:{:04X}", id.0, id.1),
+            firmware: release.map(firmware),
             battery,
             details: self.details(),
         })
@@ -364,12 +466,21 @@ impl Device for Keyboard {
                 wrote: false,
             });
         }
-        if !self.port.list()?.iter().any(|d| d.id == CABLE) {
-            return Err(ErrorCode::NeedCable);
+        let connection = self.now()?;
+        // Згоду дано на запис саме тим шляхом, який бачив власник.
+        if self.connection.is_some_and(|c| c != connection) {
+            return Err(ErrorCode::Moved);
         }
         if self.port.is_taken() {
             return Err(ErrorCode::Conflict);
         }
+        let mut radio = match connection {
+            Connection::Cable => None,
+            Connection::Bluetooth => return Err(ErrorCode::OverBluetooth),
+            Connection::Dongle if !self.seen => return Err(ErrorCode::NeedCable),
+            // Сонна чи чужа клавіатура виявиться тут, ще до першого кадру запису.
+            Connection::Dongle => Some(self.own_radio()?),
+        };
         // Обрив живлення посеред запису теж має лишити слід, тому позначка лягає на диск до нього.
         if !next.unsure.contains(&kind) {
             next.unsure.push(kind);
@@ -377,7 +488,11 @@ impl Device for Keyboard {
         self.copy
             .save(next.clone())
             .map_err(|_| ErrorCode::CopyFailed)?;
-        if let Err(Failure { error, started }) = self.send(&sessions) {
+        let sent = match &mut radio {
+            Some(radio) => self.send_radio(radio.as_mut(), &sessions),
+            None => self.send(&sessions),
+        };
+        if let Err(Failure { error, started }) = sent {
             if error == ErrorCode::Unconfirmed {
                 return Err(error);
             }
@@ -388,7 +503,8 @@ impl Device for Keyboard {
             let _ = self.copy.save(before);
             return Err(error);
         }
-        if let Change::Paint { paint, .. } = change {
+        // Через донгл кольори не прочитати: є лише підтвердження кадрів.
+        if let (Change::Paint { paint, .. }, None) = (change, &radio) {
             self.compare(paint)?;
         }
         next.unsure.retain(|k| *k != kind && !settles(kind, *k));

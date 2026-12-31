@@ -2,9 +2,10 @@
 
 use crate::device::{Port, Transport};
 use crate::protocol::{REPORT_LEN, Report};
-use crate::{PID, VID};
+use crate::{BLUETOOTH_NAMES, PID, VID};
 use hidapi::{HidApi, HidDevice};
 use hub_core::ErrorCode;
+use hub_core::bluetooth::{self, Nearby};
 
 pub struct HidPort;
 
@@ -23,6 +24,10 @@ impl Port for HidPort {
         Ok(Box::new(Hid(info
             .open_device(&api)
             .map_err(|_| ErrorCode::Io)?)))
+    }
+
+    fn bluetooth(&self) -> Option<Nearby> {
+        bluetooth::find(&BLUETOOTH_NAMES)
     }
 }
 

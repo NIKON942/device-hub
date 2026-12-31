@@ -77,7 +77,10 @@ export function device(kind: Kind, scenario: Scenario): Device {
     case "ready":
     case "refusing":
       return ready;
+    case "bluetooth":
+      return kind === "buds" ? ready : { ...ready, connection: "bluetooth", battery: [{ part: "single", percent: 64, charging: null }] };
     case "low":
+      if (kind === "keyboard") return { ...ready, connection: "dongle", battery: [{ part: "single", percent: 9, charging: null }] };
       return { ...ready, battery: ready.battery.map((c) => ({ ...c, percent: 9 })) };
     case "asleep":
       return { ...ready, link: "asleep", error: "asleep", readAt: now() - 3600 };
@@ -157,6 +160,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       lowBattery: true,
       lowThresholds: [20, 10],
       consents: [],
+      dongleConsents: [],
       hotkeys: { connect: null, noise: null },
         popup: POPUP,
     },
@@ -187,14 +191,16 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
     popupPicture: async () => null,
     setAutostart: (autostart) => change({ autostart }),
-    apply: async (asked, confirmed) => {
+    apply: async (asked, confirmed, connection) => {
       if (asked.type === "connect" || asked.type === "disconnect") {
         return change({ sim: { ...state.sim!, buds: asked.type === "connect" ? "ready" : "absent" } });
       }
       const kind = (["mouse", "keyboard"] as const).find((k) => memory[k] !== changed(memory[k]!, asked)) ?? "buds";
       const write = writeKind(asked);
-      const { consents } = state.settings;
+      const list = kind === "keyboard" && connection === "dongle" ? "dongleConsents" : "consents";
+      const consents = state.settings[list];
       const ask = asked.type === "find" ? asked.on : write && !consents.includes(write);
+      if (write && device(kind, state.sim![kind]).connection !== connection) throw "moved";
       if (ask && !confirmed) throw "consent";
       if (state.sim![kind] === "refusing") {
         return change({ writes: { ...state.writes, [kind]: { state: "failed", error: { mouse: "notSupported", buds: "notWorn", keyboard: "refused" }[kind] } } });
@@ -203,7 +209,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       memory[kind] = changed(memory[kind]!, asked);
       const known = write && !consents.includes(write) ? [...consents, write] : consents;
       await change({
-        settings: { ...state.settings, consents: known },
+        settings: { ...state.settings, [list]: known },
         writes: { ...state.writes, [kind]: { state: "applied", error: null } },
       });
     },

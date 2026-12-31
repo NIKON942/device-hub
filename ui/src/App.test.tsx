@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
 import type { Api, Snapshot } from "./api";
@@ -367,6 +367,29 @@ test("шар Fn: попередження про заміну, зайняті к
   fireEvent.click(screen.getByText(uk["action.apply"]));
   expect((await screen.findByRole("alertdialog")).textContent).toContain("прочитати й зберегти нинішні призначення неможливо");
   expect(apply).toHaveBeenCalledTimes(1);
+});
+
+test("клавіатура: через донгл записувати можна за окремою згодою, через Bluetooth ні", async () => {
+  const settings = { ...(await demo().snapshot()).settings, consents: ["keyboardLight" as const] };
+  const api = await start(demo({ settings, sim: { mouse: "bluetooth", buds: "ready", keyboard: "low" } }));
+  go(uk["device.keyboard"]);
+  expect(screen.getAllByText(uk["write.unverified"]).length).toBeGreaterThan(0);
+  expect(screen.getByText<HTMLButtonElement>(uk["action.apply"]).disabled).toBe(false);
+  // Питання було про донгл: після переходу на кабель стара відповідь нічого не пише.
+  const apply = vi.spyOn(api, "apply");
+  fireEvent.click(screen.getByText(uk["effect.7"]));
+  fireEvent.click(screen.getByText(uk["action.apply"]));
+  expect((await screen.findByRole("alertdialog")).textContent).toContain(uk["consent.dongle"]);
+  await act(() => api.setScenario("keyboard", "ready"));
+  fireEvent.click(screen.getByText(uk["consent.write"]));
+  expect(await screen.findByText(uk["error.moved"])).toBeTruthy();
+  expect(apply.mock.lastCall!.slice(1)).toEqual([true, "dongle"]);
+  await act(() => api.setScenario("keyboard", "bluetooth"));
+  await waitFor(() => expect(screen.getByText<HTMLButtonElement>(uk["action.apply"]).disabled).toBe(true));
+  expect(screen.getByText(uk["error.overBluetooth"])).toBeTruthy();
+  go(uk["device.mouse"]);
+  expect(screen.getByText(uk["error.overBluetooth"])).toBeTruthy();
+  expect(screen.queryByText(uk["mouse.button.left"])).toBeNull();
 });
 
 test("кольори клавіш: пензель, гумка й лише один запис", async () => {

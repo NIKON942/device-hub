@@ -1,10 +1,11 @@
 //! Імітація на рівні пакетів. Порядок команд перевіряє строго: зайвий чи пропущений пакет - помилка.
 //! Записане зберігається, доки працює програма.
 
-use crate::device::{Cable, Port, Usb};
+use crate::device::{Answered, Cable, Port, Radio, Usb};
 use crate::protocol::{APPLY, BEGIN, BLOCK, END, Frame, Packet, READ_COLORS, Write};
 use crate::{CABLE, DONGLES};
 use hub_core::ErrorCode;
+use hub_core::bluetooth::Nearby;
 use hub_core::sim::{Scenario, SimHandle};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,6 +38,10 @@ pub struct Memory {
     pub busy: u8,
     /// На "кінець" завжди відповідати "зайнята", хоч дані й збережено.
     pub vague_end: bool,
+    /// З донглом говорить інша клавіатура.
+    pub foreign: bool,
+    /// Кадр запису дійшов, але Windows повернула помилку.
+    pub broken_send: bool,
 }
 
 impl Memory {
@@ -112,6 +117,48 @@ impl Memory {
         Ok(())
     }
 
+    /// Кадр донгла: пишеться одразу, у відповідь повертається його початок.
+    fn hear(&mut self, f: &Frame) -> Option<Frame> {
+        if let Some(left) = &mut self.cut_after {
+            *left = left.checked_sub(1)?;
+        }
+        let sum = f[..31].iter().fold(0, |sum: u8, b| sum.wrapping_add(*b));
+        assert_eq!(sum, f[31]);
+        let mut reply = *f;
+        match f[0] {
+            0x20 => reply[3] = 9,
+            0x02 => {
+                let pid = if self.foreign { 0x0B } else { 0x0A };
+                let known = [0x40, 0x30, 0, 0, 0x45, 0x0C, pid, 0x80, 0x10, 0x01];
+                reply[3..13].copy_from_slice(&known);
+            }
+            command => {
+                let write = Write::ALL.into_iter().find(|w| w.over_dongle() == command);
+                let write = write.expect("a known command");
+                let part = &f[3..3 + usize::from(f[1])];
+                if write == Write::Light {
+                    let mut all = [0; 64];
+                    all[..part.len()].copy_from_slice(part);
+                    self.flash.insert(write as u8, all.to_vec());
+                } else {
+                    if f[2] == 0 {
+                        self.incoming.clear();
+                    }
+                    assert_eq!(self.incoming.len(), usize::from(f[2]) * 28);
+                    self.incoming.extend(part);
+                    if f[2] < 20 {
+                        return Some(reply);
+                    }
+                    assert_eq!(self.incoming.len(), BLOCK);
+                    let all = std::mem::take(&mut self.incoming);
+                    self.flash.insert(write as u8, all);
+                }
+                self.writes += 1;
+            }
+        }
+        Some(reply)
+    }
+
     fn give(&mut self) -> Result<Packet, ErrorCode> {
         if let Some(reply) = self.reply.take() {
             return Ok(reply);
@@ -158,7 +205,7 @@ impl Port for SimPort {
             }])
         };
         match self.handle.get() {
-            Scenario::Absent => Ok(vec![]),
+            Scenario::Absent | Scenario::Bluetooth => Ok(vec![]),
             Scenario::Asleep => Err(ErrorCode::Asleep),
             Scenario::Busy => Err(ErrorCode::Conflict),
             // Заряд клавіатура віддає лише через донгл.
@@ -180,10 +227,27 @@ impl Port for SimPort {
         }))
     }
 
-    fn ask_dongle(&self, frame: &Frame) -> Result<Option<Frame>, ErrorCode> {
-        let mut reply = *frame;
-        reply[3] = 9;
-        Ok(Some(reply))
+    fn radio(&self, request: &Frame) -> Result<Option<Answered>, ErrorCode> {
+        let mut radio = SimRadio(self.memory.clone());
+        let reply = radio.ask(request)?;
+        Ok(reply.map(|r| (Box::new(radio) as Box<dyn Radio>, r)))
+    }
+
+    fn bluetooth(&self) -> Option<Nearby> {
+        (self.handle.get() == Scenario::Bluetooth).then_some(Nearby { battery: Some(64) })
+    }
+}
+
+struct SimRadio(Arc<Mutex<Memory>>);
+
+impl Radio for SimRadio {
+    fn ask(&mut self, frame: &Frame) -> Result<Option<Frame>, ErrorCode> {
+        let mut memory = lock(&self.0);
+        let reply = memory.hear(frame);
+        if memory.broken_send && !matches!(frame[0], 0x02 | 0x20) {
+            return Err(ErrorCode::Io);
+        }
+        Ok(reply)
     }
 }
 

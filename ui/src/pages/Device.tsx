@@ -45,9 +45,12 @@ function About({ device }: { device: Device }) {
 }
 
 function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; snapshot: Snapshot; set: Setter }) {
+  const { t } = useText();
   const d = device.details;
   if (tab === "about") return <About device={device} />;
   if (tab === "link") return <BudsLink device={device} snapshot={snapshot} set={set} />;
+  // Через Bluetooth миша не віддає жодного налаштування.
+  if (d?.type === "mouse" && device.connection === "bluetooth") return <Note>{t("error.overBluetooth")}</Note>;
   if (device.kind === "buds" && !d) return <ConnectRow device={device} snapshot={snapshot} first />;
   return (
     // Старі дані сонного пристрою видно, але змінити їх не можна.

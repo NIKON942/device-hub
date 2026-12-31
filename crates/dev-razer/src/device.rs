@@ -1,6 +1,7 @@
 use crate::protocol::{
     Answer, Arguments, Query, Report, Write, decode, encode_action, is_known_write, is_read,
 };
+use hub_core::bluetooth::Nearby;
 use hub_core::change::keeps_left_click;
 use hub_core::journal::{Access, Journal};
 use hub_core::worker::{Device, Written};
@@ -19,6 +20,10 @@ pub trait Transport {
 /// Те, що вміє знайти мишу та відкрити її.
 pub trait Port: Send {
     fn open(&self) -> Result<Box<dyn Transport>, ErrorCode>;
+    /// Миша під'єднана через Bluetooth. Каже це Windows, самій миші нічого не йде.
+    fn bluetooth(&self) -> Option<Nearby> {
+        None
+    }
 }
 
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -262,6 +267,56 @@ impl Device for Mouse {
     fn read(&mut self) -> Result<Reading, ErrorCode> {
         // Старі дані не для запису: за ними перевіряємо, чи лишився лівий клік.
         self.last = None;
+        match self.read_dongle() {
+            // Донгл може лишатися в комп'ютері, поки сама миша на Bluetooth.
+            Err(e @ (ErrorCode::NotFound | ErrorCode::Asleep)) => {
+                self.port.bluetooth().map(over_bluetooth).ok_or(e)
+            }
+            other => other,
+        }
+    }
+
+    fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
+        if self.last.is_none() && self.read()?.connection == Connection::Bluetooth {
+            return Err(ErrorCode::OverBluetooth);
+        }
+        // Після невдачі не відомо, що саме записалося, тому забираємо: наступний раз прочитаємо.
+        let mut details = self.last.take().ok_or(ErrorCode::BadReply)?;
+        self.wrote.set(false);
+        self.apply(change, &mut details)?;
+        self.last = Some(details.clone());
+        Ok(Written {
+            details: Some(Details::Mouse(details)),
+            wrote: self.wrote.get(),
+        })
+    }
+}
+
+const MODEL: &str = "DeathAdder V2 X HyperSpeed";
+
+fn id() -> String {
+    format!("{:04X}:{:04X}", crate::VID, crate::PID)
+}
+
+/// Налаштувань через Bluetooth миша не віддає: немає джерела, де це працювало б із цією моделлю.
+fn over_bluetooth(nearby: Nearby) -> Reading {
+    let cell = |percent| Cell {
+        part: Part::Single,
+        percent,
+        charging: None,
+    };
+    Reading {
+        connection: Connection::Bluetooth,
+        model: MODEL.into(),
+        id: id(),
+        firmware: None,
+        battery: nearby.battery.map(cell).into_iter().collect(),
+        details: Details::Mouse(MouseDetails::default()),
+    }
+}
+
+impl Mouse {
+    fn read_dongle(&mut self) -> Result<Reading, ErrorCode> {
         let mut link = self.port.open()?;
         let link = link.as_mut();
         let mut ask = |query| self.ask(link, query);
@@ -288,8 +343,8 @@ impl Device for Mouse {
         self.last = Some(details.clone());
         Ok(Reading {
             connection: Connection::Dongle,
-            model: "DeathAdder V2 X HyperSpeed".into(),
-            id: format!("{:04X}:{:04X}", crate::VID, crate::PID),
+            model: MODEL.into(),
+            id: id(),
             firmware,
             // Батарейка змінна: "заряджається" миша не повідомляє.
             battery: percent
@@ -301,21 +356,6 @@ impl Device for Mouse {
                 .into_iter()
                 .collect(),
             details: Details::Mouse(details),
-        })
-    }
-
-    fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
-        if self.last.is_none() {
-            self.read()?;
-        }
-        // Після невдачі не відомо, що саме записалося, тому забираємо: наступний раз прочитаємо.
-        let mut details = self.last.take().ok_or(ErrorCode::BadReply)?;
-        self.wrote.set(false);
-        self.apply(change, &mut details)?;
-        self.last = Some(details.clone());
-        Ok(Written {
-            details: Some(Details::Mouse(details)),
-            wrote: self.wrote.get(),
         })
     }
 }
@@ -332,6 +372,21 @@ mod tests {
         let mut mouse = crate::mouse(journal.clone(), Some(SimHandle::new(scenario)));
         mouse.deadline = Duration::from_millis(30);
         (mouse.read(), journal)
+    }
+
+    #[test]
+    fn bluetooth_gives_only_the_battery() {
+        let journal = Journal::default();
+        let handle = SimHandle::new(Scenario::Bluetooth);
+        let mut mouse = crate::mouse(journal.clone(), Some(handle));
+        let r = mouse.read().unwrap();
+        assert_eq!(
+            (r.connection, r.battery[0].percent),
+            (Connection::Bluetooth, 64)
+        );
+        let result = mouse.write(&Change::Polling { hz: 500 });
+        assert_eq!(result, Err(ErrorCode::OverBluetooth));
+        assert_eq!(journal.counts(), (0, 0));
     }
 
     #[test]

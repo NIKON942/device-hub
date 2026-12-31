@@ -12,6 +12,8 @@ use hub_core::sim::SimHandle;
 
 pub const VID: u16 = 0x1532;
 pub const PID: u16 = 0x009C;
+/// Частини назви в Bluetooth. Здогад за назвою моделі: у джерелах її немає, перевірити на миші.
+pub const BLUETOOTH_NAMES: [&str; 2] = ["DeathAdder V2 X", "DA V2 X"];
 
 /// Справжня миша або її імітація.
 pub fn mouse(journal: Journal, sim: Option<SimHandle>) -> Mouse {

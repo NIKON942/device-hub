@@ -184,7 +184,7 @@ export function Battery({ device, low }: { device: Device; low: number }) {
     );
   }
   if (device.kind === "keyboard" && device.connection) {
-    return <span className="muted">{t(device.connection === "cable" ? "battery.cable" : "battery.dongle")}</span>;
+    return <span className="muted">{t(device.connection === "cable" ? "battery.cable" : device.connection === "dongle" ? "battery.dongle" : "battery.none")}</span>;
   }
   return <span className="muted">{device.link === "ready" ? t("battery.none") : null}</span>;
 }

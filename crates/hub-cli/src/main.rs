@@ -2,7 +2,7 @@
 
 use hub_core::i18n::{t, tf};
 use hub_core::journal::{Access, Journal};
-use hub_core::settings::{Lang, data_dir};
+use hub_core::settings::{Lang, Store, data_dir};
 use hub_core::sim::Mode;
 use hub_core::worker::{Device, read};
 use hub_core::{Cell, Details, DeviceKind, DeviceState, Link, Part, conflicts, unix_now};
@@ -50,7 +50,8 @@ fn main() -> ExitCode {
                         DeviceKind::Keyboard => {
                             Box::new(dev_aula::keyboard(
                                 journal,
-                                false,
+                                // Донгл питаємо, лише якщо програма вже впізнала клавіатуру.
+                                Store::new(data_dir(mode)).load().keyboard_seen,
                                 // Лише щоб знати про обірваний запис.
                                 Some(&data_dir(mode)),
                                 sim,

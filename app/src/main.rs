@@ -8,7 +8,7 @@ mod window;
 
 use hub::{Event, Hub, Snapshot};
 use hub_core::sim::{Mode, Scenario};
-use hub_core::{Change, DeviceKind};
+use hub_core::{Change, Connection, DeviceKind};
 use shell::Action;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -45,8 +45,13 @@ fn set_autostart(hub: Hubs, on: bool) -> Result<(), &'static str> {
 
 /// Помилка означає, що до пристрою нічого не пішло. Код `consent` - спершу спитати власника.
 #[tauri::command]
-fn apply_change(hub: Hubs, change: Change, confirmed: bool) -> Result<(), &'static str> {
-    hub.apply(change, confirmed)
+fn apply_change(
+    hub: Hubs,
+    change: Change,
+    confirmed: bool,
+    connection: Option<Connection>,
+) -> Result<(), &'static str> {
+    hub.apply_over(change, confirmed, connection)
 }
 
 #[tauri::command]

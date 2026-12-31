@@ -1,7 +1,7 @@
 //! Клавіатура AULA S75 Pro. Протокол перенесено з AULA Toolkit (`aula04.ts`, `aula04Driver.ts`).
 //!
-//! Усі записи перелічено в `protocol::Write`, інших команд запису в крейті немає. Записуємо лише
-//! через кабель: донгл не підтверджує прийнятого.
+//! Усі записи перелічено в `protocol::Write`, інших команд запису в крейті немає. Записуємо
+//! через кабель і донгл. Через Bluetooth клавіатура налаштувань не приймає, відомий лише заряд.
 
 mod copy;
 mod device;
@@ -11,7 +11,7 @@ mod sim;
 #[cfg(test)]
 mod tests;
 
-pub use device::{Cable, Keyboard, Port, Usb};
+pub use device::{Answered, Cable, Keyboard, Port, Radio, Usb};
 
 use hub_core::journal::Journal;
 use hub_core::sim::SimHandle;
@@ -21,6 +21,9 @@ use std::path::Path;
 pub const CABLE: (u16, u16) = (0x0C45, 0x800A);
 /// Донгл спільний для багатьох клавіатур. Другий ID - з AULA Toolkit (`s75pro.ts`).
 pub const DONGLES: [(u16, u16); 2] = [(0x05AC, 0x024F), (0x0C45, 0xFEFE)];
+
+/// Частина назви, під якою клавіатуру бачить Bluetooth (`s75pro.ts`).
+pub const BLUETOOTH_NAMES: [&str; 1] = ["S75"];
 
 /// Справжня клавіатура або її імітація. `seen` - цю клавіатуру вже бачили через кабель. У `folder`
 /// лежить копія останнього записаного; без папки записувати не можна.

@@ -27,6 +27,19 @@ const { P, S75PRO, Aula04Driver } = await import(pathToFileURL(`${build}/bundle.
 
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
+/** Те саме через донгл: кадри, на кожен з яких приходить відлуння. */
+async function framed(call) {
+  const frames = [];
+  const dongle = {
+    exclusive: (run) => run(),
+    flushInput() {},
+    write: async (_id, bytes) => void frames.push(hex(bytes)),
+    nextInput: async () => Buffer.from(frames.at(-1), "hex"),
+  };
+  await call(new Aula04Driver(S75PRO, { dongle, screenCandidates: [] }, { log() {} }));
+  return frames;
+}
+
 /** Усе, що драйвер надсилає під час однієї дії, по пакетах. */
 async function sent(call) {
   const packets = [];
@@ -83,7 +96,8 @@ const keymaps = [
 
 const colors = (list) => Object.fromEntries(list.map((c) => [c.key, c.color]));
 const actions = (list) => Object.fromEntries(list.map((b) => [b.key, toolkitAction(b.action)]));
-const all = (list, run) => Promise.all(list.map(async (input) => ({ input, packets: await sent((d) => run(d, input)) })));
+const all = (list, run) =>
+  Promise.all(list.map(async (input) => ({ input, packets: await sent((d) => run(d, input)), frames: await framed((d) => run(d, input)) })));
 
 const fixtures = {
   layout: S75PRO.layout.map((k) => [k.code, k.idx, k.light]),

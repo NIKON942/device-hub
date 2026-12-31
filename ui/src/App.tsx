@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Api, Change, Kind, Snapshot } from "./api";
+import { type Api, type Change, type Connection, type Kind, type Snapshot, writeKind } from "./api";
 import { ChangesContext } from "./changes";
 import { Ask } from "./components/Ask";
 import { Note } from "./components/controls";
@@ -41,7 +41,7 @@ export function App({ api }: { api: Api }) {
   const [page, setPage] = useState<Page>(() => toPage(location.hash.slice(1)));
   const [failure, setFailure] = useState<string>();
   /** Зміна, на яку чекаємо згоди. */
-  const [asked, setAsked] = useState<Change>();
+  const [asked, setAsked] = useState<{ change: Change; connection: Connection | null }>();
   /** Кольори, які власник підбирає просто зараз. */
   const [draft, setDraft] = useState<Draft>();
   useDocument(snapshot?.settings, draft);
@@ -73,16 +73,23 @@ export function App({ api }: { api: Api }) {
   }, []);
 
   const apply = useCallback(
-    (change: Change, confirmed: boolean) => {
+    (change: Change, confirmed: boolean, connection: Connection | null) => {
       setFailure(undefined);
       setAsked(undefined);
       // Повернення початкових кнопок стирає нинішні, тому про нього питаємо завжди.
-      if (change.type === "restoreButtons" && !confirmed) return setAsked(change);
-      api.apply(change, confirmed).catch((code: unknown) => (code === "consent" ? setAsked(change) : setFailure(String(code))));
+      if (change.type === "restoreButtons" && !confirmed) return setAsked({ change, connection });
+      api.apply(change, confirmed, connection).catch((code: unknown) => (code === "consent" ? setAsked({ change, connection }) : setFailure(String(code))));
     },
     [api],
   );
-  const send = useCallback((change: Change) => apply(change, false), [apply]);
+  const devices = snapshot?.devices;
+  const send = useCallback(
+    (change: Change) => {
+      const kind = writeKind(change);
+      apply(change, false, devices?.find((d) => kind?.startsWith(d.kind))?.connection ?? null);
+    },
+    [apply, devices],
+  );
 
   if (!snapshot) return null;
   const lang = snapshot.settings.language;
@@ -116,7 +123,7 @@ export function App({ api }: { api: Api }) {
             {link("settings")}
           </nav>
           <main className="page">
-            {asked && <Ask change={asked} yes={() => apply(asked, true)} no={() => setAsked(undefined)} />}
+            {asked && <Ask {...asked} yes={() => apply(asked.change, true, asked.connection)} no={() => setAsked(undefined)} />}
             {failure && (
               <div role="alert">
                 <Note>{translate(lang, errorKey(failure))}</Note>

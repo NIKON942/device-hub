@@ -20,7 +20,7 @@ function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
     <>
       {!d && device.error && <Value label={t(errorKey(device.error))}>{null}</Value>}
       <fieldset disabled={device.link !== "ready"}>
-        {d?.type === "mouse" && (
+        {d?.type === "mouse" && device.connection !== "bluetooth" && (
           <>
             <DpiRow mouse={d} />
             <PollingRow mouse={d} />
@@ -28,7 +28,7 @@ function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
         )}
         {d?.type === "buds" && <NoiseRow buds={d} />}
         {d?.type === "keyboard" && (
-          <Value label={t("tab.light")}>{!d.confirmed ? t("keyboard.unconfirmed") : t(lightName(d))}</Value>
+          <Value label={t("tab.light")}>{!d.confirmed && device.connection === "dongle" ? t("keyboard.unconfirmed") : t(lightName(d))}</Value>
         )}
       </fieldset>
       {device.kind === "buds" && <ConnectRow device={device} snapshot={snapshot} />}

@@ -1,16 +1,19 @@
 //! Справжня клавіатура через hidapi. Відкривається лише на час одного читання чи запису.
 
-use crate::device::{Cable, Port, Usb};
-use crate::protocol::{Frame, Packet};
-use crate::{CABLE, DONGLES};
+use crate::device::{Answered, Cable, Port, Radio, Usb};
+use crate::protocol::{Frame, Packet, is_echo};
+use crate::{BLUETOOTH_NAMES, CABLE, DONGLES};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
+use hub_core::bluetooth::{self, Nearby};
 use hub_core::{DeviceKind, ErrorCode, conflicts};
 use std::time::{Duration, Instant};
 
 /// Інтерфейси, на яких клавіатура й донгл приймають команди (`s75pro.ts`).
 const CABLE_INTERFACE: i32 = 0;
 const DONGLE_INTERFACE: i32 = 3;
-const DONGLE_WAIT: Duration = Duration::from_millis(300);
+const READ_WAIT: Duration = Duration::from_millis(300);
+/// Перший кадр блоку ще й стирає сторінку пам'яті, тож чекаємо довше, як web-driver.
+const WRITE_WAIT: Duration = Duration::from_secs(1);
 
 pub struct HidPort;
 
@@ -52,7 +55,7 @@ impl Port for HidPort {
             .ok_or(ErrorCode::Io)
     }
 
-    fn ask_dongle(&self, frame: &Frame) -> Result<Option<Frame>, ErrorCode> {
+    fn radio(&self, request: &Frame) -> Result<Option<Answered>, ErrorCode> {
         let api = api()?;
         let mut all: Vec<&DeviceInfo> = api
             .device_list()
@@ -60,27 +63,41 @@ impl Port for HidPort {
             .collect();
         // Спершу колекції виробника.
         all.sort_by_key(|d| d.usage_page() < 0xFF00);
-        let mut report = [0; 33];
-        report[1..].copy_from_slice(frame);
         for info in all {
-            // Колекція без такого звіту відхиляє його ще у Windows.
             let Ok(hid) = info.open_device(&api) else {
                 continue;
             };
-            if hid.write(&report).is_err() {
-                continue;
-            }
-            if let Some(reply) = answer(&hid, frame) {
-                return Ok(Some(reply));
+            // Колекція без такого звіту відхиляє його ще у Windows.
+            if let Ok(Some(reply)) = transfer(&hid, request, READ_WAIT) {
+                return Ok(Some((Box::new(Dongle(hid)), reply)));
             }
         }
         Ok(None)
     }
+
+    fn bluetooth(&self) -> Option<Nearby> {
+        bluetooth::find(&BLUETOOTH_NAMES)
+    }
+}
+
+struct Dongle(HidDevice);
+
+impl Radio for Dongle {
+    fn ask(&mut self, frame: &Frame) -> Result<Option<Frame>, ErrorCode> {
+        transfer(&self.0, frame, WRITE_WAIT)
+    }
+}
+
+fn transfer(hid: &HidDevice, frame: &Frame, wait: Duration) -> Result<Option<Frame>, ErrorCode> {
+    let mut report = [0; 33];
+    report[1..].copy_from_slice(frame);
+    hid.write(&report).map_err(|_| ErrorCode::Io)?;
+    Ok(answer(hid, frame, wait))
 }
 
 /// Перша відповідь саме на цю команду.
-fn answer(hid: &HidDevice, frame: &Frame) -> Option<Frame> {
-    let end = Instant::now() + DONGLE_WAIT;
+fn answer(hid: &HidDevice, frame: &Frame, wait: Duration) -> Option<Frame> {
+    let end = Instant::now() + wait;
     loop {
         let left = end.checked_duration_since(Instant::now())?;
         let mut buffer = [0; 33];
@@ -92,8 +109,9 @@ fn answer(hid: &HidDevice, frame: &Frame) -> Option<Frame> {
             33 => &buffer[1..],
             _ => continue,
         };
-        if body[..3] == frame[..3] {
-            return body.try_into().ok();
+        let reply: Frame = body.try_into().ok()?;
+        if is_echo(frame, &reply) {
+            return Some(reply);
         }
     }
 }

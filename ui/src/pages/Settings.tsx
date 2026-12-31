@@ -6,7 +6,7 @@ import type { Draft } from "../theme";
 import { PopupSettings } from "./PopupSettings";
 import { ThemeSettings } from "./ThemeSettings";
 
-const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy", "refusing"];
+const SCENARIOS: Scenario[] = ["ready", "low", "asleep", "absent", "busy", "refusing", "bluetooth"];
 const THRESHOLDS = ["30,15", "20,10", "15,5", "20", "10"];
 
 export interface Props {
@@ -103,7 +103,7 @@ function Main({ snapshot, api, run }: Props) {
               <Select
                 label={t(`device.${kind}`)}
                 value={snapshot.sim![kind]}
-                options={SCENARIOS.map((value) => ({ value, label: t(`sim.${value}`) }))}
+                options={SCENARIOS.filter((s) => s !== "bluetooth" || kind !== "buds").map((value) => ({ value, label: t(`sim.${value}`) }))}
                 onChange={(scenario) => run(api.setScenario(kind, scenario))}
               />
             </Row>

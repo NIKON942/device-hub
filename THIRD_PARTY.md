@@ -13,7 +13,7 @@ Device Hub має ліцензію [GPL-3.0](LICENSE) (`GPL-3.0-only`). Усі �
 | [OpenRazer](https://github.com/openrazer/openrazer) | GPL-2.0-or-later, тут за GPL-3.0 / *used under GPL-3.0* | команди миші в `crates/dev-razer`<br>*mouse commands* |
 | [freenapse](https://github.com/MatthewSaintBull/freenapse) | MIT | формат призначення кнопок миші та приклади для тестів<br>*mouse button assignment format and test examples* |
 | [open-rzr](https://github.com/aspidovss/open-rzr) | MIT | звірка команд миші<br>*cross-check of mouse commands* |
-| [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) | MIT | напрями ефектів і факти про прошивку клавіатури<br>*effect directions and keyboard firmware facts* |
+| [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) | MIT | напрями ефектів, запит моделі через донгл і факти про прошивку клавіатури<br>*effect directions, the model query over the dongle and keyboard firmware facts* |
 | [aula-s75-pro-web-driver](https://github.com/tahmidxp96/aula-s75-pro-web-driver) | MIT OR 0BSD | порядок команд запису, вісім кольорів клавіатури<br>*write sequence, the keyboard's eight colours* |
 | [Onest](https://github.com/googlefonts/onest) | OFL-1.1 | шрифт: `design/fonts`, `app/fonts`; ліцензія поруч<br>*typeface; the licence is next to the files* |
 

@@ -6,7 +6,7 @@ export type Kind = "mouse" | "buds" | "keyboard";
 export type Link = "unknown" | "ready" | "asleep" | "absent" | "failed";
 export type Part = "single" | "left" | "right" | "case";
 export type Noise = "cancelling" | "off" | "transparency" | "transparencyVoice";
-export type Scenario = "ready" | "low" | "asleep" | "absent" | "busy" | "refusing";
+export type Scenario = "ready" | "low" | "asleep" | "absent" | "busy" | "refusing" | "bluetooth";
 export type ColorName =
   | "bg"
   | "panel"
@@ -187,7 +187,7 @@ export interface Device {
   kind: Kind;
   link: Link;
   error: string | null;
-  connection: "dongle" | "cable" | "bluetooth" | null;
+  connection: Connection | null;
   model: string | null;
   id: string | null;
   firmware: string | null;
@@ -197,6 +197,7 @@ export interface Device {
   readAt: number | null;
 }
 
+export type Connection = "dongle" | "cable" | "bluetooth";
 export type PopupData = "battery" | "connection" | "dpi" | "polling" | "noise" | "equalizer" | "lighting";
 export type PopupButtons = "dpi" | "polling" | "noise" | "connect";
 /** Що показує спливна панель. Порядок у списку - порядок на панелі. */
@@ -221,6 +222,8 @@ export interface Settings {
   lowThresholds: number[];
   /** Типи запису, які пристрій власника вже підтвердив. */
   consents: WriteKind[];
+  /** Згоди на запис у клавіатуру через донгл: там інші команди. */
+  dongleConsents: WriteKind[];
   hotkeys: { connect: Combo | null; noise: Combo | null };
   /** Порожній список програма замінює типовим. */
   popup: PopupDevice[];
@@ -246,7 +249,8 @@ export interface Api {
   changeSettings(patch: Partial<Settings>): Promise<void>;
   setAutostart(on: boolean): Promise<void>;
   /** Помилка - до пристрою нічого не пішло. Код `consent` - спершу спитати власника. */
-  apply(change: Change, confirmed: boolean): Promise<void>;
+  /** `connection` - те, яке бачить власник: якщо пристрій уже на іншому, запису не буде. */
+  apply(change: Change, confirmed: boolean, connection: Connection | null): Promise<void>;
   setScenario(kind: Kind, scenario: Scenario): Promise<void>;
   /** Спливна панель картинкою PNG, намальована самою програмою. `null` у браузері. */
   popupPicture(scale: number): Promise<ArrayBuffer | null>;
@@ -265,7 +269,7 @@ const tauri: Api = {
   refresh: () => invoke("refresh"),
   changeSettings: (patch) => invoke("change_settings", { patch }),
   setAutostart: (on) => invoke("set_autostart", { on }),
-  apply: (change, confirmed) => invoke("apply_change", { change, confirmed }),
+  apply: (change, confirmed, connection) => invoke("apply_change", { change, confirmed, connection }),
   setScenario: (kind, scenario) => invoke("set_scenario", { kind, scenario }),
   popupPicture: (scale) => invoke("popup_picture", { scale }),
   onChange: (call) => subscribe("changed", call),
