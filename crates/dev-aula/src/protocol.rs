@@ -123,15 +123,24 @@ impl Stored {
     }
 }
 
+/// Скільки байтів останній кадр донгла записує поза блоком: 21 кадр по 28 байтів замість 576.
+pub const SPILL: u32 = (PART * 21 - BLOCK) as u32;
+
 /// Чи збігається прочитане із сумою байтів, яку клавіатура каже у відповіді на "кінець". Прошивка
 /// додає до суми ще один пакет після потрібних: порожній або стертий, з самих `FF`. `next` - пакет
-/// шару Fn: він лежить одразу за макросами.
+/// шару Fn: він лежить одразу за макросами. Після запису через донгл цей пакет починається з нулів,
+/// якими доповнено останній кадр: блок закінчується раніше за нього.
 pub fn is_whole(block: &[u8], end: &Packet, next: Option<&Packet>) -> bool {
     let bytes = |all: &[u8]| all.iter().map(|b| u32::from(*b)).sum::<u32>();
     let sum = bytes(block);
     let told = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
     (end[1], end[3]) == (END, 0x01) && {
-        [sum, sum + 64 * 0xFF].contains(&told) || next.is_some_and(|n| sum + bytes(n) == told)
+        let signed = block.len() == BLOCK && block.ends_with(&[0xAA, 0x55]);
+        let spill = if signed { SPILL } else { 0 };
+        [0, 64, 64 - spill]
+            .map(|erased| sum + erased * 0xFF)
+            .contains(&told)
+            || next.is_some_and(|n| sum + bytes(n) == told)
     }
 }
 
@@ -878,7 +887,16 @@ pub(crate) mod tests {
         assert_eq!(stored_binds(&late), None);
         // Сума - точна або зі стертим пакетом, а не будь-яка між ними.
         let sum: u32 = good.iter().map(|b| u32::from(*b)).sum();
-        for (more, whole) in [(0, true), (0x3FC0, true), (255, false), (0x3FBF, false)] {
+        // Третє число прочитано з клавіатури після запису через донгл: 52 стерті байти.
+        let cases = [
+            (0, true),
+            (0x3FC0, true),
+            (0x33CC, true),
+            (255, false),
+            (0x3FBF, false),
+            (0x33CB, false),
+        ];
+        for (more, whole) in cases {
             let mut end = command(END, 0);
             end[3] = 1;
             end[4..8].copy_from_slice(&(sum + more).to_le_bytes());

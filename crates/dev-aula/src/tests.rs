@@ -332,6 +332,23 @@ fn dongle_writes_the_same_memory_as_the_cable() {
     assert_eq!(a, b);
 }
 
+/// Останній кадр донгла доповнено нулями, і вони лягають за блоком: кабель однаково має його читати.
+#[test]
+fn what_the_dongle_wrote_can_be_read_and_replaced_over_the_cable() {
+    let mut b = on_dongle("dongle-then-cable");
+    b.details();
+    for change in [painted(5), keymap(Layer::Base, 5), keymap(Layer::Fn, 6)] {
+        b.keyboard.write(&change).unwrap();
+    }
+    // Щоб видно було саме прочитане, а не копію програми.
+    foreign_layer(&b, Write::FnKeys, &[]);
+    b.handle.set(Scenario::Ready);
+    let now = replug(&mut b);
+    assert_eq!(now.fn_layer, Some(vec![]));
+    assert!(now.base.is_some_and(|base| base.len() == 1));
+    b.keyboard.write(&keymap(Layer::Base, 7)).unwrap();
+}
+
 /// Кадр загубився: після кожного з кадрів по черзі.
 #[test]
 fn a_lost_frame_stops_the_dongle_write() {

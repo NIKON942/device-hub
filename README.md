@@ -13,7 +13,7 @@ One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbu
 | Device | Connection | Tested on the device |
 |---|---|---|
 | Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | over the dongle: settings, buttons, launching a program |
-| OPPO Enco Air2 Pro earbuds | Bluetooth | settings; find sound not yet |
+| OPPO Enco Air2 Pro earbuds | Bluetooth | settings, find sound |
 | AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | over the cable: effects, key colours, both key layers, macros, sleep time, clock; over the dongle the keyboard accepts the same writes; screen pictures and reset not yet |
 
 Other models are not supported, even similar ones.

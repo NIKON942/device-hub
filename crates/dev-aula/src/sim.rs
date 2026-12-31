@@ -34,6 +34,20 @@ enum Step {
     Recalling(Stored, usize),
 }
 
+/// Команда, якою пишуть цей блок. Лише блоки, що через донгл ідуть 21 кадром.
+fn written_by(block: Stored) -> Option<u8> {
+    let write = match block {
+        Stored::Colors => Write::Colors,
+        Stored::BaseKeys => Write::BaseKeys,
+        Stored::FnKeys => Write::FnKeys,
+        _ => return None,
+    };
+    Some(write as u8)
+}
+
+/// Решта стертого пакета після нулів донгла.
+const ERASED: u32 = (64 - crate::protocol::SPILL) * 0xFF;
+
 #[derive(Default)]
 pub struct Memory {
     step: Step,
@@ -42,6 +56,8 @@ pub struct Memory {
     reply: Option<Packet>,
     /// Останні дані кожної команди запису.
     pub flash: BTreeMap<u8, Vec<u8>>,
+    /// Блоки, за якими лишилися нулі останнього кадру донгла.
+    spilled: Vec<Stored>,
     /// Скільки разів писали у flash: пам'ять клавіатури зношується.
     pub writes: usize,
     /// Скільки ще пакетів запису прийме кабель, перш ніж "відірветься".
@@ -290,6 +306,7 @@ impl Memory {
                 } else if !self.stuck {
                     self.flash.insert(op, data);
                 }
+                self.spilled.retain(|block| written_by(*block) != Some(op));
                 self.writes += 1;
                 if op == Write::Macros as u8 {
                     Step::SavedMacros
@@ -325,6 +342,7 @@ impl Memory {
                         let next = self.recall(Stored::FnKeys);
                         sum + next[..64].iter().map(|b| u32::from(*b)).sum::<u32>()
                     }
+                    _ if self.spilled.contains(&what) => sum + ERASED,
                     _ => sum,
                 };
                 let sum = if self.garbled { sum / 2 } else { sum };
@@ -390,6 +408,8 @@ impl Memory {
                         return Some(reply);
                     }
                     assert_eq!(self.incoming.len(), BLOCK);
+                    let block = |b: &Stored| written_by(*b) == Some(write as u8);
+                    self.spilled.extend(Stored::ALL.into_iter().filter(block));
                     let all = std::mem::take(&mut self.incoming);
                     self.flash.insert(write as u8, all);
                 }
