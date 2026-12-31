@@ -1,0 +1,262 @@
+//! Панель завдань: де вона, що на ній зайнято, чи не закрив її повноекранний застосунок.
+//! Перенесено з Enco Widget власника.
+
+use crate::system::registry_number;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+const ADVANCED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+const PERSONALIZE: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+/// Місце під погоду Windows 11, коли вона ввімкнена.
+const WEATHER_WIDTH: i32 = 190;
+/// Проміжок між блоком і кнопками панелі.
+const GAP: i32 = 4;
+/// Сама Windows: робочий стіл, панель, перемикач вікон, а також "Пуск", пошук і екран блокування
+/// (`CoreWindow`; повноекранні програми з Microsoft Store мають інший клас).
+const SHELL: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "XamlExplorerHostIslandWindow",
+    "Windows.UI.Core.CoreWindow",
+];
+
+#[derive(Clone, Copy)]
+pub struct Taskbar {
+    pub rect: RECT,
+    pub scale: f32,
+    /// Лівий край області годинника.
+    tray_left: Option<i32>,
+}
+
+impl Taskbar {
+    /// Відступ у логічних пікселях від лівого краю панелі.
+    pub fn logical(&self, x: i32) -> f32 {
+        (x - self.rect.left) as f32 / self.scale
+    }
+
+    pub fn width(&self) -> i32 {
+        self.logical(self.rect.right).round() as i32
+    }
+
+    /// Зліва, якщо там вільно, інакше біля годинника.
+    fn default_offset(&self, width: i32) -> i32 {
+        let on = |name| registry_number(ADVANCED, name).unwrap_or(1) == 1;
+        let tray = self
+            .tray_left
+            .map_or(self.width() - 200, |x| self.logical(x).round() as i32);
+        pick_offset(on(w!("TaskbarAl")), on(w!("TaskbarDa")), tray, width)
+    }
+
+    /// Де стати блоку: бажане місце, зсунуте з кнопок. `busy` - у фізичних пікселях екрана.
+    pub fn place(&self, wanted: Option<i32>, width: i32, busy: &[(i32, i32)]) -> i32 {
+        let wanted = wanted.unwrap_or_else(|| self.default_offset(width));
+        let edge = |x: i32, up: bool| {
+            let x = self.logical(x);
+            if up {
+                x.ceil() as i32 + GAP
+            } else {
+                x.floor() as i32 - GAP
+            }
+        };
+        let busy: Vec<_> = busy
+            .iter()
+            .map(|(l, r)| (edge(*l, false), edge(*r, true)))
+            .collect();
+        nearest_free(wanted, width, self.width(), &busy)
+    }
+
+    /// Панель з автоприховуванням зараз за краєм екрана.
+    pub fn is_away(&self) -> bool {
+        // SAFETY: без вказівників.
+        let screen = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let seen = self.rect.bottom.min(screen) - self.rect.top.max(0);
+        seen * 2 < self.rect.bottom - self.rect.top
+    }
+}
+
+fn pick_offset(centered: bool, weather: bool, tray_left: i32, width: i32) -> i32 {
+    match (centered, weather) {
+        (true, true) => WEATHER_WIDTH,
+        (true, false) => 8,
+        (false, _) => (tray_left - width - 8).max(0),
+    }
+}
+
+/// Найближчий до `offset` відступ, на якому блок не накриває жодної кнопки.
+fn nearest_free(offset: i32, width: i32, bar_width: i32, busy: &[(i32, i32)]) -> i32 {
+    let free = |x: &i32| {
+        let inside = (0..=bar_width - width).contains(x);
+        inside
+            && busy
+                .iter()
+                .all(|(left, right)| x + width <= *left || x >= right)
+    };
+    std::iter::once(offset)
+        .chain(busy.iter().map(|(left, _)| left - width))
+        .chain(busy.iter().map(|(_, right)| *right))
+        .filter(free)
+        .min_by_key(|x| (x - offset).abs())
+        // Вільного місця немає зовсім: лишаємо, де просили, але в межах панелі.
+        .unwrap_or(offset.min(bar_width - width).max(0))
+}
+
+/// Тема панелі завдань, вона може відрізнятися від теми програм.
+pub fn is_light() -> bool {
+    registry_number(PERSONALIZE, w!("SystemUsesLightTheme")) == Some(1)
+}
+
+pub fn apps_are_light() -> bool {
+    registry_number(PERSONALIZE, w!("AppsUseLightTheme")) != Some(0)
+}
+
+pub fn handle() -> Option<HWND> {
+    // SAFETY: без вказівників, крім сталих рядків.
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() }
+}
+
+fn rect_of(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: вказівник на місцеву змінну; для неіснуючого вікна API поверне помилку.
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    Some(rect)
+}
+
+/// Головна панель завдань. Вертикальну не підтримуємо.
+pub fn find() -> Option<Taskbar> {
+    let hwnd = handle()?;
+    let rect = rect_of(hwnd).filter(|r| r.right - r.left > r.bottom - r.top)?;
+    // SAFETY: дескриптор щойно знайдено, без нього API повертає помилку або 0.
+    let (tray, dpi) = unsafe {
+        (
+            FindWindowExW(Some(hwnd), None, w!("TrayNotifyWnd"), None).ok(),
+            GetDpiForWindow(hwnd),
+        )
+    };
+    let tray_left = tray.and_then(rect_of).map(|r| r.left);
+    Some(Taskbar {
+        rect,
+        scale: dpi.max(96) as f32 / 96.0,
+        tray_left,
+    })
+}
+
+/// Чи займає активне вікно весь головний екран (відео, гра): тоді блок ховається.
+pub fn fullscreen_app() -> bool {
+    // SAFETY: буфер назви належить нам, його довжину API знає зі зрізу.
+    unsafe {
+        let active = GetForegroundWindow();
+        let Some(rect) = rect_of(active) else {
+            return false;
+        };
+        let mut name = [0u16; 64];
+        let size = GetClassNameW(active, &mut name).max(0) as usize;
+        !SHELL.contains(&String::from_utf16_lossy(&name[..size]).as_str())
+            && rect.left <= 0
+            && rect.top <= 0
+            && rect.right >= GetSystemMetrics(SM_CXSCREEN)
+            && rect.bottom >= GetSystemMetrics(SM_CYSCREEN)
+    }
+}
+
+/// Повертає блок над панель, якщо та піднялася. Меню та інші вікна не перекриває.
+pub fn raise_above(hwnd: HWND) {
+    // SAFETY: лише обхід порядку вікон, зниклі вікна дають помилку й кінець обходу.
+    unsafe {
+        let mut current = handle();
+        if current.is_none() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        while let Some(window) = current {
+            current = GetWindow(window, GW_HWNDPREV).ok();
+            if current == Some(hwnd) {
+                return;
+            }
+        }
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+}
+
+/// Ліві та праві краї кнопок панелі. Може тривати довго, тому викликати в окремому потоці.
+pub fn read_buttons() -> windows::core::Result<Vec<(i32, i32)>> {
+    let Some(bar) = handle() else {
+        return Ok(vec![]);
+    };
+    // SAFETY: COM запущено в цьому ж потоці й закрито після останнього звернення.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let found = buttons_of(bar);
+        CoUninitialize();
+        found
+    }
+}
+
+/// # Safety
+/// COM має бути запущений у цьому потоці.
+unsafe fn buttons_of(bar: HWND) -> windows::core::Result<Vec<(i32, i32)>> {
+    // SAFETY: умову про COM виконує той, хто викликає.
+    unsafe {
+        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+        let root = automation.ElementFromHandle(bar)?;
+        let kind = VARIANT::from(UIA_ButtonControlTypeId.0);
+        let is_button = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
+        let found = root.FindAll(TreeScope_Descendants, &is_button)?;
+        let mut buttons = Vec::new();
+        for i in 0..found.Length()? {
+            let rect = found.GetElement(i)?.CurrentBoundingRectangle()?;
+            if rect.right > rect.left {
+                buttons.push((rect.left, rect.right));
+            }
+        }
+        Ok(buttons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Справжня панель 1920 px з масштабом 125%: "Пуск" зі значками та область годинника.
+    const BUSY: [(i32, i32); 3] = [(653, 751), (746, 883), (1172, 1540)];
+
+    #[test]
+    fn default_place() {
+        assert_eq!(pick_offset(true, true, 1600, 142), WEATHER_WIDTH);
+        assert_eq!(pick_offset(true, false, 1600, 142), 8);
+        assert_eq!(pick_offset(false, true, 1600, 142), 1450);
+    }
+
+    #[test]
+    fn jumps_to_the_nearest_free_place() {
+        assert_eq!(nearest_free(13, 142, 1536, &BUSY), 13);
+        assert_eq!(nearest_free(640, 142, 1536, &BUSY), 653 - 142);
+        assert_eq!(nearest_free(800, 142, 1536, &BUSY), 883);
+        assert_eq!(nearest_free(1390, 142, 1536, &BUSY), 1172 - 142);
+        assert_eq!(nearest_free(300, 142, 1536, &[(0, 1536)]), 300);
+        assert_eq!(nearest_free(5000, 142, 1536, &[(0, 1536)]), 1536 - 142);
+    }
+
+    #[test]
+    fn scale_is_taken_into_account() {
+        let rect = RECT {
+            left: 0,
+            top: 1020,
+            right: 1920,
+            bottom: 1080,
+        };
+        let bar = Taskbar {
+            rect,
+            scale: 1.25,
+            tray_left: None,
+        };
+        assert_eq!(bar.width(), 1536);
+        // Кнопка 250..500 фізичних - це 200..400 логічних.
+        assert_eq!(bar.place(Some(220), 100, &[(250, 500)]), 200 - GAP - 100);
+    }
+}

@@ -1,0 +1,779 @@
+//! Рідна частина інтерфейсу: блок на панелі завдань, картка, меню, трей, сповіщення.
+//! Один потік із чергою повідомлень Windows. Працює на подіях: таймери лише разові.
+
+mod canvas;
+mod palette;
+mod taskbar;
+mod tray;
+mod views;
+
+pub use palette::Palette;
+pub use taskbar::apps_are_light;
+pub use views::Action;
+
+use crate::hub::Hub;
+use canvas::Canvas;
+use hub_core::battery::LowBattery;
+use hub_core::i18n::{t, tf};
+use hub_core::settings::Theme;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use tray::Tray;
+use views::Popup;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+/// Стан змінився: перемалювати.
+const UPDATE: u32 = WM_APP + 1;
+const TRAY: u32 = WM_APP + 2;
+/// Готовий список кнопок панелі.
+const BUTTONS: u32 = WM_APP + 3;
+/// Друга копія програми просить показати вікно.
+const SHOW: u32 = WM_APP + 4;
+
+/// Подій про пристрої приходить багато підряд: чекаємо, доки вщухнуть.
+const REFRESH: usize = 1;
+/// Повноекранна програма ще міняє розмір, коли приходить подія.
+const SETTLE: usize = 2;
+const DEVICE_PAUSE: u32 = 2000;
+/// Після сну USB і Bluetooth оживають не одразу.
+const WAKE_PAUSE: u32 = 5000;
+const SETTLE_PAUSE: u32 = 400;
+/// Не частіше перечитувати кнопки панелі, коли змінюється активне вікно.
+const BUTTONS_EVERY: Duration = Duration::from_secs(30);
+const DBT_DEVNODES_CHANGED: usize = 7;
+
+thread_local! {
+    static SHELL: OnceCell<Shell> = const { OnceCell::new() };
+}
+
+/// Зв'язок із потоком з інших потоків.
+#[derive(Clone, Default)]
+pub struct Remote(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    window: AtomicIsize,
+    low: Mutex<Vec<LowBattery>>,
+    buttons: Mutex<Vec<(i32, i32)>>,
+    reading: AtomicBool,
+}
+
+impl Remote {
+    fn post(&self, message: u32) {
+        let window = self.0.window.load(Ordering::Acquire);
+        if window != 0 {
+            // SAFETY: лише повідомлення; якщо вікна вже немає, Windows поверне помилку.
+            let _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    pub fn update(&self) {
+        self.post(UPDATE);
+    }
+
+    pub fn notify(&self, low: LowBattery) {
+        self.0
+            .low
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(low);
+        self.update();
+    }
+
+    /// Читання через UI Automation буває довгим, тому окремий потік і не більше одного водночас.
+    fn read_buttons(&self) {
+        if self.0.reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let remote = self.clone();
+        std::thread::spawn(move || {
+            if let Ok(found) = taskbar::read_buttons() {
+                *remote
+                    .0
+                    .buttons
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = found;
+                remote.post(BUTTONS);
+            }
+            remote.0.reading.store(false, Ordering::Release);
+        });
+    }
+}
+
+struct Drag {
+    from: i32,
+    offset: i32,
+    moved: bool,
+}
+
+struct Open {
+    kind: Popup,
+    hover: Option<usize>,
+}
+
+struct Shell {
+    hub: Arc<Hub>,
+    act: Box<dyn Fn(Action)>,
+    remote: Remote,
+    block: HWND,
+    popup: HWND,
+    tray: RefCell<Tray>,
+    taskbar_created: u32,
+    /// Розмір і масштаб намальованого блока: ширина логічна.
+    width: Cell<i32>,
+    scale: Cell<f32>,
+    hover: Cell<bool>,
+    offset: Cell<i32>,
+    drag: RefCell<Option<Drag>>,
+    open: RefCell<Option<Open>>,
+    closed: Cell<Option<Instant>>,
+    buttons_read: Cell<Option<Instant>>,
+    /// Хук на рух самої панелі: прив'язаний до потоку Провідника, після його перезапуску новий.
+    bar_hook: Cell<Option<HWINEVENTHOOK>>,
+}
+
+/// Просить уже запущену копію показати вікно.
+pub fn wake_other(name: &str) {
+    // SAFETY: повідомлення чужому потоку без вказівників.
+    unsafe {
+        if let Ok(window) = FindWindowW(&HSTRING::from(name), None) {
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            let _ = AllowSetForegroundWindow(process);
+            let _ = PostMessageW(Some(window), SHOW, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Запускає потік блока. `act` викликається з нього.
+pub fn spawn(name: &str, hub: Arc<Hub>, remote: Remote, act: impl Fn(Action) + Send + 'static) {
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        if let Err(error) = run(&name, hub, remote, Box::new(act)) {
+            eprintln!("shell: {error}");
+        }
+    });
+}
+
+fn run(
+    name: &str,
+    hub: Arc<Hub>,
+    remote: Remote,
+    act: Box<dyn Fn(Action)>,
+) -> windows::core::Result<()> {
+    // SAFETY: звичайне створення вікон і цикл повідомлень; усі вікна належать цьому потоку.
+    unsafe {
+        let block = window(&HSTRING::from(name), WS_EX_NOACTIVATE)?;
+        let popup = window(&HSTRING::from(format!("{name}Popup")), WINDOW_EX_STYLE(0))?;
+        let shell = Shell {
+            hub,
+            act,
+            remote: remote.clone(),
+            block,
+            popup,
+            tray: RefCell::new(Tray::new(block, TRAY)),
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            width: Cell::new(0),
+            scale: Cell::new(1.0),
+            hover: Cell::new(false),
+            offset: Cell::new(0),
+            drag: RefCell::new(None),
+            open: RefCell::new(None),
+            closed: Cell::new(None),
+            buttons_read: Cell::new(None),
+            bar_hook: Cell::new(None),
+        };
+        SHELL.with(|s| drop(s.set(shell)));
+        remote.0.window.store(block.0 as isize, Ordering::Release);
+        for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER] {
+            SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(on_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+        }
+        with(|s| {
+            s.watch_bar();
+            s.refresh_tray();
+            s.dock();
+        });
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    Ok(())
+}
+
+fn with<T>(f: impl FnOnce(&Shell) -> T) -> Option<T> {
+    SHELL.with(|s| s.get().map(f))
+}
+
+/// # Safety
+/// Викликати з потоку, який потім обробляє повідомлення вікна.
+unsafe fn window(class: &HSTRING, extra: WINDOW_EX_STYLE) -> windows::core::Result<HWND> {
+    // SAFETY: рядок класу живе до кінця виклику, процедура вікна - звичайна функція.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(on_message),
+            hInstance: instance,
+            lpszClassName: PCWSTR(class.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        });
+        let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | extra;
+        CreateWindowExW(
+            style,
+            class,
+            w!("Device Hub"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+fn cursor() -> POINT {
+    let mut point = POINT::default();
+    // SAFETY: вказівник на місцеву змінну.
+    let _ = unsafe { GetCursorPos(&mut point) };
+    point
+}
+
+/// Показує полотно у прозорому вікні й ставить його на місце.
+fn present(hwnd: HWND, at: POINT, canvas: &Canvas) {
+    let size = SIZE {
+        cx: canvas.pixels.width() as i32,
+        cy: canvas.pixels.height() as i32,
+    };
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size.cx,
+            // Від'ємна висота: рядки згори вниз.
+            biHeight: -size.cy,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+        ..Default::default()
+    };
+    let pixels = canvas.bgra();
+    // SAFETY: DIB має рівно `size.cx * size.cy * 4` байтів, стільки ж і в полотні.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+            let old = SelectObject(dc, bitmap.into());
+            let origin = POINT::default();
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&at),
+                Some(&size),
+                Some(dc),
+                Some(&origin),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(dc);
+    }
+}
+
+/// Меню й картка: біля точки, цілком у робочій області її монітора.
+fn fit(at: POINT, size: SIZE, area: RECT) -> POINT {
+    POINT {
+        x: at.x.min(area.right - size.cx).max(area.left),
+        y: at.y.min(area.bottom - size.cy).max(area.top),
+    }
+}
+
+impl Shell {
+    /// Ставить блок на місце, малює, показує або ховає.
+    fn dock(&self) {
+        let bar = taskbar::find().filter(|b| !b.is_away());
+        let snapshot = self.hub.snapshot();
+        let Some(bar) = bar.filter(|_| snapshot.settings.block && !taskbar::fullscreen_app())
+        else {
+            // SAFETY: вікно наше.
+            let _ = unsafe { ShowWindow(self.block, SW_HIDE) };
+            return;
+        };
+        let canvas = views::block(&snapshot, bar.scale, taskbar::is_light(), self.hover.get());
+        self.scale.set(bar.scale);
+        self.width
+            .set((canvas.pixels.width() as f32 / bar.scale).ceil() as i32);
+        let offset = match &*self.drag.borrow() {
+            Some(drag) => {
+                let moved = ((cursor().x - drag.from) as f32 / bar.scale).round() as i32;
+                (drag.offset + moved).clamp(0, (bar.width() - self.width.get()).max(0))
+            }
+            None => {
+                let busy = self
+                    .remote
+                    .0
+                    .buttons
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                bar.place(snapshot.settings.block_offset, self.width.get(), &busy)
+            }
+        };
+        self.offset.set(offset);
+        let height = canvas.pixels.height() as i32;
+        let at = POINT {
+            x: bar.rect.left + (offset as f32 * bar.scale).round() as i32,
+            y: bar.rect.top + (bar.rect.bottom - bar.rect.top - height) / 2,
+        };
+        present(self.block, at, &canvas);
+        // SAFETY: вікно наше, рядок живе до кінця виклику.
+        unsafe {
+            let _ = SetWindowTextW(self.block, &HSTRING::from(views::summary(&snapshot)));
+            let _ = ShowWindow(self.block, SW_SHOWNOACTIVATE);
+        }
+        taskbar::raise_above(self.block);
+    }
+
+    fn refresh_tray(&self) {
+        // SAFETY: без вказівників.
+        let dpi =
+            unsafe { taskbar::handle().map_or(GetDpiForSystem(), |bar| GetDpiForWindow(bar)) };
+        let summary = views::summary(&self.hub.snapshot());
+        // Поки Провідник відповідає, Windows може надіслати нам ще одне повідомлення.
+        if let Ok(mut tray) = self.tray.try_borrow_mut() {
+            tray.show(&summary, dpi, taskbar::is_light());
+        }
+    }
+
+    /// Стежить за рухом панелі: автоприховування, зміна висоти чи роздільності.
+    fn watch_bar(&self) {
+        // SAFETY: знімаємо лише власний хук.
+        unsafe {
+            if let Some(old) = self.bar_hook.take() {
+                let _ = UnhookWinEvent(old);
+            }
+            let Some(bar) = taskbar::handle() else { return };
+            let mut process = 0;
+            let thread = GetWindowThreadProcessId(bar, Some(&mut process));
+            let event = EVENT_OBJECT_LOCATIONCHANGE;
+            let hook = SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(on_event),
+                process,
+                thread,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            self.bar_hook.set(Some(hook));
+        }
+        self.look_for_buttons();
+    }
+
+    fn look_for_buttons(&self) {
+        self.buttons_read.set(Some(Instant::now()));
+        self.remote.read_buttons();
+    }
+
+    fn update(&self) {
+        self.dock();
+        self.refresh_tray();
+        if self.open.borrow().is_some() {
+            self.paint_popup(None);
+        }
+        let news = std::mem::take(
+            &mut *self
+                .remote
+                .0
+                .low
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let lang = self.hub.settings().language;
+        for low in news {
+            let device = t(lang, &format!("device.{}", low.kind.id()));
+            let args = [
+                ("device", device.as_str()),
+                ("percent", &*low.percent.to_string()),
+            ];
+            let body = tf(lang, "notify.low.body", &args);
+            if let Ok(tray) = self.tray.try_borrow() {
+                tray.notify(&t(lang, "notify.low.title"), &body);
+            }
+        }
+    }
+
+    fn after(&self, timer: usize, pause: u32) {
+        // SAFETY: вікно наше; той самий номер лише переставляє таймер.
+        unsafe { SetTimer(Some(self.block), timer, pause, None) };
+    }
+
+    fn popup_light(&self) -> bool {
+        match self.hub.settings().theme {
+            Theme::Light => true,
+            Theme::Dark => false,
+            Theme::System => taskbar::apps_are_light(),
+        }
+    }
+
+    fn show_popup(&self, kind: Popup, at: POINT) {
+        *self.open.borrow_mut() = Some(Open { kind, hover: None });
+        self.paint_popup(Some(at));
+        // SAFETY: вікно наше; активне вікно потрібне, щоб помітити клік повз нього та клавіші.
+        unsafe {
+            let _ = ShowWindow(self.popup, SW_SHOW);
+            let _ = SetForegroundWindow(self.popup);
+        }
+    }
+
+    /// `at` - бажаний лівий нижній кут. Без нього вікно лишається на місці.
+    fn paint_popup(&self, at: Option<POINT>) {
+        let Some((kind, hover)) = self.open.borrow().as_ref().map(|o| (o.kind, o.hover)) else {
+            return;
+        };
+        let canvas = views::popup(
+            kind,
+            &self.hub.snapshot(),
+            self.scale.get(),
+            self.popup_light(),
+            hover,
+        );
+        let size = SIZE {
+            cx: canvas.pixels.width() as i32,
+            cy: canvas.pixels.height() as i32,
+        };
+        let place = match at {
+            Some(at) => {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: розмір структури задано.
+                let _ = unsafe {
+                    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut info)
+                };
+                // Панель зверху екрана: картка й меню тоді відкриваються вниз самі через межі області.
+                fit(
+                    POINT {
+                        x: at.x,
+                        y: at.y - size.cy,
+                    },
+                    size,
+                    info.rcWork,
+                )
+            }
+            None => {
+                let mut rect = RECT::default();
+                // SAFETY: вікно наше.
+                let _ = unsafe { GetWindowRect(self.popup, &mut rect) };
+                POINT {
+                    x: rect.left,
+                    y: rect.top,
+                }
+            }
+        };
+        present(self.popup, place, &canvas);
+    }
+
+    fn close_popup(&self) {
+        if self.open.borrow_mut().take().is_some() {
+            self.closed.set(Some(Instant::now()));
+            // SAFETY: вікно наше.
+            let _ = unsafe { ShowWindow(self.popup, SW_HIDE) };
+        }
+    }
+
+    /// Клік по блоку, що сам закрив картку, не має відкрити її знову.
+    fn just_closed(&self) -> bool {
+        self.closed
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+    }
+
+    fn run_action(&self, action: Action) {
+        self.close_popup();
+        match action {
+            Action::Refresh => self.hub.refresh(),
+            Action::Quit => {
+                // Значок прибираємо першим, інакше він лишиться в треї привидом.
+                self.tray.replace(Tray::new(HWND::default(), TRAY));
+                (self.act)(Action::Quit);
+            }
+            open => (self.act)(open),
+        }
+    }
+
+    fn on_block(&self, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match message {
+            UPDATE => self.update(),
+            BUTTONS => self.dock(),
+            SHOW => (self.act)(Action::Open("devices")),
+            TRAY => match lp.0 as u32 {
+                WM_LBUTTONUP => (self.act)(Action::Open("devices")),
+                WM_RBUTTONUP | WM_CONTEXTMENU => self.show_popup(Popup::Menu, cursor()),
+                _ => {}
+            },
+            WM_TIMER => {
+                // SAFETY: таймер наш і разовий.
+                let _ = unsafe { KillTimer(Some(self.block), wp.0) };
+                if wp.0 == REFRESH {
+                    self.hub.refresh()
+                } else {
+                    self.dock()
+                }
+            }
+            WM_DEVICECHANGE if wp.0 == DBT_DEVNODES_CHANGED => self.after(REFRESH, DEVICE_PAUSE),
+            WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC as usize => {
+                self.after(REFRESH, WAKE_PAUSE)
+            }
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                self.look_for_buttons();
+                self.update();
+            }
+            WM_LBUTTONDOWN => {
+                // SAFETY: вікно наше.
+                unsafe { SetCapture(self.block) };
+                *self.drag.borrow_mut() = Some(Drag {
+                    from: cursor().x,
+                    offset: self.offset.get(),
+                    moved: false,
+                });
+            }
+            WM_MOUSEMOVE => self.moved(),
+            WM_LBUTTONUP => self.released(),
+            WM_CAPTURECHANGED => {
+                self.drag.borrow_mut().take();
+            }
+            WM_MOUSELEAVE => {
+                self.hover.set(false);
+                self.dock();
+            }
+            WM_RBUTTONUP if !self.just_closed() => {
+                let at = cursor();
+                self.show_popup(
+                    Popup::Menu,
+                    POINT {
+                        y: self.block_top(),
+                        ..at
+                    },
+                );
+            }
+            WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            m if m == self.taskbar_created => {
+                self.watch_bar();
+                self.update();
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    fn block_top(&self) -> i32 {
+        let mut rect = RECT::default();
+        // SAFETY: вікно наше.
+        let _ = unsafe { GetWindowRect(self.block, &mut rect) };
+        // Поле тіні вже дає проміжок, трохи його зменшуємо: разом лишається 12 px.
+        rect.top + ((views::SHADOW - 12.0) * self.scale.get()) as i32
+    }
+
+    fn moved(&self) {
+        let mut repaint = false;
+        if let Some(drag) = self.drag.borrow_mut().as_mut() {
+            // Дрібне тремтіння руки - ще не перетягування.
+            drag.moved |= (cursor().x - drag.from).abs() > (4.0 * self.scale.get()) as i32;
+            repaint = drag.moved;
+        }
+        if !self.hover.replace(true) {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.block,
+                dwHoverTime: 0,
+            };
+            // SAFETY: структура заповнена.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            repaint = true;
+        }
+        if repaint {
+            self.dock();
+        }
+    }
+
+    fn released(&self) {
+        // Забираємо до ReleaseCapture: той одразу надсилає WM_CAPTURECHANGED.
+        let drag = self.drag.borrow_mut().take();
+        // SAFETY: захоплення наше.
+        let _ = unsafe { ReleaseCapture() };
+        match drag {
+            Some(drag) if drag.moved => {
+                self.hub.set_block_offset(self.offset.get());
+                self.look_for_buttons();
+                self.dock();
+            }
+            Some(_) if !self.just_closed() => {
+                let mut rect = RECT::default();
+                // SAFETY: вікно наше.
+                let _ = unsafe { GetWindowRect(self.block, &mut rect) };
+                let left = rect.left - (views::SHADOW * self.scale.get()) as i32;
+                self.show_popup(
+                    Popup::Card,
+                    POINT {
+                        x: left,
+                        y: self.block_top(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn on_popup(&self, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let kind = self.open.borrow().as_ref().map(|o| o.kind)?;
+        let panel = views::panel(kind);
+        let hover = |to: Option<usize>| {
+            let changed = self
+                .open
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|o| std::mem::replace(&mut o.hover, to) != to);
+            if changed {
+                self.paint_popup(None);
+            }
+        };
+        let hit = || {
+            let (x, y) = ((lp.0 & 0xFFFF) as i16, (lp.0 >> 16) as i16);
+            panel.hit(
+                f32::from(x) / self.scale.get(),
+                f32::from(y) / self.scale.get(),
+            )
+        };
+        let current = self.open.borrow().as_ref().and_then(|o| o.hover);
+        let count = panel.items.len();
+        match message {
+            WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => self.close_popup(),
+            WM_MOUSEMOVE => hover(hit()),
+            WM_LBUTTONUP => {
+                if let Some(i) = hit() {
+                    self.run_action(panel.items[i].action);
+                }
+            }
+            WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
+                VK_ESCAPE => self.close_popup(),
+                VK_DOWN => hover(Some(current.map_or(0, |i| (i + 1) % count))),
+                VK_UP => hover(Some(current.map_or(count - 1, |i| (i + count - 1) % count))),
+                VK_RETURN | VK_SPACE => {
+                    if let Some(i) = current {
+                        self.run_action(panel.items[i].action);
+                    }
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    fn on_window_event(&self, event: u32, hwnd: HWND) {
+        match event {
+            EVENT_SYSTEM_FOREGROUND => {
+                self.dock();
+                self.after(SETTLE, SETTLE_PAUSE);
+                if self
+                    .buttons_read
+                    .get()
+                    .is_none_or(|at| at.elapsed() > BUTTONS_EVERY)
+                {
+                    self.look_for_buttons();
+                }
+            }
+            // Порядок вікон верхнього рівня змінює сам робочий стіл.
+            EVENT_OBJECT_REORDER if hwnd == unsafe { GetDesktopWindow() } => {
+                taskbar::raise_above(self.block)
+            }
+            EVENT_OBJECT_LOCATIONCHANGE if Some(hwnd) == taskbar::handle() => self.dock(),
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let answer = with(|s| match hwnd {
+        h if h == s.block => s.on_block(message, wp, lp),
+        h if h == s.popup => s.on_popup(message, wp, lp),
+        _ => None,
+    });
+    // SAFETY: ті самі параметри, які дала Windows.
+    answer
+        .flatten()
+        .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wp, lp) })
+}
+
+unsafe extern "system" fn on_event(
+    _: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    // Нуль - саме вікно, а не його рядки, курсор чи смуга прокручування.
+    if object == OBJID_WINDOW.0 || event == EVENT_OBJECT_REORDER {
+        with(|s| s.on_window_event(event, hwnd));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popups_stay_on_the_screen() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 700,
+        };
+        let size = SIZE { cx: 300, cy: 200 };
+        let place = |x, y| {
+            let p = fit(POINT { x, y }, size, area);
+            (p.x, p.y)
+        };
+        assert_eq!(place(100, 100), (100, 100));
+        assert_eq!(place(-50, -50), (0, 0));
+        assert_eq!(place(900, 650), (700, 500));
+    }
+}

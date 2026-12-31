@@ -1,8 +1,147 @@
 // У release-збірці не відкривати зайве вікно консолі.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("failed to run Device Hub");
+mod hub;
+mod shell;
+mod system;
+mod window;
+
+use hub::{Event, Hub, Snapshot};
+use hub_core::DeviceKind;
+use hub_core::sim::{Mode, Scenario};
+use shell::Action;
+use std::process::ExitCode;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, RunEvent, State, WindowEvent};
+
+type Hubs<'a> = State<'a, Arc<Hub>>;
+
+#[tauri::command]
+fn snapshot(hub: Hubs) -> Snapshot {
+    hub.snapshot()
+}
+
+#[tauri::command]
+fn refresh(hub: Hubs) {
+    hub.refresh();
+}
+
+/// Помилки - коди з ключами `error.<код>`.
+#[tauri::command]
+fn change_settings(
+    app: AppHandle,
+    hub: Hubs,
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    hub.patch(patch)?;
+    window::apply_theme(&app, &hub.settings());
+    Ok(())
+}
+
+#[tauri::command]
+fn set_autostart(hub: Hubs, on: bool) -> Result<(), &'static str> {
+    hub.set_autostart(on)
+}
+
+#[tauri::command]
+fn set_scenario(hub: Hubs, kind: DeviceKind, scenario: Scenario) {
+    hub.set_scenario(kind, scenario);
+}
+
+fn main() -> ExitCode {
+    let mode = match Mode::from_env() {
+        Ok(mode) => mode,
+        Err(item) => {
+            // Краще не стартувати, ніж через помилку в списку піти до справжніх пристроїв.
+            eprintln!("HUB_SIM: {item}");
+            return ExitCode::from(2);
+        }
+    };
+    // Імітація може працювати поруч зі справжньою програмою.
+    let name = if mode.is_sim() {
+        "DeviceHubSim"
+    } else {
+        "DeviceHub"
+    };
+    if !system::first_instance(name) {
+        shell::wake_other(name);
+        return ExitCode::SUCCESS;
+    }
+    let hidden = std::env::args().any(|a| a == system::HIDDEN);
+    let hub = Arc::new(Hub::new(mode.clone(), hub::data_dir(&mode)));
+
+    let app = tauri::Builder::default()
+        .manage(hub.clone())
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            refresh,
+            change_settings,
+            set_autostart,
+            set_scenario
+        ])
+        .on_window_event({
+            let hub = hub.clone();
+            // Windows змінила тему: заголовок фарбуємо самі, решту робить CSS.
+            move |window, event| {
+                if let (WindowEvent::ThemeChanged(_), Some(w)) = (
+                    event,
+                    tauri::Manager::get_webview_window(window, window.label()),
+                ) {
+                    window::paint_caption(&w, &hub.settings());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build Device Hub");
+
+    start(app.handle(), name, &hub);
+    // Події Bluetooth потрібні лише справжнім навушникам.
+    let watched = hub.clone();
+    let watcher =
+        (!mode.is_sim()).then(|| dev_oppo::Watcher::start(move || watched.refresh()).ok());
+    if !hidden {
+        open_window(app.handle(), &hub, "devices");
+    }
+    app.run(|_, event| {
+        // Закрите вікно не завершує програму: блок і трей працюють далі.
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
+    drop(watcher);
+    ExitCode::SUCCESS
+}
+
+fn start(app: &AppHandle, name: &str, hub: &Arc<Hub>) {
+    let remote = shell::Remote::default();
+    let act = {
+        let (app, hub) = (app.clone(), hub.clone());
+        move |action| match action {
+            Action::Open(page) => open_window(&app, &hub, page),
+            Action::Quit => app.exit(0),
+            Action::Refresh => hub.refresh(),
+        }
+    };
+    shell::spawn(name, hub.clone(), remote.clone(), act);
+    let app = app.clone();
+    hub.start(Box::new(move |event| match event {
+        Event::Changed => {
+            remote.update();
+            let _ = app.emit("changed", ());
+        }
+        Event::Low(low) => remote.notify(low),
+    }));
+}
+
+/// Окремий потік: створення вікна чекає на головний, а викликають це з потоку блока або до його циклу.
+fn open_window(app: &AppHandle, hub: &Arc<Hub>, page: &'static str) {
+    let (app, hub) = (app.clone(), hub.clone());
+    std::thread::spawn(move || {
+        if let Err(error) = window::open(&app, &hub, page) {
+            eprintln!("window: {error}");
+        }
+    });
 }

@@ -8,7 +8,35 @@ publish.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ab_glyph = "0.2"
+dev-aula = { path = "../crates/dev-aula" }
+dev-oppo = { path = "../crates/dev-oppo" }
+dev-razer = { path = "../crates/dev-razer" }
+hub-core = { path = "../crates/hub-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = [] }
+tiny-skia = "0.11"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints]
 workspace = true

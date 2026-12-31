@@ -9,7 +9,7 @@
     "frontendDist": "../ui/dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "Device Hub", "width": 1000, "height": 700 }],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'",
       "devCsp": null
