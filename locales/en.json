@@ -279,7 +279,7 @@
   "block.empty": "No devices",
   "tray.level": "{device} {percent}%",
   "cli.commands": "Read commands sent: {reads}, write commands: {writes}",
-  "cli.usage": "hub-cli status [--lang uk|en]\nhub-cli probe  [--lang uk|en]\n\nstatus  state of the three devices\nprobe   the same plus the exchange log\n\nBoth commands only read. HUB_SIM=mouse,keyboard,buds turns the simulation on.",
+  "cli.usage": "hub-cli status [--only mouse,keyboard,buds] [--lang uk|en]\nhub-cli probe  [--only mouse,keyboard,buds] [--lang uk|en]\n\nstatus  state of the three devices\nprobe   the same plus the exchange log\n\nBoth commands only read. HUB_SIM=mouse,keyboard,buds turns the simulation on.",
   "cli.badSim": "Unknown value in HUB_SIM: {item}",
   "cli.idle": "Sleep after, seconds",
   "cli.buttons": "Button actions",

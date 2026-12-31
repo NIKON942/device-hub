@@ -1,5 +1,6 @@
 //! Звіти Razer по 90 байтів. Формат: docs/PROTOCOLS.md; команди та розбір відповідей звірено з
-//! `vendor/openrazer/driver/razermouse_driver.c` для `USB_DEVICE_ID_RAZER_DEATHADDER_V2_X_HYPERSPEED`.
+//! `vendor/openrazer/driver/razermouse_driver.c` для `USB_DEVICE_ID_RAZER_DEATHADDER_V2_X_HYPERSPEED`,
+//! крім номера для порогу заряду: там миша не відповідає на `0xFF`.
 
 use hub_core::change::{DPI_RANGE, IDLE_RANGE, MAX_STAGES, THRESHOLD_RANGE};
 use hub_core::{ButtonAction, ButtonState, Click, Dpi, ErrorCode, MouseButton};
@@ -78,18 +79,9 @@ impl Query {
     }
 }
 
-/// Для цієї моделі openrazer надсилає поріг заряду з іншим номером, ніж решту команд.
-fn transaction(class: u8, id: u8) -> u8 {
-    if (class, id & !READ_BIT) == (0x07, 0x01) {
-        0xFF
-    } else {
-        TRANSACTION
-    }
-}
-
 fn report(class: u8, id: u8, size: u8, arguments: &[u8]) -> Report {
     let mut r = [0; REPORT_LEN];
-    r[1] = transaction(class, id);
+    r[1] = TRANSACTION;
     r[5] = size;
     r[6] = class;
     r[7] = id;
@@ -177,8 +169,8 @@ fn dpi_bytes(dpi: &Dpi) -> [u8; 6] {
     [a, b, c, d, 0, 0]
 }
 
-/// Коди кнопок: перші п'ять однакові на всіх мишах freenapse. Для двох верхніх цієї моделі джерела
-/// немає, тому питаємо обидва відомі варіанти: `0B`/`0C` (Basilisk V2) та `60` (решта мишей).
+/// Коди кнопок: перші п'ять однакові на всіх мишах freenapse. Верхні `0B`/`0C` прочитано на справжній
+/// миші. Код `60` вона відхиляє; лишаємо його для інших прошивок.
 pub fn button_code(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 0x01,
@@ -422,13 +414,7 @@ mod tests {
     /// Звіт, складений у тесті вручну, без спільного з програмою коду.
     fn bytes(size: u8, class: u8, id: u8, arguments: &[u8]) -> Report {
         let mut r = [0; REPORT_LEN];
-        // Лише поріг заряду має інший номер.
-        let transaction = if class == 7 && id & 0x7F == 1 {
-            0xFF
-        } else {
-            0x1F
-        };
-        (r[1], r[5], r[6], r[7]) = (transaction, size, class, id);
+        (r[1], r[5], r[6], r[7]) = (0x1F, size, class, id);
         r[8..8 + arguments.len()].copy_from_slice(arguments);
         r[88] = r[2..88].iter().fold(0, |x, b| x ^ b);
         r
@@ -438,8 +424,7 @@ mod tests {
     fn exact_bytes_of_every_query() {
         let expect = |q: Query, class, id, size, argument, sum| {
             let mut r = [0; REPORT_LEN];
-            let transaction = if q == Query::LowThreshold { 0xFF } else { 0x1F };
-            (r[1], r[5], r[6], r[7], r[8], r[88]) = (transaction, size, class, id, argument, sum);
+            (r[1], r[5], r[6], r[7], r[8], r[88]) = (0x1F, size, class, id, argument, sum);
             assert_eq!(q.encode(), r, "{q:?}");
         };
         expect(Query::Firmware, 0x00, 0x81, 0x02, 0, 0x83);

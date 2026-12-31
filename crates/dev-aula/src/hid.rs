@@ -8,8 +8,10 @@ use hub_core::bluetooth::{self, Nearby};
 use hub_core::{DeviceKind, ErrorCode, conflicts};
 use std::time::{Duration, Instant};
 
-/// Інтерфейси, на яких клавіатура й донгл приймають команди (`s75pro.ts`).
-const CABLE_INTERFACE: i32 = 0;
+/// Інтерфейси, на яких клавіатура й донгл приймають команди. На прошивці 1.10 у Windows кабелем
+/// відповідає лише інтерфейс 3, сторінка `FF13`.
+const CABLE_INTERFACE: i32 = 3;
+const CABLE_PAGE: u16 = 0xFF13;
 const DONGLE_INTERFACE: i32 = 3;
 const READ_WAIT: Duration = Duration::from_millis(300);
 /// Перший кадр блоку ще й стирає сторінку пам'яті, тож чекаємо довше, як web-driver.
@@ -44,7 +46,11 @@ impl Port for HidPort {
         let api = api()?;
         // Команди приймає та колекція, що має звіт на 64 байти. Перевіряємо читанням.
         api.device_list()
-            .filter(|d| id(d) == CABLE && d.interface_number() == CABLE_INTERFACE)
+            .filter(|d| {
+                id(d) == CABLE
+                    && d.interface_number() == CABLE_INTERFACE
+                    && d.usage_page() == CABLE_PAGE
+            })
             .filter_map(|d| d.open_device(&api).ok())
             .map(Hid)
             .find_map(|mut hid| {

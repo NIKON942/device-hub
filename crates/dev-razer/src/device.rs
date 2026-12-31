@@ -122,6 +122,26 @@ impl Mouse {
         self.ask(link, Query::Button(button))?.button(button)
     }
 
+    /// Чи мовчить уся миша, а не одна її команда.
+    fn is_awake(&self, link: &mut dyn Transport) -> bool {
+        self.ask(link, Query::Battery).is_ok()
+    }
+
+    /// Другорядне значення. Незрозуміла відповідь чи мовчання про нього не стирає решту прочитаного.
+    fn extra<T>(
+        &self,
+        link: &mut dyn Transport,
+        query: Query,
+        get: fn(&Arguments) -> Result<T, ErrorCode>,
+    ) -> Result<Option<T>, ErrorCode> {
+        match self.ask(link, query).and_then(|a| get(&a)) {
+            Ok(value) => Ok(Some(value)),
+            Err(ErrorCode::NotSupported | ErrorCode::Refused | ErrorCode::BadReply) => Ok(None),
+            Err(ErrorCode::Asleep) if self.is_awake(link) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
     /// Призначення кнопок, які є в миші. Миша, що не знає цієї команди, отримує лише один запит.
     fn buttons(&self, link: &mut dyn Transport) -> Result<Vec<ButtonState>, ErrorCode> {
         let mut found = Vec::new();
@@ -132,6 +152,8 @@ impl Mouse {
                 Err(ErrorCode::Refused | ErrorCode::BadReply) => {}
                 // Решту вже прочитано, тож мовчання про кнопки не робить мишу недоступною.
                 Err(ErrorCode::NotSupported | ErrorCode::Conflict) => break,
+                // Промовчала лише одна: решту все одно питаємо.
+                Err(ErrorCode::Asleep) if self.is_awake(link) => {}
                 Err(other) => return Err(other),
             }
         }
@@ -250,15 +272,6 @@ impl Mouse {
 
 const LEFT_CLICK: [u8; 7] = [1, 1, 1, 0, 0, 0, 0];
 
-/// Незрозуміла відповідь на другорядний запит не стирає решту прочитаного.
-fn optional<T>(result: Result<T, ErrorCode>) -> Result<Option<T>, ErrorCode> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(ErrorCode::NotSupported | ErrorCode::Refused | ErrorCode::BadReply) => Ok(None),
-        Err(other) => Err(other),
-    }
-}
-
 impl Device for Mouse {
     fn kind(&self) -> DeviceKind {
         DeviceKind::Mouse
@@ -319,17 +332,16 @@ impl Mouse {
     fn read_dongle(&mut self) -> Result<Reading, ErrorCode> {
         let mut link = self.port.open()?;
         let link = link.as_mut();
-        let mut ask = |query| self.ask(link, query);
         // Заряд першим: якщо миша спить, далі не питаємо.
-        let percent = ask(Query::Battery)?.battery_percent()?;
-        let firmware = optional(ask(Query::Firmware).and_then(|a| a.firmware()))?;
-        let dpi = optional(ask(Query::Dpi).and_then(|a| a.dpi()))?;
-        let stages = optional(ask(Query::DpiStages).and_then(|a| a.stages()))?;
+        let percent = self.ask(link, Query::Battery)?.battery_percent()?;
+        let firmware = self.extra(link, Query::Firmware, Arguments::firmware)?;
+        let dpi = self.extra(link, Query::Dpi, Arguments::dpi)?;
+        let stages = self.extra(link, Query::DpiStages, Arguments::stages)?;
         let (stages, active_stage) = stages.unwrap_or_default();
-        let polling_hz = optional(ask(Query::PollingRate).and_then(|a| a.polling_hz()))?;
-        let idle_seconds = optional(ask(Query::Idle).and_then(|a| a.idle_seconds()))?;
-        let low_percent = optional(ask(Query::LowThreshold).and_then(|a| a.low_percent()))?;
-        let serial = optional(ask(Query::Serial).and_then(|a| a.serial()))?;
+        let polling_hz = self.extra(link, Query::PollingRate, Arguments::polling_hz)?;
+        let idle_seconds = self.extra(link, Query::Idle, Arguments::idle_seconds)?;
+        let low_percent = self.extra(link, Query::LowThreshold, Arguments::low_percent)?;
+        let serial = self.extra(link, Query::Serial, Arguments::serial)?;
         let details = MouseDetails {
             dpi,
             stages,
@@ -449,37 +461,72 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 
-    /// Миша знає лише заряд, на решту каже "не підтримується".
-    struct OnlyBattery(Query);
+    /// Миша знає лише заряд, на решту відповідає цим статусом.
+    struct OnlyBattery(Query, u8);
     impl Transport for OnlyBattery {
         fn send(&mut self, report: &Report) -> Result<(), ErrorCode> {
             self.0 = Query::all().find(|q| q.encode() == *report).unwrap();
             Ok(())
         }
         fn receive(&mut self) -> Result<Report, ErrorCode> {
-            let status = if self.0 == Query::Battery { 2 } else { 5 };
+            let status = if self.0 == Query::Battery { 2 } else { self.1 };
             Ok(reply(&self.0.encode(), status, &[0, 255]))
         }
     }
     impl Port for OnlyBattery {
         fn open(&self) -> Result<Box<dyn Transport>, ErrorCode> {
-            Ok(Box::new(OnlyBattery(Query::Battery)))
+            Ok(Box::new(OnlyBattery(Query::Battery, self.1)))
+        }
+    }
+
+    /// Миша промовчала про одну кнопку посеред списку.
+    struct OneMute(crate::sim::SimPort);
+    struct OneMuteLink(Box<dyn Transport>, Report);
+    impl Transport for OneMuteLink {
+        fn send(&mut self, report: &Report) -> Result<(), ErrorCode> {
+            self.1 = *report;
+            self.0.send(report)
+        }
+        fn receive(&mut self) -> Result<Report, ErrorCode> {
+            if self.1 == Query::Button(MouseButton::Wheel).encode() {
+                return Ok(reply(&self.1, 4, &[]));
+            }
+            self.0.receive()
+        }
+    }
+    impl Port for OneMute {
+        fn open(&self) -> Result<Box<dyn Transport>, ErrorCode> {
+            Ok(Box::new(OneMuteLink(self.0.open()?, [0; 90])))
         }
     }
 
     #[test]
-    fn unsupported_extras_do_not_hide_the_battery() {
-        let mut mouse = Mouse::new(
-            Box::new(OnlyBattery(Query::Battery)),
-            Journal::default(),
-            Duration::ZERO,
-        );
-        let r = mouse.read().unwrap();
-        assert_eq!((r.battery[0].percent, r.firmware), (100, None));
-        let Details::Mouse(m) = r.details else {
+    fn one_silent_button_does_not_hide_the_rest() {
+        let port = OneMute(crate::sim::SimPort::new(SimHandle::new(Scenario::Ready)));
+        let mut mouse = Mouse::new(Box::new(port), Journal::default(), Duration::ZERO);
+        let Details::Mouse(m) = mouse.read().unwrap().details else {
             panic!()
         };
-        assert_eq!(m, MouseDetails::default());
+        assert_eq!(m.buttons.len(), 6);
+        assert!(m.button(MouseButton::Wheel).is_none() && m.button(MouseButton::Back).is_some());
+    }
+
+    #[test]
+    fn unsupported_extras_do_not_hide_the_battery() {
+        // 05 - "не підтримується", 04 - мовчання про одну команду, хоча миша не спить.
+        for status in [5, 4] {
+            let mut mouse = Mouse::new(
+                Box::new(OnlyBattery(Query::Battery, status)),
+                Journal::default(),
+                Duration::ZERO,
+            );
+            let r = mouse.read().unwrap();
+            assert_eq!((r.battery[0].percent, r.firmware), (100, None));
+            let Details::Mouse(m) = r.details else {
+                panic!()
+            };
+            assert_eq!(m, MouseDetails::default());
+        }
     }
 
     const DPI: Dpi = Dpi { x: 800, y: 900 };

@@ -10,7 +10,18 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // `--only mouse,keyboard`: до решти пристроїв не звертаємося зовсім.
+    let mut kinds = DeviceKind::ALL.to_vec();
+    if let Some(at) = args.iter().position(|a| *a == "--only") {
+        let list: Vec<&str> = args.get(at + 1).map_or(vec![], |l| l.split(',').collect());
+        kinds.retain(|k| list.contains(&k.id()));
+        if list.is_empty() || kinds.len() != list.len() {
+            args.clear();
+        } else {
+            args.drain(at..at + 2);
+        }
+    }
     let (command, lang) = match args.as_slice() {
         [command] => (*command, Lang::Uk),
         [command, "--lang", "uk"] => (*command, Lang::Uk),
@@ -31,7 +42,10 @@ fn main() -> ExitCode {
     if mode.is_sim() {
         println!("{}\n", t(lang, "app.sim"));
     } else {
-        for c in conflicts::running() {
+        for c in conflicts::running()
+            .iter()
+            .filter(|c| kinds.contains(&c.kind))
+        {
             println!("! {}", tf(lang, "conflict.text", &[("name", c.name)]));
         }
     }
@@ -39,7 +53,7 @@ fn main() -> ExitCode {
     let (journal, mode) = (Journal::default(), &mode);
     // Пристрої незалежні, тому читаємо водночас: сонна миша не затримує навушники.
     let states: Vec<DeviceState> = std::thread::scope(|scope| {
-        let threads: Vec<_> = DeviceKind::ALL
+        let threads: Vec<_> = kinds
             .into_iter()
             .map(|kind| {
                 let (journal, sim) = (journal.clone(), mode.sim(kind));
