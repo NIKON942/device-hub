@@ -2,104 +2,127 @@
 
 [Українська](README.md) | English
 
-A single Windows 11 application meant to replace Razer Synapse, the AULA software, HeyMelody, Enco Widget and an AutoHotkey script. It is for personal use only: no publishing, updates, telemetry or accounts.
+One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and an AULA keyboard in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program does not go online.
 
-## Current status
+![Home page](docs/images/en/devices.png)
 
-Stage 0 (environment) is complete. The code of stages 1 (diagnostics), 2 (window, tray, taskbar block), 3 (mouse) and 4 (earbuds) is written and tested in simulation, the check on real devices is still ahead. The keyboard page only shows whether the keyboard is recognised. Stages and their completion criteria: [docs/PLAN.md](docs/PLAN.md) (in Ukrainian).
+> **Status: early version.** The features below are written and tested with simulated devices. They have **not been tested on real devices yet**, and that includes every write. The program marks such actions with "writing not tested yet" and asks before the first write of each kind.
 
-## Devices
+## Supported devices
 
-| Device | Connection | Planned |
+| Device | Connection | Tested on the device |
 |---|---|---|
-| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle | battery, DPI, polling rate, sleep, button mapping |
-| OPPO Enco Air2 Pro earbuds (model to be confirmed) | Bluetooth | connection, battery, noise cancellation, equalizer, gestures |
-| AULA S75 Pro keyboard | cable, partly dongle | lighting, key bindings, macros, screen, knob |
+| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle | not yet |
+| OPPO Enco Air2 Pro earbuds | Bluetooth | not yet |
+| AULA S75 Pro keyboard | cable; battery level only over the dongle | not yet |
 
-Full list: [docs/FUNCTIONS.md](docs/FUNCTIONS.md) (in Ukrainian).
+Other models are not supported, even similar ones.
 
-## Build requirements
+## Features
 
-- Windows 11 x64 with WebView2
-- Rust stable `x86_64-pc-windows-msvc` via rustup: `rust-toolchain.toml` selects the toolchain, rustfmt and clippy
-- Build Tools for Visual Studio 2022: the MSVC x64/x86 component and the Windows 11 SDK
-- Node.js 22 LTS and npm
-- Git
-- uv, only for helper scripts in Python 3.12
+**Mouse**
+- assign seven buttons: clicks, key combinations, media, DPI
+- up to five DPI stages, X and Y separately
+- polling rate, sleep time, low battery threshold
+- restore the buttons as they were before the first change
 
-## Running
+![Mouse](docs/images/en/mouse.png)
 
-Run the commands from the project root.
+**Earbuds**
+- connect and disconnect, send Windows sound to them
+- noise mode, and the modes a long press switches between
+- equalizer, gestures, pause when taken out, low latency (experimental)
+- find by a loud sound, with a safeguard: it will not start while an earbud is worn
+- hotkeys for connecting and for the noise mode, not set by default
+
+![Earbuds](docs/images/en/buds.png)
+
+**Keyboard**
+- 19 lighting effects with an animated preview, brightness, speed, colour, direction
+- a separate colour for every key
+- key assignments in the base layer and with Fn: keys, media, mouse clicks
+- everything is only a preview until you press "Apply", to spare the keyboard's memory
+
+![Keyboard lighting](docs/images/en/keyboard.png)
+
+![Key assignments](docs/images/en/keys.png)
+
+**Program**
+- a taskbar block with the earbuds and mouse battery, a tray icon, low battery notifications
+- a popup where you choose the devices, their order, data and buttons; only battery levels by default
+- three light and three dark themes, chosen separately for light and dark Windows, plus your own themes with a live preview and a warning about poor contrast
+- Ukrainian and English, switched without a restart
+
+![Popup](docs/images/en/popup.png)
+
+![Themes](docs/images/en/themes.png)
+
+All screenshots were taken with simulated devices.
+
+## Installation
+
+There are no ready-made builds yet, so the program has to be [built from source](#building-from-source). Nothing needs installing: it is a single `device-hub.exe`. It needs Windows 11 x64 and WebView2, which Windows 11 already includes.
+
+To remove the program, turn off starting with Windows in its settings, quit it from the tray menu, then delete the file and the `%APPDATA%\DeviceHub` folder.
+
+## Usage
+
+1. Close the programs that control the same devices: Razer Synapse, AULA Toolkit and others. If Device Hub notices one, it warns you but does not close it.
+2. Start `device-hub.exe`. A window opens, a block appears on the taskbar and an icon in the tray.
+3. Click the block for the popup, right-click it for the menu. The block can be dragged.
+4. Closing the window does not quit the program. Quit from the menu of the block or the icon.
+
+Connect the keyboard with a cable: changes are written only over it. Until the program has seen the keyboard over the cable at least once, it does not ask for the battery level over the dongle either, because other keyboards use the same dongle.
+
+Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
+
+### How the devices are protected
+
+- The program asks for consent before the first write of each kind.
+- Before the first write it saves the original values the device is able to report.
+- After a write the value is read back where possible. What the device has not confirmed is not treated as applied.
+- The program never touches firmware.
+
+## Try it without devices
+
+With simulation the program never talks to real devices and keeps separate settings:
+
+```powershell
+$env:HUB_SIM = 'mouse,keyboard,buds'
+```
+
+```powershell
+./target/release/device-hub.exe
+```
+
+The state of each device can be changed at the bottom of the Settings page. It can also be set at once, for example `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`. To return to real devices:
+
+```powershell
+Remove-Item Env:HUB_SIM
+```
+
+## Building from source
+
+You need:
+- Rust via [rustup](https://rustup.rs), the version is set in `rust-toolchain.toml`
+- Build Tools for Visual Studio 2022 with the MSVC x64/x86 and Windows 11 SDK components
+- Node.js 22 and npm
 
 ```powershell
 npm install
 ```
 
 ```powershell
+npm run tauri build -- --no-bundle
+```
+
+The result is `target/release/device-hub.exe`. For development, with the interface updating on the fly:
+
+```powershell
 npm run tauri dev
 ```
 
-The first build takes longer because all dependencies are compiled. In development the interface is served at `http://localhost:1420`, so that port must be free.
-
-A finished executable without an installer:
-
-```powershell
-npm run tauri build
-```
-
-Output: `target/release/device-hub.exe`.
-
-## The program
-
-- **Window:** device pages and settings. A closed window is destroyed and takes no memory, the program keeps running in the background.
-- **Taskbar block:** battery of the earbuds and the mouse. A click opens the card with DPI stages, noise mode and connection, a right click opens the menu, dragging moves it. It hides under a full screen program. It works on the main monitor with a horizontal taskbar.
-- **Tray:** a click opens the window, a right click opens the menu. The menu is the only way to quit.
-- **Mouse:** the 7 buttons, DPI stages with separate X and Y, polling rate, sleep time, low battery threshold. Kept in the mouse, works without the program.
-- **Earbuds:** connect and disconnect, move Windows sound to them, noise mode, what the hold switches, equalizer, gestures, pause when taken out, low latency (experimental), find with a loud sound. Two hotkeys: connection and next noise mode. A new installation has none set.
-- **Notifications:** low battery, once per threshold.
-- **Settings:** theme (same as system, light, dark), language, start with Windows, the block, battery thresholds. They are stored in `%APPDATA%\DeviceHub\settings.json` with a backup next to it. The `HUB_DATA_DIR` variable sets another folder; the simulation uses its own `sim` subfolder there.
-
-A second copy does not start, it shows the window of the first one. The `--hidden` key starts the program without a window, autostart uses it.
-
-## Writing to the devices
-
-- Before the first write of each type the program asks for consent. Until a write is confirmed, the row is marked "writing not tested yet".
-- Before the first write the program saves the original values to `original-<device>-<model>.json` next to the settings. Without that file nothing is written. The mouse buttons have a "Return original buttons" action.
-- Every write is read back. "Saved" means the device confirmed it.
-- Left click always stays on at least one button. A button with its own combination, such as Discord mute, cannot be the very first one changed: writing has to be tested on another button first.
-- The find sound does not start if an earbud is in an ear or if that is unknown. It stops by itself after 20 seconds, when an earbud is put on, and before disconnecting or quitting.
-
-## Diagnostics
-
-The state of the three devices in the terminal. Both commands only read:
-
-```powershell
-cargo run -p hub-cli -- status
-```
-
-```powershell
-cargo run -p hub-cli -- probe
-```
-
-`probe` also prints the exchange log: `?` is a query, `<` a reply, `!` a write (there must be none). A long run of zeros is shortened: `00*80`. The `--lang en` option switches the language.
-
-## Simulation
-
-Everything works without the devices too. When `HUB_SIM` is set, the real devices are out of reach, and those missing from the list count as absent:
-
-```powershell
-$env:HUB_SIM = 'mouse,keyboard,buds'
-```
-
-A state can follow a colon: `ready`, `low` (low battery), `asleep`, `absent`, `busy` (channel taken), `refusing` (the mouse rejects writes, the earbuds reject almost all and are out of the ears). For example, `mouse:asleep,buds:low`. `none` means no devices at all. A mistake in the list stops the program. In the window the simulated states can be changed on the settings page. The simulation has its own settings and does not touch Windows autostart. To return to the real devices:
-
-```powershell
-Remove-Item Env:HUB_SIM
-```
-
-## Checks
-
-All of these must pass before every commit:
+Checks:
 
 ```powershell
 cargo test --workspace
@@ -121,32 +144,45 @@ npm run typecheck --workspace ui
 npm test --workspace ui
 ```
 
-## Structure
+Diagnostics in the terminal. Both commands only read, and `probe` also prints the exchange log:
+
+```powershell
+cargo run -p hub-cli -- status --lang en
+```
+
+```powershell
+cargo run -p hub-cli -- probe --lang en
+```
+
+The log may contain the mouse's serial number. Remove it before showing the log to anyone.
 
 | Path | Contents |
 |---|---|
-| `crates/hub-core` | shared model: device, state, battery, capabilities, events, profiles |
-| `crates/dev-razer`, `dev-oppo`, `dev-aula` | mouse, earbuds, keyboard |
-| `crates/hub-actions` | hotkeys, knob, screenshot, virtual desktops |
-| `crates/hub-cli` | command-line diagnostics |
-| `app` | the program: Tauri window, tray, taskbar block, notifications |
-| `ui` | interface: React, TypeScript, Tailwind CSS |
-| `locales` | every text of the program in Ukrainian and English, shared by Rust and TypeScript |
-| `scripts` | helper scripts in Python |
-| `vendor` | borrowed sources at pinned commits |
-| `design` | HTML interface mockups, the chosen one is `device-hub.html` |
-| `docs` | functions, protocols, plan, design, rules for unattended work |
+| `crates` | shared core, mouse, earbuds and keyboard protocols, diagnostics |
+| `app` | window, tray, taskbar block |
+| `ui` | interface |
+| `themes`, `layouts`, `locales` | themes, button layouts, texts: data only |
+| `vendor` | borrowed code and sources used for reference |
 
-`hub-actions` is still empty.
+## Limitations
 
-## Device safety
+- Windows 11 x64 only, and only the three devices in the table.
+- The block works on the main monitor with a horizontal taskbar.
+- The keyboard does not report which effect and assignments it holds. The program shows what it wrote itself. Writing a key layer replaces the whole layer, including anything another program set.
+- The effect preview is approximate.
+- The keyboard has no macros, screen, music lighting or side strip control yet. The strip next to Home/End cannot be controlled from a computer.
+- The program does not look for updates.
 
-- Read first, write later. The first write of every new command type requires the owner's consent.
-- Firmware, bootloader, erase and unknown commands are never used.
-- Keyboard memory wears out, so it is written only on an explicit action by the owner and only when the data has changed.
+## Credits
 
-All rules: [CLAUDE.md](CLAUDE.md). Protocol facts: [docs/PROTOCOLS.md](docs/PROTOCOLS.md) (both in Ukrainian).
+Protocols and parts of the code come from open projects:
+- [OpenRazer](https://github.com/openrazer/openrazer), [open-rzr](https://github.com/aspidovss/open-rzr), [freenapse](https://github.com/MatthewSaintBull/freenapse), [openrazer-win](https://github.com/Ar4ikov/openrazer-win) - mouse
+- [QuickBuds](https://github.com/spizganed/QuickBuds), [EncoDeck](https://github.com/TIANLI0/EncoDeck) - earbuds
+- [AULA Toolkit](https://github.com/livvaa/AulaToolkit), [aula-s75-pro-web-driver](https://github.com/tahmidxp96/aula-s75-pro-web-driver), [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) - keyboard
+- the [Onest](https://github.com/googlefonts/onest) typeface
 
-## Licenses
+What exactly and under which licence: [THIRD_PARTY.md](THIRD_PARTY.md).
 
-Borrowed code lives in `vendor/` with its own licenses (GPL, MIT, 0BSD). Sources and commits: [vendor/README.md](vendor/README.md) (in Ukrainian).
+## Licence
+
+[GPL-3.0](LICENSE). This is an unofficial project, not affiliated with or endorsed by Razer, OPPO or AULA. The names belong to their owners and are used only to describe compatibility. The program comes with no warranty.
