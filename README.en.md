@@ -6,15 +6,15 @@ One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbu
 
 ![Home page](docs/images/en/devices.png)
 
-> **Status: early version.** The features below are written and tested with simulated devices. They have **not been tested on real devices yet**, and that includes every write. The program marks such actions with "writing not tested yet" and asks before the first write of each kind.
+> **Status: early version.** The features below are written and tested with simulated devices. On real devices, only what the table lists has been tested, on one unit of each. The program marks actions you have not confirmed yet as unverified and asks before the first write.
 
 ## Supported devices
 
 | Device | Connection | Tested on the device |
 |---|---|---|
-| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | not yet |
-| OPPO Enco Air2 Pro earbuds | Bluetooth | not yet |
-| AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | not yet |
+| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | over the dongle: settings and buttons |
+| OPPO Enco Air2 Pro earbuds | Bluetooth | settings; find sound not yet |
+| AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | over the cable: reading only |
 
 Other models are not supported, even similar ones.
 
