@@ -178,12 +178,17 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 
 - Windows 11 x64 only, and only the three devices in the table.
 - The block works on the main monitor with a horizontal taskbar.
-- Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. Macros made in another program are shown as "Other action" and stay in place.
+- Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. A key with a macro in a mode the program does not enable is shown as "Other action" and stays as it was.
 - Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
 - The keyboard has no side strip control yet. The strip next to Home/End cannot be controlled from a computer.
 - The program does not look for updates.
+- Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
+- The keyboard blocks Win and Alt + Tab only together.
+- The time on the keyboard screen is set only with a button, not on connection: the command may stop a GIF.
+- Mouse button macros and program launching work only while the program is running: the mouse sends F13-F24 and the program does the rest.
+- Before writing to the keyboard memory, live lighting pauses for about 5 seconds so that the write does not damage the data.
 
 ## Credits
 
