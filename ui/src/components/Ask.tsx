@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { type Change, type Connection, type WriteKind, writeKind } from "../api";
 import { type Key, useText } from "../i18n";
 import { Icon } from "./Icon";
@@ -16,7 +16,7 @@ export function Ask({ change, connection, yes, no }: Props) {
   const { t } = useText();
   const cancel = useRef<HTMLButtonElement>(null);
   // Фокус на безпечній відповіді: зайвий Enter нічого не запише.
-  useEffect(() => cancel.current?.focus(), [change]);
+  useLayoutEffect(() => cancel.current?.focus(), [change]);
   const kind = writeKind(change);
   if (!kind) return null;
   const over = kind.startsWith("keyboard") && connection === "dongle" ? ` ${t("consent.dongle")}` : "";

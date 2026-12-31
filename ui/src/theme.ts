@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { ColorName, Settings, Theme, ThemeColors } from "./api";
 import dark from "../../themes/dark.json";
 import graphite from "../../themes/graphite.json";
@@ -64,7 +64,8 @@ export type Draft = { dark: boolean; colors: ThemeColors };
  */
 export function useDocument(settings: Settings | undefined, draft: Draft | undefined) {
   const systemDark = useSystemDark();
-  useEffect(() => {
+  // До малювання: інакше вікно на мить блимає старою темою.
+  useLayoutEffect(() => {
     if (!settings) return;
     const root = document.documentElement;
     const theme = draft ?? windowTheme(settings, systemDark);
