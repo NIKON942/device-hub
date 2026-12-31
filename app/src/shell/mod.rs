@@ -567,6 +567,7 @@ impl Shell {
                 }
             }
             HelperAction::Launch { path, args } => {
+                self.hub.set_launch_failed(false);
                 let (path, args) = (path.clone(), args.clone());
                 let block = self.block.0 as isize;
                 // Диск і оболонка можуть відповідати довго.
@@ -775,7 +776,10 @@ impl Shell {
             BUTTONS => self.dock(),
             SHOW => (self.act)(Action::Open(Page::Devices)),
             // Програму видалили чи перенесли: показуємо, де це виправити.
-            LOST => (self.act)(Action::Open(Page::Device(DeviceId::DEATHADDER))),
+            LOST => {
+                self.hub.set_launch_failed(true);
+                (self.act)(Action::Open(Page::Device(DeviceId::DEATHADDER)))
+            }
             TRAY => match lp.0 as u32 {
                 WM_LBUTTONUP => (self.act)(Action::Open(Page::Devices)),
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.show_popup(Popup::Menu, cursor()),

@@ -560,6 +560,7 @@
   "helper.edit": "Edit",
   "helper.unused": "Not assigned",
   "helper.pause": "Do not play macros while a game is full screen",
+  "helper.lost": "The program for the mouse button did not start: the file is missing or Windows refused. Press \"Edit\" and choose the file again.",
   "helper.taken": "Another program already uses some of these keys, so the action will not run. Create it again to use another key.",
   "helper.bad": "This macro cannot be saved: at most {n} steps, no F13-F24, and every pressed key must be released.",
   "update.title": "Updates",

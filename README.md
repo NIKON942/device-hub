@@ -12,9 +12,9 @@ One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbu
 
 | Device | Connection | Tested on the device |
 |---|---|---|
-| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | over the dongle: settings and buttons |
+| Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | over the dongle: settings, buttons, launching a program |
 | OPPO Enco Air2 Pro earbuds | Bluetooth | settings; find sound not yet |
-| AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | over the cable: effects, key colours, assignments with Fn; the base layer and the dongle not yet |
+| AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | over the cable: effects, key colours, both key layers, macros, sleep time, clock; over the dongle the keyboard accepts the same writes; screen pictures and reset not yet |
 
 Other models are not supported, even similar ones.
 
@@ -24,7 +24,7 @@ Other models are not supported, even similar ones.
 - assign seven buttons: clicks, key combinations, media, DPI
 - up to five DPI stages, X and Y separately
 - polling rate, sleep time, low battery threshold
-- macros and launching programs with a button: the mouse sends F13-F24 and the running program does the rest (not tested on the mouse yet)
+- macros and launching programs with a button: the mouse sends F13-F24 and the running program does the rest (macros not tested on the mouse yet)
 - restore the buttons as they were before the first change
 
 ![Mouse](docs/images/en/mouse.png)
@@ -43,10 +43,10 @@ Other models are not supported, even similar ones.
 - a separate colour for every key
 - key assignments in the base layer and with Fn: keys, media, mouse clicks
 - shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
-- macros: record key presses, edit steps and pauses, repeat them, assign them to a key (not tested on the keyboard yet)
-- a picture or GIF on the keyboard screen: cropping, preview, size and write progress; the screen clock set from the computer (not tested on the keyboard yet)
-- live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (not tested on the keyboard yet)
-- blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (not tested on the keyboard yet)
+- macros: record key presses, edit steps and pauses, repeat them, assign them to a key
+- a picture or GIF on the keyboard screen: cropping, preview, size and write progress; the screen clock set from the computer (the clock works, pictures not tested on the keyboard yet)
+- live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (the keyboard accepts it, how it looks not checked yet)
+- blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (only the sleep time tested on the keyboard)
 - saves everything from the keyboard to a file and opens it as a preview, resets the keyboard to factory state after a separate confirmation (reset not tested yet)
 - wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
 - lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
@@ -186,7 +186,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - The program does not check for updates by itself or install them. The button in the settings asks GitHub for the latest release and opens its page.
 - Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
 - The keyboard blocks Win and Alt + Tab only together.
-- The time on the keyboard screen is set only with a button, not on connection: the command may stop a GIF.
+- The time on the keyboard screen is set only with a button, not on connection.
 - Mouse button macros and program launching work only while the program is running: the mouse sends F13-F24 and the program does the rest.
 - Before writing to the keyboard memory, live lighting pauses for about 5 seconds so that the write does not damage the data.
 

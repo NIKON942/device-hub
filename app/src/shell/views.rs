@@ -629,6 +629,7 @@ mod tests {
             sim: None,
             writes: Default::default(),
             helpers_taken: vec![],
+            launch_failed: false,
             hotkeys_taken: vec![],
             wheel_state: Default::default(),
             autohotkey: false,

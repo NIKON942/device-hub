@@ -120,6 +120,8 @@ pub struct Snapshot {
     pub hotkeys_taken: Vec<HotkeyAction>,
     /// Клавіші дій миші, які вже тримає інша програма.
     pub helpers_taken: Vec<u8>,
+    /// Кнопка миші не змогла запустити програму: файлу немає або Windows відмовила.
+    pub launch_failed: bool,
     pub wheel_state: WheelState,
     /// Запущено AutoHotkey: коліщатко може спрацьовувати двічі.
     pub autohotkey: bool,
@@ -143,6 +145,7 @@ struct Inner {
     waiting: BTreeMap<DeviceId, usize>,
     hotkeys_taken: Vec<HotkeyAction>,
     helpers_taken: Vec<u8>,
+    launch_failed: bool,
     wheel_state: WheelState,
     autohotkey: bool,
     /// Скільки прохань увімкнути звук ще в черзі.
@@ -191,6 +194,7 @@ impl Hub {
             waiting: BTreeMap::new(),
             hotkeys_taken: Vec::new(),
             helpers_taken: Vec::new(),
+            launch_failed: false,
             wheel_state: WheelState::default(),
             autohotkey: false,
             find_queued: 0,
@@ -320,6 +324,7 @@ impl Hub {
             writes: inner.writes.clone(),
             hotkeys_taken: inner.hotkeys_taken.clone(),
             helpers_taken: inner.helpers_taken.clone(),
+            launch_failed: inner.launch_failed,
             wheel_state: inner.wheel_state,
             autohotkey: inner.autohotkey,
             ringing: inner.ringing(),
@@ -380,6 +385,9 @@ impl Hub {
         patch: serde_json::Map<String, serde_json::Value>,
     ) -> Result<(), &'static str> {
         let mut value = serde_json::to_value(self.settings()).map_err(|_| "settings")?;
+        if patch.contains_key("helpers") {
+            self.set_launch_failed(false);
+        }
         for (key, new) in patch {
             // Службові поля інтерфейс не змінює, незнайомі - помилка.
             match value.get_mut(&key) {
@@ -810,6 +818,12 @@ impl Hub {
         }
     }
 
+    pub fn set_launch_failed(&self, failed: bool) {
+        if std::mem::replace(&mut self.inner().launch_failed, failed) != failed {
+            self.emit(Event::Changed);
+        }
+    }
+
     /// Дії кнопок миші, які треба виконувати. Імітація справжніх клавіш не чіпає.
     pub fn helpers_wanted(&self) -> Vec<hub_core::settings::Helper> {
         if self.mode.is_sim() {
@@ -1097,6 +1111,21 @@ mod tests {
             hub.store.folder().to_path_buf(),
         );
         assert_eq!(again.settings().theme, "dark");
+    }
+
+    #[test]
+    fn a_failed_launch_is_shown_until_the_actions_change() {
+        let (hub, _rx) = hub("launch", "none");
+        hub.set_launch_failed(true);
+        assert!(hub.snapshot().launch_failed);
+        let patch = |json: serde_json::Value| json.as_object().unwrap().clone();
+        hub.patch(patch(json!({"block": true}))).unwrap();
+        assert!(hub.snapshot().launch_failed);
+        hub.patch(patch(
+            json!({"helpers": {"pauseFullscreen": true, "list": []}}),
+        ))
+        .unwrap();
+        assert!(!hub.snapshot().launch_failed);
     }
 
     #[test]

@@ -114,6 +114,7 @@ export function Helpers({ snapshot, set, pick, buttons, draft, edit }: { snapsho
       ) : (
         <>
           {helpers.list.map(row)}
+          {snapshot.launchFailed && <Note>{t("helper.lost")}</Note>}
           {snapshot.helpersTaken.length > 0 && <Note>{t("helper.taken")}</Note>}
           <Row label={t("helper.pause")}>
             <Switch label={t("helper.pause")} on={helpers.pauseFullscreen} onChange={(pauseFullscreen) => set({ helpers: { ...helpers, pauseFullscreen } })} />

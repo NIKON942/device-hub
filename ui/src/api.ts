@@ -341,6 +341,8 @@ export interface Snapshot {
   hotkeysTaken: ("connect" | "noise")[];
   /** Клавіші дій миші, які тримає інша програма. */
   helpersTaken: number[];
+  /** Кнопка миші не змогла запустити програму. */
+  launchFailed: boolean;
   wheelState: "off" | "on" | "noKeyboard" | "paused" | "failed" | "simulated";
   /** Запущено AutoHotkey. */
   autohotkey: boolean;

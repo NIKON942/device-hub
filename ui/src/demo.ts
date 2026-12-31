@@ -205,6 +205,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     liveState: "off",
     hotkeysTaken: [],
     helpersTaken: [],
+    launchFailed: false,
     wheelState: "off",
     autohotkey: false,
     ringing: false,
