@@ -315,6 +315,28 @@ test("сонну мишу видно, але змінити не можна", as
   expect(screen.queryByText(uk["mouse.restore"])).toBeNull();
 });
 
+test("коліщатко: вимкнене, доки не ввімкнути, а кожна дія змінюється окремо", async () => {
+  const api = await start(demo({ autohotkey: true, wheelState: "paused", sim: { mouse: "ready", buds: "ready", keyboard: "absent" } }));
+  go(uk["device.keyboard"]);
+  // Клавіатури немає, а налаштувати дії однаково можна.
+  tab(uk["tab.wheel"]);
+  expect(screen.getByText(uk["wheel.autohotkey"])).toBeTruthy();
+  expect(screen.queryByText(uk["wheel.state.paused"])).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: uk["wheel.on"] }));
+  expect(await screen.findByText(uk["wheel.state.paused"])).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(uk["wheel.press"]), { target: { value: "mute" } });
+  await waitFor(async () =>
+    expect((await api.snapshot()).settings.wheel).toEqual({
+      on: true,
+      turn: "volume",
+      press: "mute",
+      altTurn: "tracks",
+      ctrlAltTurn: "desktops",
+      pauseFullscreen: true,
+    }),
+  );
+});
+
 test("гаряча клавіша без Ctrl, Alt чи Win не зберігається", async () => {
   await start();
   go(uk["device.buds"]);

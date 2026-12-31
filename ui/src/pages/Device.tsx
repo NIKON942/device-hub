@@ -6,12 +6,13 @@ import { KeyboardPicture } from "../components/KeyboardPicture";
 import { errorKey, type Key, useText } from "../i18n";
 import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
 import { KeyboardTabs } from "./Keyboard";
+import { WheelTab } from "./Wheel";
 import { MouseButtons, MousePower } from "./Mouse";
 
 const TABS = {
   mouse: ["buttons", "power", "about"],
   buds: ["sound", "link", "about"],
-  keyboard: ["light", "paint", "keys", "about"],
+  keyboard: ["light", "paint", "keys", "wheel", "about"],
 } as const;
 type Tab = (typeof TABS)[keyof typeof TABS][number];
 
@@ -49,6 +50,7 @@ function Content({ device, tab, snapshot, set }: { device: Device; tab: Tab; sna
   const d = device.details;
   if (tab === "about") return <About device={device} />;
   if (tab === "link") return <BudsLink device={device} snapshot={snapshot} set={set} />;
+  if (tab === "wheel") return <WheelTab snapshot={snapshot} set={set} />;
   // Через Bluetooth миша не віддає жодного налаштування.
   if (d?.type === "mouse" && device.connection === "bluetooth") return <Note>{t("error.overBluetooth")}</Note>;
   if (device.kind === "buds" && !d) return <ConnectRow device={device} snapshot={snapshot} first />;
@@ -97,7 +99,7 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
           <KeyboardTabs device={device} snapshot={snapshot} tab={tab === "light" || tab === "paint" || tab === "keys" ? tab : null} />
         </fieldset>
       )}
-      <div className="foot" hidden={d?.type === "keyboard" && tab !== "about"}>
+      <div className="foot" hidden={tab === "wheel" || (d?.type === "keyboard" && tab !== "about")}>
         <span>
           {ready && `${t(STORED[device.kind])}. `}
           {read && `${read}.`}

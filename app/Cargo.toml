@@ -13,6 +13,7 @@ ab_glyph = "0.2"
 dev-aula = { path = "../crates/dev-aula" }
 dev-oppo = { path = "../crates/dev-oppo" }
 dev-razer = { path = "../crates/dev-razer" }
+hub-actions = { path = "../crates/hub-actions" }
 hub-core = { path = "../crates/hub-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -55,6 +55,52 @@ pub struct Hotkeys {
     pub noise: Option<Hotkey>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnAction {
+    /// Як без програми: клавішу не чіпаємо.
+    Volume,
+    Tracks,
+    Desktops,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PressAction {
+    Screenshot,
+    /// Як без програми.
+    Mute,
+    PlayPause,
+    Nothing,
+}
+
+/// Дії коліщатка клавіатури. Вимкнено, доки власник не ввімкне: поруч може працювати AutoHotkey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Wheel {
+    pub on: bool,
+    pub turn: TurnAction,
+    pub press: PressAction,
+    pub alt_turn: TurnAction,
+    pub ctrl_alt_turn: TurnAction,
+    /// Поки програма займає весь екран, клавіш не перехоплювати: античити можуть бути проти.
+    pub pause_fullscreen: bool,
+}
+
+impl Default for Wheel {
+    fn default() -> Self {
+        Self {
+            on: false,
+            turn: TurnAction::Volume,
+            press: PressAction::Screenshot,
+            alt_turn: TurnAction::Tracks,
+            ctrl_alt_turn: TurnAction::Desktops,
+            pause_fullscreen: true,
+        }
+    }
+}
+
 /// Що показувати про пристрій у спливній панелі.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +208,7 @@ pub struct Settings {
     /// Те саме для запису в клавіатуру через донгл: там інші команди.
     pub dongle_consents: Vec<WriteKind>,
     pub hotkeys: Hotkeys,
+    pub wheel: Wheel,
     pub popup: Vec<PopupDevice>,
 }
 
@@ -182,6 +229,7 @@ impl Default for Settings {
             consents: vec![],
             dongle_consents: vec![],
             hotkeys: Hotkeys::default(),
+            wheel: Wheel::default(),
             popup: DeviceKind::ALL.map(PopupDevice::new).to_vec(),
         }
     }

@@ -603,6 +603,8 @@ mod tests {
             sim: None,
             writes: Default::default(),
             hotkeys_taken: vec![],
+            wheel_state: Default::default(),
+            autohotkey: false,
             ringing: false,
         }
     }

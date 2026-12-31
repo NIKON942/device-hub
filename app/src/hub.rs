@@ -4,7 +4,7 @@ use crate::system;
 use hub_core::battery::{LowBattery, LowBatteryWatch};
 use hub_core::conflicts::{self, Conflict};
 use hub_core::journal::Journal;
-use hub_core::settings::{Settings, Store};
+use hub_core::settings::{Settings, Store, Wheel};
 use hub_core::sim::{Mode, Scenario};
 use hub_core::worker::{Device, Pace, Worker};
 use hub_core::{
@@ -64,6 +64,23 @@ pub enum HotkeyAction {
     Noise,
 }
 
+/// Чи діють зараз дії коліщатка.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WheelState {
+    #[default]
+    Off,
+    On,
+    /// Клавіатури немає: клавіші гучності ноутбука не чіпаємо.
+    NoKeyboard,
+    /// Програма на весь екран.
+    Paused,
+    /// Windows не дозволила перехоплення.
+    Failed,
+    /// Імітація справжніх клавіш не перехоплює.
+    Simulated,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -76,6 +93,9 @@ pub struct Snapshot {
     pub writes: BTreeMap<DeviceKind, WriteStatus>,
     /// Комбінації, які вже тримає інша програма.
     pub hotkeys_taken: Vec<HotkeyAction>,
+    pub wheel_state: WheelState,
+    /// Запущено AutoHotkey: коліщатко може спрацьовувати двічі.
+    pub autohotkey: bool,
     /// Навушники, мабуть, дзвонять. Самі вони цього не кажуть.
     pub ringing: bool,
 }
@@ -91,6 +111,8 @@ struct Inner {
     /// Скільки змін пристрою ще не завершено.
     waiting: BTreeMap<DeviceKind, usize>,
     hotkeys_taken: Vec<HotkeyAction>,
+    wheel_state: WheelState,
+    autohotkey: bool,
     /// Скільки прохань увімкнути звук ще в черзі.
     find_queued: u32,
     /// Команда ввімкнення могла дійти, а вимкнення ще не підтверджено.
@@ -134,6 +156,8 @@ impl Hub {
             writes: BTreeMap::new(),
             waiting: BTreeMap::new(),
             hotkeys_taken: Vec::new(),
+            wheel_state: WheelState::default(),
+            autohotkey: false,
             find_queued: 0,
             sounding: false,
             stops_left: 0,
@@ -232,6 +256,8 @@ impl Hub {
             sim,
             writes: inner.writes.clone(),
             hotkeys_taken: inner.hotkeys_taken.clone(),
+            wheel_state: inner.wheel_state,
+            autohotkey: inner.autohotkey,
             ringing: inner.ringing(),
         }
     }
@@ -253,10 +279,11 @@ impl Hub {
         if self.mode.is_sim() {
             return;
         }
-        let found = conflicts::running();
+        let (found, autohotkey) = (conflicts::running(), conflicts::autohotkey());
         let mut inner = self.inner();
-        let changed = inner.conflicts != found;
+        let changed = inner.conflicts != found || inner.autohotkey != autohotkey;
         inner.conflicts = found;
+        inner.autohotkey = autohotkey;
         drop(inner);
         if changed {
             self.emit(Event::Changed);
@@ -696,6 +723,30 @@ impl Hub {
         }
     }
 
+    /// Чи мають дії коліщатка працювати зараз. `fullscreen` - активна програма займає весь екран.
+    pub fn wheel_wanted(&self, fullscreen: bool) -> Result<Wheel, WheelState> {
+        let inner = self.inner();
+        let wheel = inner.settings.wheel;
+        let link = inner.devices[&DeviceKind::Keyboard].link;
+        if !wheel.on {
+            Err(WheelState::Off)
+        } else if matches!(link, Link::Absent | Link::Unknown) {
+            Err(WheelState::NoKeyboard)
+        } else if self.mode.is_sim() {
+            Err(WheelState::Simulated)
+        } else if wheel.pause_fullscreen && fullscreen {
+            Err(WheelState::Paused)
+        } else {
+            Ok(wheel)
+        }
+    }
+
+    pub fn set_wheel_state(&self, state: WheelState) {
+        if std::mem::replace(&mut self.inner().wheel_state, state) != state {
+            self.emit(Event::Changed);
+        }
+    }
+
     /// Змінює сценарій імітації. Для справжніх пристроїв нічого не робить.
     pub fn set_scenario(&self, kind: DeviceKind, scenario: Scenario) {
         let Some(handle) = self.mode.sim(kind) else {
@@ -737,6 +788,7 @@ fn consents(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::settings::PressAction;
     use hub_core::{Click, MouseButton, MouseDetails};
     use hub_core::{KeyAction, KeyBind, Layer};
     use serde_json::json;
@@ -771,6 +823,26 @@ mod tests {
 
     fn link(s: &Snapshot, kind: DeviceKind) -> Link {
         s.devices.iter().find(|d| d.kind == kind).unwrap().link
+    }
+
+    #[test]
+    fn the_wheel_waits_for_the_owner_and_the_keyboard() {
+        const KEYBOARD: DeviceKind = DeviceKind::Keyboard;
+        let (hub, _rx) = hub("wheel", "keyboard");
+        wait(&hub, "ready", |s| link(s, KEYBOARD) == Link::Ready);
+        assert_eq!(hub.wheel_wanted(false), Err(WheelState::Off));
+        let patch = json!({"wheel": {"on": true, "press": "mute"}});
+        hub.patch(patch.as_object().unwrap().clone()).unwrap();
+        let wheel = hub.settings().wheel;
+        assert_eq!(
+            (wheel.press, wheel.pause_fullscreen),
+            (PressAction::Mute, true)
+        );
+        // Імітація справжніх клавіш не чіпає.
+        assert_eq!(hub.wheel_wanted(false), Err(WheelState::Simulated));
+        hub.set_scenario(KEYBOARD, Scenario::Absent);
+        wait(&hub, "absent", |s| link(s, KEYBOARD) == Link::Absent);
+        assert_eq!(hub.wheel_wanted(false), Err(WheelState::NoKeyboard));
     }
 
     #[test]

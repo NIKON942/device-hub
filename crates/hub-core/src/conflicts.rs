@@ -47,6 +47,16 @@ pub fn running() -> Vec<Conflict> {
     find(names.iter().map(String::as_str))
 }
 
+/// Чи запущено AutoHotkey. Пристроїв він не чіпає, але його скрипт може ловити те саме коліщатко.
+#[cfg(windows)]
+pub fn autohotkey() -> bool {
+    process_names().iter().any(|name| is_autohotkey(name))
+}
+
+fn is_autohotkey(process: &str) -> bool {
+    process.to_lowercase().starts_with("autohotkey")
+}
+
 #[cfg(windows)]
 fn process_names() -> Vec<String> {
     use windows::Win32::Foundation::CloseHandle;
@@ -90,6 +100,7 @@ mod tests {
         ];
         let names: Vec<_> = find(list).into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Razer Synapse", "AULA Toolkit"]);
-        assert!(find(["device-hub.exe", "Discord.exe"]).is_empty());
+        assert!(find(["device-hub.exe", "Discord.exe", "AutoHotkey64.exe"]).is_empty());
+        assert!(is_autohotkey("AutoHotkey64.exe") && !is_autohotkey("Discord.exe"));
     }
 }

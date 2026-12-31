@@ -42,7 +42,8 @@ Other models are not supported, even similar ones.
 - a separate colour for every key
 - key assignments in the base layer and with Fn: keys, media, mouse clicks
 - shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
-- everything is only a preview until you press "Apply", to spare the keyboard's memory
+- wheel actions: volume, screenshot, tracks, virtual desktops; off by default, not yet tested with the real wheel
+- lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
 
 ![Keyboard lighting](docs/images/en/keyboard.png)
 
@@ -75,7 +76,7 @@ To remove the program, turn off starting with Windows in its settings, quit it f
 
 The keyboard can be changed over the cable and over the dongle. Connect it with the cable the first time: other keyboards use the same dongle, so until then the program does not talk to it over the dongle. Over Bluetooth the mouse and keyboard do not accept settings, only the battery level is shown.
 
-Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
+Mouse, earbuds and keyboard settings are kept in the devices themselves and work without the program. The block, notifications, hotkeys, wheel actions and connecting the earbuds need the program running. The program's own settings are in `%APPDATA%\DeviceHub`.
 
 ### How the devices are protected
 
@@ -170,6 +171,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - Windows 11 x64 only, and only the three devices in the table.
 - The block works on the main monitor with a horizontal taskbar.
 - Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. Macros made in another program are shown as "Other action" and stay in place.
+- Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
 - The keyboard has no macros, screen, music lighting or side strip control yet. The strip next to Home/End cannot be controlled from a computer.

@@ -11,11 +11,12 @@ pub use palette::Palette;
 pub use taskbar::apps_are_light;
 pub use views::Action;
 
-use crate::hub::{HotkeyAction, Hub, Snapshot};
+use crate::hub::{HotkeyAction, Hub, Snapshot, WheelState};
 use canvas::Canvas;
+use hub_actions::Hook;
 use hub_core::battery::LowBattery;
 use hub_core::i18n::{t, tf};
-use hub_core::settings::{Hotkeys, Settings};
+use hub_core::settings::{Hotkeys, Settings, Wheel};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -162,6 +163,8 @@ struct Shell {
     bar_hook: Cell<Option<HWINEVENTHOOK>>,
     /// Комбінації, зареєстровані зараз.
     hotkeys: Cell<Hotkeys>,
+    /// Перехоплення коліщатка й налаштування, з якими воно діє. Без потреби його немає зовсім.
+    wheel: RefCell<Option<(Wheel, Hook)>>,
 }
 
 /// Просить уже запущену копію показати вікно.
@@ -215,6 +218,7 @@ fn run(
             buttons_read: Cell::new(None),
             bar_hook: Cell::new(None),
             hotkeys: Cell::default(),
+            wheel: RefCell::new(None),
         };
         SHELL.with(|s| drop(s.set(shell)));
         remote.0.window.store(block.0 as isize, Ordering::Release);
@@ -471,8 +475,33 @@ impl Shell {
         self.hub.set_hotkeys_taken(taken);
     }
 
+    /// Вмикає, міняє або знімає перехоплення коліщатка.
+    fn arm_wheel(&self) {
+        let state = match self.hub.wheel_wanted(taskbar::fullscreen_app()) {
+            Err(state) => {
+                self.wheel.take();
+                state
+            }
+            Ok(wanted) => {
+                let mut now = self.wheel.borrow_mut();
+                if now.as_ref().is_none_or(|(wheel, _)| *wheel != wanted) {
+                    // Спершу зняти старе: два одночасно виконали б дію двічі.
+                    now.take();
+                    *now = Hook::start(wanted).map(|hook| (wanted, hook));
+                }
+                if now.is_some() {
+                    WheelState::On
+                } else {
+                    WheelState::Failed
+                }
+            }
+        };
+        self.hub.set_wheel_state(state);
+    }
+
     fn update(&self) {
         self.register_hotkeys();
+        self.arm_wheel();
         self.dock();
         self.refresh_tray();
         if self.open.borrow().is_some() {
@@ -623,11 +652,15 @@ impl Shell {
                 if wp.0 == REFRESH {
                     self.hub.refresh()
                 } else {
+                    self.arm_wheel();
                     self.dock()
                 }
             }
             WM_DEVICECHANGE if wp.0 == DBT_DEVNODES_CHANGED => self.after(REFRESH, DEVICE_PAUSE),
             WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC as usize => {
+                // Windows мовчки знімає перехоплення, яке колись не встигло відповісти.
+                self.wheel.take();
+                self.arm_wheel();
                 self.after(REFRESH, WAKE_PAUSE)
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -790,6 +823,7 @@ impl Shell {
     fn on_window_event(&self, event: u32, hwnd: HWND) {
         match event {
             EVENT_SYSTEM_FOREGROUND => {
+                self.arm_wheel();
                 self.dock();
                 self.after(SETTLE, SETTLE_PAUSE);
                 if self

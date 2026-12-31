@@ -214,6 +214,18 @@ export interface PopupDevice {
   buttons: PopupButtons[];
 }
 
+export type TurnAction = "volume" | "tracks" | "desktops" | "nothing";
+export type PressAction = "screenshot" | "mute" | "playPause" | "nothing";
+/** Дії коліщатка клавіатури. `volume` і `mute` - як без програми. */
+export interface Wheel {
+  on: boolean;
+  turn: TurnAction;
+  press: PressAction;
+  altTurn: TurnAction;
+  ctrlAltTurn: TurnAction;
+  pauseFullscreen: boolean;
+}
+
 export interface Settings {
   /** `system` або назва однієї теми. */
   theme: string;
@@ -231,6 +243,7 @@ export interface Settings {
   /** Згоди на запис у клавіатуру через донгл: там інші команди. */
   dongleConsents: WriteKind[];
   hotkeys: { connect: Combo | null; noise: Combo | null };
+  wheel: Wheel;
   /** Порожній список програма замінює типовим. */
   popup: PopupDevice[];
 }
@@ -244,6 +257,9 @@ export interface Snapshot {
   /** Як закінчилася остання зміна пристрою. */
   writes: Partial<Record<Kind, { state: "pending" | "applied" | "failed"; error: string | null }>>;
   hotkeysTaken: ("connect" | "noise")[];
+  wheelState: "off" | "on" | "noKeyboard" | "paused" | "failed" | "simulated";
+  /** Запущено AutoHotkey. */
+  autohotkey: boolean;
   /** Навушники, мабуть, дзвонять. */
   ringing: boolean;
 }
