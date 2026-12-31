@@ -131,6 +131,8 @@ pub struct Snapshot {
     pub progress: BTreeMap<DeviceId, u8>,
     pub live_state: LiveState,
     pub version: &'static str,
+    /// Налаштування лежать поряд із програмою.
+    pub portable: bool,
 }
 
 struct Inner {
@@ -331,6 +333,7 @@ impl Hub {
             progress: inner.progress.clone(),
             live_state: inner.live_state,
             version: crate::update::VERSION,
+            portable: hub_core::settings::is_portable(),
         }
     }
 

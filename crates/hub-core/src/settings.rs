@@ -390,10 +390,28 @@ impl Settings {
     }
 }
 
-/// Папка даних. `HUB_DATA_DIR` - для перевірок, імітація має власну, щоб не зачепити справжні налаштування.
+/// Папка `data` поряд із програмою робить її портативною: усе своє вона тримає там.
+fn beside(exe: &Path) -> Option<PathBuf> {
+    let data = exe.parent()?.join("data");
+    data.is_dir().then_some(data)
+}
+
+/// Чи це портативна копія. `HUB_DATA_DIR` для перевірок важливіша.
+pub fn is_portable() -> bool {
+    std::env::var_os("HUB_DATA_DIR").is_none() && own_dir().is_some()
+}
+
+/// Своя папка замість звичайних у профілі користувача: для налаштувань і для даних вікна.
+pub fn own_dir() -> Option<PathBuf> {
+    match std::env::var_os("HUB_DATA_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => beside(&std::env::current_exe().ok()?),
+    }
+}
+
+/// Папка налаштувань. Імітація має власну, щоб не зачепити справжні.
 pub fn data_dir(mode: &Mode) -> PathBuf {
-    if let Some(dir) = std::env::var_os("HUB_DATA_DIR") {
-        let dir = PathBuf::from(dir);
+    if let Some(dir) = own_dir() {
         // Початкові значення з імітації не мають стати початковими для справжнього пристрою.
         return if mode.is_sim() { dir.join("sim") } else { dir };
     }
@@ -592,6 +610,21 @@ mod tests {
         for (modifiers, usage) in [(0, 0x05), (2, 0x05), (0, 0x3A), (1, 0x28), (0x11, 0x05)] {
             assert_eq!(key(modifiers, usage), None);
         }
+    }
+
+    #[test]
+    fn a_data_folder_makes_the_program_portable() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-portable");
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join("device-hub.exe");
+        assert_eq!(beside(&exe), None);
+        // Файл із такою назвою - ще не папка даних.
+        fs::write(folder.join("data"), "").unwrap();
+        assert_eq!(beside(&exe), None);
+        fs::remove_file(folder.join("data")).unwrap();
+        fs::create_dir(folder.join("data")).unwrap();
+        assert_eq!(beside(&exe), Some(folder.join("data")));
     }
 
     /// Папка у `target`, щоб тести нічого не лишали поза проєктом.

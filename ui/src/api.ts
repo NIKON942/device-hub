@@ -352,6 +352,8 @@ export interface Snapshot {
   progress: Partial<Record<DeviceId, number>>;
   liveState: "off" | "on" | "dark" | "unchecked" | "noCable" | "taken" | "unfinished" | "failed";
   version: string;
+  /** Налаштування лежать поряд із програмою. */
+  portable: boolean;
 }
 
 export type Update = { state: "none" | "latest" } | { state: "newer"; version: string };

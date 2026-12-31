@@ -637,6 +637,7 @@ mod tests {
             progress: Default::default(),
             live_state: Default::default(),
             version: "0.0.0",
+            portable: false,
         }
     }
 

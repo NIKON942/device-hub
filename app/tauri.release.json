@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../target/dist/LICENSE.txt": "LICENSE.txt",
+      "../target/dist/THIRD_PARTY.txt": "THIRD_PARTY.txt"
+    }
+  }
+}

@@ -49,8 +49,8 @@ pub fn open(app: &AppHandle, hub: &Hub, page: Page) -> tauri::Result<()> {
             back.blue(),
             255,
         ));
-    if let Some(dir) = std::env::var_os("HUB_DATA_DIR") {
-        builder = builder.data_directory(PathBuf::from(dir).join("webview"));
+    if let Some(dir) = hub_core::settings::own_dir() {
+        builder = builder.data_directory(dir.join("webview"));
     }
     let window = builder.build()?;
     paint_caption(&window, &settings);

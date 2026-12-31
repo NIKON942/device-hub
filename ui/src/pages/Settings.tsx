@@ -46,7 +46,7 @@ export function SettingsPage(props: Props) {
 }
 
 /** Сама програма нічого не перевіряє й не встановлює: лише відповідь на кнопку. */
-function Updates({ version, api, run }: { version: string } & Pick<Props, "api" | "run">) {
+function Updates({ version, portable, api, run }: { version: string; portable: boolean } & Pick<Props, "api" | "run">) {
   const { t } = useText();
   const [found, setFound] = useState<Update | "busy">();
   const check = async () => {
@@ -59,7 +59,7 @@ function Updates({ version, api, run }: { version: string } & Pick<Props, "api" 
     }
   };
   const text = () => {
-    if (!found) return t("update.now", { version });
+    if (!found) return t(portable ? "update.portable" : "update.now", { version });
     if (found === "busy") return t("update.busy");
     return found.state === "newer" ? t("update.newer", { version: found.version, now: version }) : t(`update.${found.state}`, { version });
   };
@@ -137,7 +137,7 @@ function Main({ snapshot, api, run }: Props) {
             onChange={(v) => set({ lowThresholds: v.split(",").map(Number) })}
           />
         </Row>
-        <Updates version={snapshot.version} api={api} run={run} />
+        <Updates version={snapshot.version} portable={snapshot.portable} api={api} run={run} />
       </div>
       <section>
         <div className="head" style={{ marginTop: 20 }}>

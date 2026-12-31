@@ -199,6 +199,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     },
     autostart: false,
     version: "0.1.0",
+    portable: false,
     conflicts: [],
     writes: {},
     progress: {},

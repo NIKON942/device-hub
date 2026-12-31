@@ -565,6 +565,7 @@
   "helper.bad": "This macro cannot be saved: at most {n} steps, no F13-F24, and every pressed key must be released.",
   "update.title": "Updates",
   "update.now": "Version {version}",
+  "update.portable": "Version {version}, portable",
   "update.busy": "Asking GitHub",
   "update.none": "Version {version}. There are no releases on GitHub yet",
   "update.latest": "Version {version} is the latest",
