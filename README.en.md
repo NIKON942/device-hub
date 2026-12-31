@@ -84,7 +84,8 @@ npm test --workspace ui
 | `app` | Tauri window, later the tray and the taskbar block |
 | `ui` | interface: React, TypeScript, Tailwind CSS |
 | `vendor` | borrowed sources at pinned commits |
-| `docs` | functions, protocols, plan, rules for unattended work |
+| `design` | HTML interface mockups, the chosen one is `device-hub.html` |
+| `docs` | functions, protocols, plan, design, rules for unattended work |
 
 All crates except `hub-cli` and `app` are still empty.
 

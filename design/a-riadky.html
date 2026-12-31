@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device Hub - A. Рядки</title>
+<style>
+/* Лише аркуш для перегляду. Стиль самої програми - у файлі кожного варіанта. */
+*{box-sizing:border-box}
+body{margin:0;background:#c9ccd1;color:#1b1d20;font:14px/1.4 "Segoe UI Variable Text","Segoe UI",sans-serif}
+.sheet-bar{position:sticky;top:0;z-index:50;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:8px 20px;background:#fff;border-bottom:1px solid #aeb2b8}
+.sheet-bar a{color:#1b1d20;padding:3px 0}.sheet-bar a[aria-current]{font-weight:600;text-decoration:none}
+.sheet-bar .grow{flex:1}.sheet-bar button{font:inherit;padding:3px 10px;border:1px solid #8b9097;background:#fff;color:#1b1d20;border-radius:4px;cursor:pointer}
+.sheet-bar button[aria-pressed=true]{background:#1b1d20;color:#fff}
+.sheet{padding:18px 20px 40px}.sheet h2{font-size:15px;font-weight:600;margin:18px 0 8px}
+.pair{display:flex;flex-wrap:wrap;gap:20px}
+body[data-show=light] .frame[data-theme=dark],body[data-show=dark] .frame[data-theme=light]{display:none}
+.frame{position:relative;width:900px;height:600px;flex:none;overflow:hidden}
+.frame.desk{height:380px}
+.frame button,.frame select,.frame input{font:inherit;color:inherit}
+.frame button{cursor:pointer}
+.frame :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.frame svg{display:block}
+.titlebar{height:32px;display:flex;align-items:center;gap:8px;padding-left:12px;font-size:12px}
+.titlebar .cap{margin-left:auto;display:flex;height:100%}.titlebar .cap i{width:46px;display:grid;place-items:center}
+.desk .wall{position:absolute;inset:0 0 48px}
+.desk .bar{position:absolute;inset:auto 0 0;height:48px;display:flex;align-items:center}
+.desk .start{position:absolute;left:50%;top:10px;transform:translateX(-50%);display:flex;gap:14px}
+.desk .start i{width:28px;height:28px;border-radius:5px}
+.desk .clock{margin-left:auto;padding-right:14px;text-align:right;font:12px/1.35 "Segoe UI Variable Text","Segoe UI",sans-serif}
+.desk .pop{position:absolute;left:12px;bottom:60px}.desk .menu{position:absolute;left:372px;bottom:60px}
+.frame.desk[data-theme=light]{color:#1b1b1b}.frame.desk[data-theme=light] .wall{background:#8fa3b5}.frame.desk[data-theme=light] .bar{background:#e9eef3}
+.frame.desk[data-theme=light] .start i{background:#c3ccd5}
+.frame.desk[data-theme=dark]{color:#fff}.frame.desk[data-theme=dark] .wall{background:#33414f}.frame.desk[data-theme=dark] .bar{background:#1d2329}
+.frame.desk[data-theme=dark] .start i{background:#3b444d}
+</style>
+<style>
+/* A. Рядки: як параметри Windows, але щільніше. Список пристроїв ліворуч, кожна дія - рядок. */
+.frame{--font:"Segoe UI Variable Text","Segoe UI",sans-serif;font:13px/18px var(--font);color:var(--text);background:var(--bg)}
+.frame[data-theme=light]{--bg:#eceff0;--panel:#fafbfb;--line:#dce1e2;--text:#182022;--muted:#566366;--accent:#0b6670;--on:#fff;--tint:#d6e8ea;--ctl:#fff;--ctlb:#b4bfc1;--ok:#22703a;--warn:#8f4e00;--case:#cfd6d8;--off:#eef1f1}
+.frame[data-theme=dark]{--bg:#1c2224;--panel:#262d30;--line:#364044;--text:#eaf0f1;--muted:#a3b1b5;--accent:#6bcad4;--on:#06282c;--tint:#24474c;--ctl:#30393c;--ctlb:#5a686d;--ok:#7dd397;--warn:#f0b160;--case:#12171a;--off:#333c40}
+.app{display:grid;grid-template-columns:188px 1fr;height:568px}
+nav.side{padding:4px 8px 8px;display:flex;flex-direction:column;gap:2px}
+nav.side button{display:grid;grid-template-columns:20px 1fr auto;gap:8px;align-items:center;height:36px;padding:0 10px;border:0;border-radius:4px;background:none;text-align:left;position:relative}
+nav.side button:hover{background:var(--line)}nav.side button[aria-current]{background:var(--panel);font-weight:600}
+nav.side button[aria-current]:before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
+nav.side small{font-size:12px;color:var(--muted);font-weight:400}nav.side .gap{flex:1}
+.page{background:var(--panel);border-radius:8px 0 0 0;border:1px solid var(--line);border-width:1px 0 0 1px;padding:12px 20px;display:flex;flex-direction:column;min-width:0}
+.head{display:flex;align-items:center;gap:10px;margin-bottom:8px}.head h3{margin:0;font-size:17px;line-height:24px;font-weight:600}.head .r{margin-left:auto}
+.muted{color:var(--muted)}.st{display:inline-flex;gap:5px;align-items:center;color:var(--ok);font-size:12px}.st.wait{color:var(--warn)}
+.tabs{display:flex;gap:18px;border-bottom:1px solid var(--line);margin-bottom:10px}.tabs button{border:0;background:none;padding:4px 0 7px;color:var(--muted);border-bottom:2px solid transparent}.tabs button[aria-pressed=true]{color:var(--text);font-weight:600;border-color:var(--accent)}
+.row{display:flex;align-items:center;gap:12px;min-height:38px;border-top:1px solid var(--line)}.row>:last-child{margin-left:auto}.row.first{border-top:0}
+.dev{padding-bottom:14px}.dev .row.top{min-height:44px;border:0}.dev .row.top strong{font-size:14px;font-weight:600;display:block}.dev .row.top small{font-size:12px;color:var(--muted)}.dev .row:not(.top){margin-left:32px}
+.chg{display:inline-flex;align-items:center;gap:6px}
+.bat{display:inline-block;width:24px;height:11px;border:1px solid var(--muted);border-radius:3px;padding:1px}.bat i{display:block;height:100%;width:var(--p);background:var(--text);border-radius:1px}.bat.low i{background:var(--warn)}
+.seg{display:inline-flex;border:1px solid var(--ctlb);border-radius:4px;overflow:hidden}.seg button{border:0;background:var(--ctl);padding:4px 11px;min-width:44px}.seg button+button{border-left:1px solid var(--line)}.seg button[aria-pressed=true]{background:var(--accent);color:var(--on)}
+.sw{width:38px;height:20px;border-radius:10px;border:1px solid var(--muted);background:var(--ctl);padding:0;position:relative}.sw i{position:absolute;left:3px;top:3px;width:12px;height:12px;border-radius:50%;background:var(--muted)}.sw[aria-checked=true]{background:var(--accent);border-color:var(--accent)}.sw[aria-checked=true] i{left:21px;background:var(--on)}
+.sel{height:28px;border:1px solid var(--ctlb);border-radius:4px;background:var(--ctl);padding:0 6px}.sel option{background:var(--ctl)}
+.rng{display:inline-flex;align-items:center;gap:8px}.rng input{width:140px;height:4px;appearance:none;border-radius:2px;background:linear-gradient(90deg,var(--accent) var(--v),var(--ctlb) 0)}.rng input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border-radius:50%;background:var(--accent);border:3px solid var(--ctl);box-shadow:0 0 0 1px var(--ctlb)}.rng output{min-width:16px;text-align:right;font-variant-numeric:tabular-nums}
+.sws{display:flex;gap:5px}.sws button{width:22px;height:22px;border-radius:4px;border:1px solid var(--ctlb);background:var(--c);padding:0}.sws button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:1px}
+.btn{height:30px;padding:0 14px;border:1px solid var(--ctlb);border-radius:4px;background:var(--ctl)}.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+.foot{margin-top:auto;display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:10px}.foot .btn:first-of-type{margin-left:auto}
+.ms .body{fill:var(--case);stroke:var(--ctlb)}.ms .zone{fill:var(--panel);stroke:var(--muted);cursor:pointer}.ms .zone:hover{fill:var(--tint)}.ms .zone.on{fill:var(--accent);stroke:var(--accent)}
+.two{display:grid;grid-template-columns:168px 1fr;gap:24px}.two .row{min-height:34px}.two .row .sel{width:210px}
+.kb{width:560px;margin:0 auto 6px}.kb .case{fill:var(--case)}.kb .off{fill:var(--off)}.kb .offt{fill:var(--muted)}.kb text{font:10px var(--font);text-anchor:middle}.kb .knob{fill:var(--panel);stroke:var(--ctlb)}
+.lights{display:grid;grid-template-columns:200px 1fr;gap:24px;min-height:0}.fx{height:176px;overflow:auto;border:1px solid var(--line);border-radius:4px;scrollbar-width:thin}.fx button{display:block;width:100%;border:0;background:none;text-align:left;padding:4px 10px}.fx button:hover{background:var(--line)}.fx button[aria-pressed=true]{background:var(--tint);font-weight:600}
+.lights .row{min-height:35px}
+.block{display:flex;gap:14px;align-items:center;height:40px;margin-left:8px;padding:0 10px;border:0;border-radius:4px;background:none;font:12px/16px var(--font);color:var(--text)}.block:hover{background:var(--tint)}.block span{display:flex;gap:6px;align-items:center;font-variant-numeric:tabular-nums}
+.pop,.menu{background:var(--panel);border:1px solid var(--ctlb);border-radius:8px;box-shadow:0 6px 18px #0004;color:var(--text)}.pop{width:340px;padding:4px 14px 8px}.menu{width:240px;padding:4px}.menu button{display:block;width:100%;border:0;border-radius:4px;background:none;text-align:left;padding:6px 10px}.menu button:hover{background:var(--tint)}.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+</style></head><body><script>
+// Розташування клавіш S75 Pro: назва, x, y, ширина, висота
+const KEYS = [["Esc",0,0,30,30],["F1",46,0,30,30],["F2",83,0,30,30],["F3",120,0,30,30],["F4",157,0,30,30],["F5",205,0,30,30],["F6",242,0,30,30],["F7",279,0,30,30],["F8",316,0,30,30],["F9",364,0,30,30],["F10",401,0,30,30],["F11",438,0,30,30],["F12",475,0,30,30],["Del",521,0,30,30],["`",0,51,30,30],["1",37,51,30,30],["2",74,51,30,30],["3",111,51,30,30],["4",148,51,30,30],["5",185,51,30,30],["6",222,51,30,30],["7",259,51,30,30],["8",296,51,30,30],["9",334,51,30,30],["0",372,51,30,30],["-",409,51,30,30],["=",446,51,30,30],["⌫",484,51,67,30],["Home",575,51,30,30],["Tab",0,89,48,30],["Q",56,89,30,30],["W",93,89,30,30],["E",130,89,30,30],["R",167,89,30,30],["T",204,89,30,30],["Y",241,89,30,30],["U",279,89,30,30],["I",316,89,30,30],["O",353,89,30,30],["P",390,89,30,30],["[",427,89,30,30],["]",465,89,30,30],["\\",503,89,48,30],["End",575,89,30,30],["Caps",0,125,58,30],["A",65,125,30,30],["S",102,125,30,30],["D",140,125,30,30],["F",177,125,30,30],["G",214,125,30,30],["H",251,125,30,30],["J",288,125,30,30],["K",325,125,30,30],["L",363,125,30,30],[";",400,125,30,30],["'",437,125,30,30],["Enter",474,125,77,30],["Shift",0,163,77,30],["Z",84,163,30,30],["X",122,163,30,30],["C",159,163,30,30],["V",196,163,30,30],["B",233,163,30,30],["N",270,163,30,30],["M",307,163,30,30],[",",345,163,30,30],[".",382,163,30,30],["/",419,163,30,30],["Shift",457,163,58,30],["↑",529,170,30,30],["Ctrl",0,201,40,30],["Win",47,201,40,30],["Alt",94,201,40,30],["",140,201,224,30],["Alt",374,201,30,30],["Fn",411,201,30,30],["Ctrl",448,201,30,30],["←",491,206,30,30],["↓",529,206,30,30],["→",567,206,30,30]];
+// Спільне для макетів: дані, рисунки пристроїв, прості елементи керування.
+const BTN = [
+  ["Ліва кнопка", "Лівий клік"], ["Права кнопка", "Правий клік"], ["Коліщатко", "Середній клік"],
+  ["Верхня передня", "DPI +"], ["Верхня задня", "DPI −"], ["Бокова передня", "Мут у Discord"], ["Бокова задня", "Назад"],
+];
+const ACTIONS = ["Лівий клік", "Правий клік", "Середній клік", "Назад", "Вперед", "DPI +", "DPI −", "Мут у Discord", "Клавіша або комбінація", "Медіа", "Вимкнено"];
+const DPI = [400, 800, 1600, 3200, 6400];
+const FX = ["Статичний", "Одна клавіша ввімк.", "Одна клавіша вимк.", "Мерехтіння", "Пурхання", "Різнобарв'я", "Дихання", "Спектр", "Назовні", "Прокручування", "Перекочування", "Обертання", "Вибух", "Запуск", "Брижі", "Потік", "Пульсація", "Нахил", "Човник", "Вимкнено"];
+const COLORS = ["#ff3b30", "#ff9500", "#ffd60a", "#34c759", "#00c7be", "#2f7bff", "#a855f7", "#ffffff"];
+
+const svg = (d, s = 18) => `<svg width="${s}" height="${s}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  mouse: '<rect x="5.5" y="2.5" width="9" height="15" rx="4.5"/><path d="M10 5.5v3"/>',
+  buds: '<path d="M8.5 9.5V6a3 3 0 1 0-3 3H6v6.2a1.2 1.2 0 0 0 2.5 0V9.5M11.5 9.5V6a3 3 0 1 1 3 3H14v6.2a1.2 1.2 0 0 1-2.5 0V9.5"/>',
+  keyboard: '<rect x="1.8" y="5" width="16.4" height="10" rx="1.8"/><path d="M5 8h.01M8.3 8h.01M11.6 8h.01M15 8h.01M6 12h8"/>',
+  home: '<path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/>',
+  profile: '<path d="M4 4h12v4H4zM4 12h12v4H4z"/>',
+  gear: '<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>',
+  check: '<path d="M4 10.5l4 4 8-9"/>', usb: '<path d="M10 17V4M7 6.5L10 3l3 3.5M6 9.5V12l4 2.5M14 8.5V11l-4 2.5"/>',
+};
+const icon = (n, s) => svg(ICON[n], s);
+
+const battery = (p) => `<span class="bat${p <= 20 ? " low" : ""}" style="--p:${p}%" role="img" aria-label="Заряд ${p}%"><i></i></span>`;
+const seg = (items, on, label) => `<div class="seg" data-seg role="group" aria-label="${label}">${items.map((t, i) => `<button aria-pressed="${i === on}">${t}</button>`).join("")}</div>`;
+const sw = (on, label) => `<button class="sw" role="switch" aria-checked="${on}" aria-label="${label}"><i></i></button>`;
+const range = (v, max, label, unit = "") => `<span class="rng"><input type="range" min="0" max="${max}" value="${v}" style="--v:${(v / max) * 100}%" aria-label="${label}"><output data-u="${unit}">${v}${unit}</output></span>`;
+const select = (opts, on, label) => `<select class="sel" aria-label="${label}">${opts.map((o) => `<option${o === on ? " selected" : ""}>${o}</option>`).join("")}</select>`;
+const swatches = (on) => `<div class="sws" data-seg role="group" aria-label="Колір">${COLORS.map((c, i) => `<button aria-pressed="${i === on}" data-color="${c}" style="--c:${c}" aria-label="${c}"></button>`).join("")}</div>`;
+
+const hsl = (h, l = 56) => `hsl(${Math.round(h) % 360} 90% ${l}%)`;
+function keyColor(fx, x, y, i, base) {
+  const d = Math.hypot(x - 290, (y - 110) * 1.6);
+  switch (fx) {
+    case "Вимкнено": return null;
+    case "Статичний": case "Дихання": case "Пульсація": case "Одна клавіша вимк.": return base;
+    case "Одна клавіша ввімк.": return i === 34 ? base : null;
+    case "Мерехтіння": case "Пурхання": return (i * 7) % 5 < 2 ? base : null;
+    case "Різнобарв'я": return hsl(i * 137);
+    case "Спектр": return hsl(190);
+    case "Назовні": case "Вибух": case "Брижі": return hsl(d * 1.1);
+    case "Обертання": return hsl((Math.atan2(y - 110, x - 290) * 180) / Math.PI + 180);
+    case "Прокручування": case "Запуск": return hsl(y * 1.6);
+    case "Нахил": return hsl((x + y * 1.4) * 0.6);
+    default: return hsl(x * 0.58);
+  }
+}
+const ink = (c) => { if (c[0] !== "#") { const h = +c.match(/\d+/)[0]; return h > 215 && h < 345 ? "#fff" : "#101214"; } const n = parseInt(c.slice(1), 16); return ((n >> 16) * 3 + ((n >> 8) & 255) * 6 + (n & 255)) / 10 > 125 ? "#101214" : "#fff"; };
+function keyboard(fx = "Потік", base = "#2f7bff", r = 4) {
+  const keys = KEYS.map(([n, x, y, w, h], i) => {
+    const c = keyColor(fx, x + w / 2, y, i, base);
+    return `<g data-k="${i}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" ${c ? `fill="${c}"` : 'class="off"'}/><text x="${x + w / 2}" y="${y + 19.5}" ${c ? `fill="${ink(c)}"` : 'class="offt"'}>${n}</text></g>`;
+  }).join("");
+  const bar = [0, 1, 2, 3, 4].map((i) => `<rect x="614" y="${54 + i * 13}" width="4" height="10" rx="2" fill="${hsl(150 + i * 25)}"/>`).join("");
+  return `<svg class="kb" data-r="${r}" viewBox="-14 -14 646 266" role="img" aria-label="Перегляд підсвітки: ${fx}"><rect class="case" x="-13" y="-13" width="644" height="264" rx="${r * 2.4}"/><circle class="knob" cx="590" cy="15" r="16"/>${keys}${bar}</svg>`;
+}
+const mouse = (sel = -1) => {
+  const p = [
+    '<path d="M97 14C62 14 38 30 34 66l-4 66c22 8 44 10 58 8V62c0-6 4-10 9-10z"/>', '<path d="M103 14c35 0 59 16 63 52l4 66c-22 8-44 10-58 8V62c0-6-4-10-9-10z"/>',
+    '<rect x="92" y="56" width="16" height="36" rx="8"/>', '<rect x="93" y="102" width="14" height="16" rx="3"/>', '<rect x="93" y="122" width="14" height="16" rx="3"/>',
+    '<path d="M25 146c5-2 9 0 9 5l-1 32c0 4-8 5-10 1-2-10-1-28 2-38z"/>', '<path d="M22 194c3-3 10-2 11 2l3 32c0 5-7 6-10 2-4-9-6-26-4-36z"/>',
+  ];
+  return `<svg class="ms" viewBox="0 0 200 330" role="img" aria-label="Миша, вигляд згори"><path class="body" d="M100 12C58 12 32 30 29 70c-2 26-6 60-6 86 0 30 4 52 4 80 0 52 32 84 73 84s73-32 73-84c0-28 4-50 4-80 0-26-4-60-6-86-3-40-29-58-71-58z"/>${p.map((s, i) => `<g class="zone${i === sel ? " on" : ""}" data-b="${i}">${s}</g>`).join("")}</svg>`;
+};
+const buds = () => `<svg class="bd" viewBox="0 0 200 150" role="img" aria-label="Навушники"><path class="body" d="M84 62c0 10-6 16-14 18l-4 50c0 7-15 7-15 0V82C36 80 26 68 26 52c0-17 13-29 29-29s29 14 29 39z"/><path class="body" d="M116 62c0 10 6 16 14 18l4 50c0 7 15 7 15 0V82c15-2 25-14 25-30 0-17-13-29-29-29s-29 14-29 39z"/><ellipse class="zone" cx="72" cy="50" rx="9" ry="13"/><ellipse class="zone" cx="128" cy="50" rx="9" ry="13"/></svg>`;
+
+const title = () => `<div class="titlebar"><span>Device Hub</span><span class="cap" aria-hidden="true"><i>&#8211;</i><i>&#9633;</i><i>&#10005;</i></span></div>`;
+const desk = (block, pop, menu) => `<div class="wall"></div>${pop}${menu}<div class="bar">${block}<div class="start" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><div class="clock">14:32<br>31.12.2026</div></div>`;
+
+function mount(current, pages) {
+  const names = { home: "Головне вікно", mouse: "Миша", keyboard: "Клавіатура", taskbar: "Блок на панелі завдань: картка за кліком, меню за правим кліком" };
+  const files = [["a-riadky.html", "A. Рядки"], ["b-skhema.html", "B. Схема"], ["c-kepy.html", "C. Кепи"]];
+  const one = (p, t) => `<div class="frame${p === "taskbar" ? " desk" : ""}" data-theme="${t}">${pages[p]()}</div>`;
+  document.body.innerHTML = `<nav class="sheet-bar">${files.map(([f, n]) => `<a href="${f}"${f === current ? ' aria-current="page"' : ""}>${n}</a>`).join("")}<span class="grow"></span>${[["both", "Обидві теми"], ["light", "Світла"], ["dark", "Темна"]].map(([v, n]) => `<button data-show="${v}" aria-pressed="${v === "both"}">${n}</button>`).join("")}</nav><main class="sheet">${Object.keys(names).map((p) => `<h2>${names[p]}</h2><div class="pair">${one(p, "light")}${one(p, "dark")}</div>`).join("")}</main>`;
+  const repaint = (f) => { const k = f.querySelector(".kb"); if (k) k.outerHTML = keyboard(f.dataset.fx || "Потік", f.dataset.color || "#2f7bff", +k.dataset.r); };
+  const reveal = (root) => root.querySelectorAll(".fx [aria-pressed=true]").forEach((x) => { const l = x.parentElement; l.scrollTop = x.offsetTop - l.offsetTop - l.clientHeight / 2; });
+  reveal(document);
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("button,[data-b]"); if (!b) return;
+    const f = b.closest(".frame");
+    if (b.dataset.show) { document.body.dataset.show = b.dataset.show; document.querySelectorAll("[data-show]").forEach((x) => x.tagName === "BUTTON" && x.setAttribute("aria-pressed", x === b)); return; }
+    if (b.dataset.go) { f.innerHTML = pages[b.dataset.go](); delete f.dataset.fx; reveal(f); return; }
+    if (b.role === "switch" || b.getAttribute("role") === "switch") b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true");
+    const g = b.closest("[data-seg]");
+    if (g) g.querySelectorAll("[aria-pressed]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    if (b.dataset.fx) { f.dataset.fx = b.dataset.fx; repaint(f); }
+    if (b.dataset.color) { f.dataset.color = b.dataset.color; if (!["Статичний", "Дихання", "Пульсація", "Мерехтіння", "Пурхання", "Одна клавіша ввімк.", "Одна клавіша вимк."].includes(f.dataset.fx)) return; repaint(f); }
+    if (b.dataset.b) f.querySelectorAll("[data-b]").forEach((x) => { x.classList.toggle("on", x.dataset.b === b.dataset.b); const n = f.querySelector("[data-name]"); if (n) { n.textContent = BTN[b.dataset.b][0]; const s = f.querySelector("[data-act]"); if (s) s.querySelectorAll("button").forEach((o) => o.setAttribute("aria-pressed", o.textContent === BTN[b.dataset.b][1])); } });
+  });
+  document.addEventListener("input", (e) => { if (e.target.type !== "range") return; const t = e.target; t.style.setProperty("--v", (t.value / t.max) * 100 + "%"); const o = t.nextElementSibling; if (o) o.textContent = t.value + (o.dataset.u || ""); });
+}
+</script><script>
+const side = (on) => `<nav class="side">${[["home", "home", "Пристрої", ""], ["mouse", "mouse", "Миша", "64%"], ["", "buds", "Навушники", "75%"], ["keyboard", "keyboard", "Клавіатура", ""]].map(([g, i, n, c]) => `<button ${g ? `data-go="${g}"` : ""} ${g === on ? 'aria-current="page"' : ""}>${icon(i)}<span>${n}</span><small>${c}</small></button>`).join("")}<span class="gap"></span><button>${icon("profile")}<span>Профілі</span></button><button>${icon("gear")}<span>Налаштування</span></button></nav>`;
+const app = (on, body) => `${title()}<div class="app">${side(on)}<section class="page">${body}</section></div>`;
+const row = (l, c, first) => `<div class="row${first ? " first" : ""}"><span>${l}</span>${c}</div>`;
+const dev = (i, n, s, c, rows) => `<div class="dev"><div class="row top">${icon(i, 22)}<span><strong>${n}</strong><small>${s}</small></span><span class="chg">${c}</span></div>${rows}</div>`;
+const ok = (t) => `<span class="st">${icon("check", 14)}${t}</span>`;
+const tabs = (t) => `<div class="tabs" data-seg>${t.map((x, i) => `<button aria-pressed="${!i}">${x}</button>`).join("")}</div>`;
+mount("a-riadky.html", {
+  home: () => app("home", dev("mouse", "DeathAdder V2 X HyperSpeed", "Миша, донгл 2.4 ГГц", `${battery(64)} 64%`, row("DPI", seg(DPI, 2, "DPI")) + row("Частота опитування", seg(["125", "500", "1000 Гц"], 2, "Частота")) + row("Бокова передня кнопка", "<span>Мут у Discord</span>"))
+    + dev("buds", "Enco Air2 Pro", "Навушники, Bluetooth", `Л ${battery(80)} 80% &nbsp; П ${battery(75)} 75%`, row("Режим шуму", seg(["Шумозаглушення", "Вимкнено", "Прозорість"], 0, "Режим шуму")) + row("Звук Windows іде на навушники", `<button class="btn">Відключити</button>`))
+    + dev("keyboard", "AULA S75 Pro", "Клавіатура, кабель", `<span class="muted">Заряд через кабель недоступний</span>`, row("Ефект підсвітки", `<span>Потік</span>`) + row("Яскравість", range(4, 5, "Яскравість")) + row("Коліщатко: гучність, треки, робочі столи", sw(true, "Дії коліщатка")))),
+  mouse: () => app("mouse", `<div class="head"><h3>DeathAdder V2 X HyperSpeed</h3>${ok("Записано в мишу")}<span class="chg r">${battery(64)} 64%</span></div>${tabs(["Кнопки та DPI", "Живлення", "Про пристрій"])}<div class="two">${mouse(5)}<div>${BTN.map(([n, a], i) => row(n, select(ACTIONS, a, n), !i)).join("")}</div></div><div style="margin-top:12px">${row("Рівні DPI, активний 1600", seg(DPI, 2, "DPI"))}${row("Частота опитування", seg(["125", "500", "1000 Гц"], 2, "Частота"))}${row("Засинати після", select(["1 хв", "5 хв", "10 хв", "15 хв"], "5 хв", "Засинати після"))}</div><div class="foot"><span class="muted">Кнопки й DPI працюють і без програми</span><button class="btn">Повернути початкові кнопки</button></div>`),
+  keyboard: () => app("keyboard", `<div class="head"><h3>AULA S75 Pro</h3><span class="st wait">Перегляд, ще не записано</span><span class="muted r">Кабель</span></div>${tabs(["Підсвітка", "Клавіші", "Макроси", "Екран", "Коліщатко", "Параметри"])}${keyboard("Потік", "#2f7bff", 4)}<div class="lights"><div class="fx" data-seg aria-label="Ефект">${FX.map((f) => `<button data-fx="${f}" aria-pressed="${f === "Потік"}">${f}</button>`).join("")}</div><div>${row("Колір", swatches(5), 1)}${row("Райдужні кольори", sw(true, "Райдужні кольори"))}${row("Яскравість", range(4, 5, "Яскравість"))}${row("Швидкість", range(3, 5, "Швидкість"))}${row("Бокова підсвітка", select(["Потік", "Червоний", "Синій", "Неон", "Вимкнено"], "Потік", "Бокова підсвітка"))}</div></div><div class="foot"><span class="muted">Збережеться в клавіатурі</span><button class="btn">Скасувати</button><button class="btn pri">Застосувати</button></div>`),
+  taskbar: () => desk(`<button class="block"><span>${icon("buds", 18)}75%</span><span>${icon("mouse", 18)}64%</span></button>`,
+    `<div class="pop">${`<div class="row first">${icon("buds")}<span>Enco Air2 Pro</span><span>Л 80%, П 75%</span></div>`}<div class="row">${seg(["Шумозаглушення", "Вимкнено", "Прозорість"], 0, "Режим шуму")}</div><div class="row">${icon("mouse")}<span>DeathAdder V2 X</span><span>64%</span></div>${row("DPI", `<span>1600</span>`)}</div>`,
+    `<div class="menu"><button>Відкрити Device Hub</button><button>Відключити навушники</button><button>Перевести звук на навушники</button><hr><button>Налаштування</button><button>Вийти</button></div>`),
+});
+</script></body></html>
