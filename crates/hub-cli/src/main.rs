@@ -1,5 +1,198 @@
-//! Діагностика. Команди `status` і `probe` з'являться на етапі 1, до пристроїв програма поки не звертається.
+//! Діагностика: `hub-cli status` і `hub-cli probe`. Лише читання.
 
-fn main() {
-    println!("hub-cli {}", env!("CARGO_PKG_VERSION"));
+use hub_core::i18n::{t, tf};
+use hub_core::journal::{Access, Journal};
+use hub_core::settings::Lang;
+use hub_core::sim::Mode;
+use hub_core::worker::{Device, read};
+use hub_core::{Cell, Details, DeviceKind, DeviceState, Link, Part, conflicts, unix_now};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (command, lang) = match args.as_slice() {
+        [command] => (*command, Lang::Uk),
+        [command, "--lang", "uk"] => (*command, Lang::Uk),
+        [command, "--lang", "en"] => (*command, Lang::En),
+        _ => ("", Lang::Uk),
+    };
+    if !["status", "probe"].contains(&command) {
+        eprintln!("{}", t(lang, "cli.usage"));
+        return ExitCode::from(2);
+    }
+    let mode = match Mode::from_env() {
+        Ok(mode) => mode,
+        Err(item) => {
+            eprintln!("{}", tf(lang, "cli.badSim", &[("item", &item)]));
+            return ExitCode::from(2);
+        }
+    };
+    if mode.is_sim() {
+        println!("{}\n", t(lang, "app.sim"));
+    } else {
+        for c in conflicts::running() {
+            println!("! {}", tf(lang, "conflict.text", &[("name", c.name)]));
+        }
+    }
+
+    let journal = Journal::default();
+    // Пристрої незалежні, тому читаємо водночас: сонна миша не затримує навушники.
+    let states: Vec<DeviceState> = std::thread::scope(|scope| {
+        let threads: Vec<_> = DeviceKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let (journal, sim) = (journal.clone(), mode.sim(kind));
+                scope.spawn(move || {
+                    let mut device: Box<dyn Device> = match kind {
+                        DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
+                        DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
+                        DeviceKind::Keyboard => Box::new(dev_aula::keyboard(false, sim)),
+                    };
+                    let mut state = DeviceState::new(kind);
+                    state.apply(read(device.as_mut()), unix_now());
+                    state
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().expect("device thread"))
+            .collect()
+    });
+
+    for state in &states {
+        println!("{}", describe(state, lang));
+    }
+    if command == "probe" {
+        for e in journal.entries() {
+            let sign = match e.access {
+                Access::Read => "?",
+                Access::Write => "!",
+                Access::Reply => "<",
+            };
+            println!("{sign} {:8} {}", e.device.id(), e.hex());
+        }
+        println!();
+    }
+    let (reads, writes) = journal.counts();
+    let counts = [
+        ("reads", &*reads.to_string()),
+        ("writes", &*writes.to_string()),
+    ];
+    println!("{}", tf(lang, "cli.commands", &counts));
+    // Запис тут означав би помилку в програмі.
+    if writes == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn describe(state: &DeviceState, lang: Lang) -> String {
+    let t = |key: &str| t(lang, key);
+    let link = match state.link {
+        Link::Unknown => "link.unknown",
+        Link::Ready => "link.ready",
+        Link::Asleep => "link.asleep",
+        Link::Absent => "link.absent",
+        Link::Failed => "link.failed",
+    };
+    let mut lines = vec![format!(
+        "{}: {}",
+        t(&format!("device.{}", state.kind.id())),
+        t(link)
+    )];
+    if let Some(error) = state.error {
+        lines.push(t(&format!("error.{}", error.code())));
+    }
+    let mut row = |label: &str, value: String| lines.push(format!("{}: {value}", t(label)));
+    if let Some(model) = &state.model {
+        row("about.model", model.clone());
+    }
+    if let Some(id) = state.id.as_ref().filter(|id| !id.is_empty()) {
+        row("about.id", id.clone());
+    }
+    if let Some(c) = state.connection {
+        let key = format!("connection.{c:?}").to_lowercase();
+        row("about.connection", t(&key));
+    }
+    if state.model.is_some() {
+        row(
+            "about.firmware",
+            state.firmware.clone().unwrap_or_else(|| t("about.unknown")),
+        );
+    }
+    if !state.battery.is_empty() {
+        let cells: Vec<String> = state.battery.iter().map(|c| cell(c, lang)).collect();
+        row("battery.title", cells.join(", "));
+    }
+    match &state.details {
+        Some(Details::Mouse(m)) => {
+            let dpi = m.dpi.map(|d| {
+                if d.x == d.y {
+                    d.x.to_string()
+                } else {
+                    format!("{} x {}", d.x, d.y)
+                }
+            });
+            row("mouse.dpi", dpi.unwrap_or_else(|| t("about.unknown")));
+            let stages: Vec<String> = m
+                .stages
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    if m.active_stage == Some(i) {
+                        format!("[{}]", s.x)
+                    } else {
+                        s.x.to_string()
+                    }
+                })
+                .collect();
+            row("mouse.stages", stages.join(" "));
+            let hz = m
+                .polling_hz
+                .map(|hz| tf(lang, "mouse.hz", &[("hz", &hz.to_string())]));
+            row("mouse.polling", hz.unwrap_or_else(|| t("about.unknown")));
+        }
+        Some(Details::Buds(b)) => {
+            let mode = b
+                .noise
+                .map_or("about.unknown".into(), |n| format!("noise.{}", n.id()));
+            row("noise.title", t(&mode));
+        }
+        Some(Details::Keyboard(k)) => {
+            row(
+                "keyboard.recognised",
+                t(if k.confirmed {
+                    "keyboard.confirmed"
+                } else {
+                    "keyboard.unconfirmed"
+                }),
+            );
+        }
+        None => {}
+    }
+    lines.join("\n  ") + "\n"
+}
+
+fn cell(cell: &Cell, lang: Lang) -> String {
+    let part = match cell.part {
+        Part::Single => None,
+        Part::Left => Some("battery.left"),
+        Part::Right => Some("battery.right"),
+        Part::Case => Some("battery.case"),
+    };
+    let mut text = tf(
+        lang,
+        "battery.percent",
+        &[("percent", &cell.percent.to_string())],
+    );
+    if let Some(part) = part {
+        text = format!("{} {text}", t(lang, part));
+    }
+    if cell.charging == Some(true) {
+        text += &format!(" ({})", t(lang, "battery.charging"));
+    }
+    text
 }

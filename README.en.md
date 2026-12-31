@@ -6,7 +6,7 @@ A single Windows 11 application meant to replace Razer Synapse, the AULA softwar
 
 ## Current status
 
-Stage 0 (environment) is complete, stage 1 (read-only diagnostics) is next. The application opens an empty window and does not talk to any device yet. Stages and their completion criteria: [docs/PLAN.md](docs/PLAN.md) (in Ukrainian).
+Stage 0 (environment) is complete. The code of stage 1 (read-only diagnostics) is written and tested in simulation, the check on real devices is still ahead. Stages and their completion criteria: [docs/PLAN.md](docs/PLAN.md) (in Ukrainian).
 
 ## Devices
 
@@ -49,6 +49,34 @@ npm run tauri build
 
 Output: `target/release/device-hub.exe`.
 
+## Diagnostics
+
+The state of the three devices in the terminal. Both commands only read:
+
+```powershell
+cargo run -p hub-cli -- status
+```
+
+```powershell
+cargo run -p hub-cli -- probe
+```
+
+`probe` also prints the exchange log: `?` is a query, `<` a reply, `!` a write (there must be none). A long run of zeros is shortened: `00*80`. The `--lang en` option switches the language.
+
+## Simulation
+
+Everything works without the devices too. When `HUB_SIM` is set, the real devices are out of reach, and those missing from the list count as absent:
+
+```powershell
+$env:HUB_SIM = 'mouse,keyboard,buds'
+```
+
+A state can follow a colon: `ready`, `low` (low battery), `asleep`, `absent`, `busy` (channel taken). For example, `mouse:asleep,buds:low`. `none` means no devices at all. A mistake in the list stops the program. To return to the real devices:
+
+```powershell
+Remove-Item Env:HUB_SIM
+```
+
 ## Checks
 
 All of these must pass before every commit:
@@ -83,11 +111,13 @@ npm test --workspace ui
 | `crates/hub-cli` | command-line diagnostics |
 | `app` | Tauri window, later the tray and the taskbar block |
 | `ui` | interface: React, TypeScript, Tailwind CSS |
+| `locales` | every text of the program in Ukrainian and English, shared by Rust and TypeScript |
+| `scripts` | helper scripts in Python |
 | `vendor` | borrowed sources at pinned commits |
 | `design` | HTML interface mockups, the chosen one is `device-hub.html` |
 | `docs` | functions, protocols, plan, design, rules for unattended work |
 
-All crates except `hub-cli` and `app` are still empty.
+`hub-actions` is still empty.
 
 ## Device safety
 

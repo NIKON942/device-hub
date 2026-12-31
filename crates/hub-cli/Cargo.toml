@@ -4,5 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+dev-aula = { path = "../dev-aula" }
+dev-oppo = { path = "../dev-oppo" }
+dev-razer = { path = "../dev-razer" }
+hub-core = { path = "../hub-core" }
+
 [lints]
 workspace = true
