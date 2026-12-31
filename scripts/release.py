@@ -129,7 +129,7 @@ def main() -> None:
         f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}"
         for f in (setup, portable)
     ]
-    (DIST / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", "utf-8")
+    (DIST / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", "utf-8", newline="\n")
     for file in sorted(DIST.iterdir()):
         print(f"{file.stat().st_size:>10}  {file.name}")
 
