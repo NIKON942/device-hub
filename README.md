@@ -210,7 +210,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
-- The side lighting can only be turned on and off; its colour and effect are changed on the keyboard. The keyboard does not report whether it is on. The strip next to Home/End cannot be controlled from a computer.
+- The side lighting can only be turned on and off: its colour is changed on the keyboard with Fn + /, its mode with Fn + right Shift. The keyboard does not report whether it is on. The strip next to Home/End cannot be controlled from a computer, only with Fn + Z.
 - The program does not check for updates by itself, only when you press the button. The portable version cannot replace itself, it only opens the release page.
 - Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
 - The keyboard blocks Win and Alt + Tab only together.

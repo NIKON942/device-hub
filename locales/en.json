@@ -620,6 +620,7 @@
   "kind.keyboardSide": "side lighting",
   "consent.first.side": "First write: {what}. This command has not been tested on your keyboard yet. Over the cable it erases the stored effect, so the app reads it first and puts it straight back. An effect chosen on the keyboard itself changes to the last one written from the computer. Whether the side lighting is on cannot be read: check it yourself.",
   "light.side": "Side lighting",
+  "light.side.hint": "Only the keyboard itself changes strip colours. Side: colour Fn + /, mode Fn + right Shift. Next to Home/End: Fn + Z.",
   "light.side.on": "Turn on",
   "light.side.off": "Turn off",
   "light.side.wasOn": "last from here: on",

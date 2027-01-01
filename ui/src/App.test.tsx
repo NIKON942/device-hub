@@ -885,6 +885,7 @@ test("екран: час ставить кнопка, а без файлу за�
 
 test("бокова підсвітка: окремі команди ввімкнути й вимкнути, лише після згоди", async () => {
   const apply = await keyboard();
+  expect(screen.getByText(uk["light.side.hint"])).toBeTruthy();
   const off = () => screen.getByRole("button", { name: uk["light.side.off"] });
   fireEvent.click(off());
   const ask = await screen.findByRole("alertdialog");

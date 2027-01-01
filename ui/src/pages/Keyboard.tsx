@@ -238,6 +238,7 @@ function Light({ device, snapshot, d, draft, edit }: Tab & { draft: Lighting | n
           ))}
         </span>
       </Row>
+      <p className="hint">{t("light.side.hint")}</p>
       {d.elsewhere && device.connection === "cable" && <p className="hint">{t("light.side.elsewhere")}</p>}
       <Foot
         device={device}
