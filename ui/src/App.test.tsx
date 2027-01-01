@@ -3,7 +3,7 @@ import { freeKey, goodHelper } from "./helpers";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App, lowest } from "./App";
-import type { Api, KeyboardDetails, Kind, Settings, Snapshot, WriteKind } from "./api";
+import type { Api, KeyboardDetails, Kind, Settings, Snapshot, UpdateStage, WriteKind } from "./api";
 import { mouseLayout } from "./components/pictures";
 import { demo, IDS, scenarios } from "./demo";
 import { EFFECTS, FN_TAKEN, frame, KEYS } from "./effects";
@@ -281,7 +281,7 @@ test("невдала зміна показує помилку словами", a
 
 test("оновлення: GitHub питаємо лише за кнопкою, відкриваємо лише сторінку", async () => {
   const api = demo();
-  const check = vi.spyOn(api, "checkUpdate").mockResolvedValue({ state: "newer", version: "9.8.7" });
+  const check = vi.spyOn(api, "checkUpdate").mockResolvedValue({ state: "newer", version: "9.8.7", install: false });
   const open = vi.spyOn(api, "openRelease");
   await start(api);
   go(uk["nav.settings"]);
@@ -289,8 +289,33 @@ test("оновлення: GitHub питаємо лише за кнопкою, в
   fireEvent.click(screen.getByRole("button", { name: uk["update.check"] }));
   expect(await screen.findByText(/9\.8\.7/)).toBeTruthy();
   expect([check.mock.calls.length, open.mock.calls.length]).toEqual([1, 0]);
+  // Портативну копію інсталятор не замінить.
+  expect(screen.queryByRole("button", { name: uk["update.install"] })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: uk["update.open"] }));
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+test("оновлення: ставимо лише за кнопкою, видно перебіг, після невдачі можна ще раз", async () => {
+  const api = demo();
+  vi.spyOn(api, "checkUpdate").mockResolvedValue({ state: "newer", version: "9.8.7", install: true });
+  let fail = (_: string) => {};
+  const install = vi.spyOn(api, "installUpdate").mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+  let tell = (_: UpdateStage) => {};
+  await start({ ...api, onUpdate: (call) => ((tell = call), () => {}) });
+  go(uk["nav.settings"]);
+  fireEvent.click(screen.getByRole("button", { name: uk["update.check"] }));
+  const button = await screen.findByRole("button", { name: uk["update.install"] });
+  expect(install).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(install).toHaveBeenCalledWith("9.8.7");
+  expect(button.matches(":disabled")).toBe(true);
+  act(() => tell({ stage: "loading", percent: 42 }));
+  expect(screen.getByText(/42%/)).toBeTruthy();
+  act(() => tell({ stage: "waiting" }));
+  expect(screen.getByText(uk["update.waiting"])).toBeTruthy();
+  act(() => fail("updateSignature"));
+  expect((await screen.findByRole("alert")).textContent).toBe(uk["error.updateSignature"]);
+  expect(button.matches(":disabled")).toBe(false);
 });
 
 test("оновлення: після помилки можна спитати ще раз", async () => {

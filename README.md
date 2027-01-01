@@ -2,7 +2,7 @@
 
 English | [Українська](README.uk.md)
 
-One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and AULA, Razer and Logitech keyboards in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program goes online only when you press "Check for updates".
+One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and AULA, Razer and Logitech keyboards in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program goes online only when you press "Check for updates" or "Update".
 
 ![Home page](docs/images/en/devices.png)
 
@@ -96,7 +96,7 @@ You need Windows 11 x64 and WebView2, which Windows 11 already includes. The fil
 
 The two copies keep separate settings and do not run at the same time: starting the second one opens the window of the first.
 
-To update, install the new version over the old one. For the portable one, quit the program and replace everything except the `data` folder.
+To update, press "Check for updates" in the settings, then "Update": the program downloads the new version, checks its signature, waits for any write to a device to finish and opens again as the new version. This works for the installed program from the version after 0.2.1 on and has not been tried with a real release yet. You can always install the new version over the old one by hand. For the portable one, quit the program and replace everything except the `data` folder.
 
 To remove an installed program, use Windows settings, Installed apps. Your settings stay unless you tick deleting the application data. For the portable one, turn off starting with Windows in its settings if you turned it on, quit it from the tray menu and delete its folder.
 
@@ -208,7 +208,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
 - The keyboard has no side strip control yet. The strip next to Home/End cannot be controlled from a computer.
-- The program does not check for updates by itself or install them. The button in the settings asks GitHub for the latest release and opens its page.
+- The program does not check for updates by itself, only when you press the button. The portable version cannot replace itself, it only opens the release page.
 - Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
 - The keyboard blocks Win and Alt + Tab only together.
 - The time on the keyboard screen is set only with a button, not on connection.

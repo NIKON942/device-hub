@@ -390,7 +390,10 @@ export interface Snapshot {
   portable: boolean;
 }
 
-export type Update = { state: "none" | "latest" } | { state: "newer"; version: string };
+export type Update = { state: "none" | "latest" } | { state: "newer"; version: string; /** Чи може програма встановити її сама. */ install: boolean };
+
+/** Перебіг оновлення. Після `installing` програма закривається й відкривається новою. */
+export type UpdateStage = { stage: "loading"; percent: number } | { stage: "waiting" | "installing" };
 
 export interface Api {
   snapshot(): Promise<Snapshot>;
@@ -408,6 +411,9 @@ export interface Api {
   pickProgram(): Promise<string | null>;
   /** Питає GitHub про останній реліз. Лише за натисканням кнопки. */
   checkUpdate(): Promise<Update>;
+  /** Завантажує цю версію, звіряє підпис і встановлює. Якщо вдалося, програма перезапускається. */
+  installUpdate(version: string): Promise<void>;
+  onUpdate(call: (stage: UpdateStage) => void): () => void;
   /** Відкриває сторінку релізу в браузері. */
   openRelease(): Promise<void>;
   onChange(call: () => void): () => void;
@@ -430,6 +436,8 @@ const tauri: Api = {
   popupPicture: (scale) => invoke("popup_picture", { scale }),
   pickProgram: () => invoke("pick_program"),
   checkUpdate: () => invoke("check_update"),
+  installUpdate: (version) => invoke("install_update", { version }),
+  onUpdate: (call) => subscribe("update", call),
   openRelease: () => invoke("open_release"),
   onChange: (call) => subscribe("changed", call),
   onPage: (call) => subscribe("page", call),

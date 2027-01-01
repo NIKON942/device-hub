@@ -2,10 +2,12 @@
 
 Запуск із кореня: uv run --no-project --python 3.12 scripts/release.py
 Нічого не публікує. Обидва файли містять ту саму програму й тексти ліцензій бібліотек.
+Інсталятор підписує ключем із keys/, який створює scripts/key.ps1: без підпису програма його не поставить.
 """
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -32,6 +34,29 @@ def run(*command: str) -> str:
         [program, *command[1:]], cwd=ROOT, check=True, stdout=subprocess.PIPE
     )
     return done.stdout.decode("utf-8", "replace")
+
+
+def sign(setup: Path, version: str) -> None:
+    """Кладе поруч підпис `.sig`. Пароль розшифровує Windows, на екран він не потрапляє."""
+    key = ROOT / "keys/device-hub.key"
+    stored = (
+        "$s = Get-Content keys/password.txt | ConvertTo-SecureString;"
+        "[Net.NetworkCredential]::new('', $s).Password"
+    )
+    password = run("powershell", "-NoProfile", "-Command", stored).strip()
+    assert password, "no password: run scripts/key.ps1"
+    tauri = ROOT / "node_modules/@tauri-apps/cli/tauri.js"
+    command = ["node", tauri, "signer", "sign", "-f", key, "--app-version", version]
+    subprocess.run(
+        [*command, setup],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        env={**os.environ, "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": password},
+    )
+    # Тим самим кодом, яким звірятиме програма.
+    check = ["cargo", "test", "-p", "device-hub", "the_release_is_signed"]
+    run(*check, "--", "--ignored", "--exact", "update::tests::the_release_is_signed")
 
 
 def texts(folder: Path) -> list[str]:
@@ -130,6 +155,10 @@ def main() -> None:
         for f in (setup, portable)
     ]
     (DIST / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", "utf-8", newline="\n")
+    if (ROOT / "app/update.pub").read_text("utf-8").strip():
+        sign(setup, version)
+    else:
+        print("NOT SIGNED: app/update.pub is empty, run scripts/key.ps1")
     for file in sorted(DIST.iterdir()):
         print(f"{file.stat().st_size:>10}  {file.name}")
 

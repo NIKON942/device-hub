@@ -13,8 +13,10 @@ use hub_core::sim::{Mode, Scenario};
 use hub_core::{Change, Connection, DeviceId};
 use shell::{Action, Page};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, RunEvent, State, WindowEvent};
+use update::Progress;
 
 type Hubs<'a> = State<'a, Arc<Hub>>;
 
@@ -70,8 +72,35 @@ fn pick_program(window: tauri::WebviewWindow) -> Option<String> {
 
 /// Поза головним потоком: чекає на мережу.
 #[tauri::command(async)]
-fn check_update() -> Result<update::Update, &'static str> {
-    update::check()
+fn check_update(hub: Hubs) -> Result<update::Update, &'static str> {
+    update::check(!hub.is_sim() && update::can_install())
+}
+
+/// Завантажує й ставить версію, яку назвала перевірка. Успіх - це завершення програми: інсталятор
+/// відкриє нову.
+#[tauri::command(async)]
+fn install_update(app: AppHandle, hub: Hubs, version: String) -> Result<(), &'static str> {
+    static BUSY: Mutex<()> = Mutex::new(());
+    let Ok(_one) = BUSY.try_lock() else {
+        return Err("wait");
+    };
+    if hub.is_sim() || !update::can_install() {
+        return Err("updateStart");
+    }
+    let tell = |progress| {
+        let _ = app.emit("update", progress);
+    };
+    let ready = update::download(&version, &tell)?;
+    hub.quiet();
+    // Обірваний запис гірший за чекання. Картинка на екран пишеться хвилинами.
+    while !hub.stop_writes() {
+        tell(Progress::Waiting);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    tell(Progress::Installing);
+    ready.launch().inspect_err(|_| hub.allow_writes())?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -119,6 +148,7 @@ fn main() -> ExitCode {
             popup_picture,
             pick_program,
             check_update,
+            install_update,
             open_release
         ])
         .on_window_event({
@@ -173,7 +203,7 @@ fn start(app: &AppHandle, name: &str, hub: &Arc<Hub>) {
                 let (app, hub) = (app.clone(), hub.clone());
                 std::thread::spawn(move || {
                     while hub.is_drawing() {
-                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        std::thread::sleep(Duration::from_millis(300));
                     }
                     app.exit(0);
                 });

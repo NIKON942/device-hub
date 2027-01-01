@@ -37,7 +37,7 @@ Device Hub має ліцензію [GPL-3.0](LICENSE) (`GPL-3.0-only`). Усі �
 
 Версії зафіксовано в `Cargo.lock` і `package-lock.json`. / *Versions are pinned in `Cargo.lock` and `package-lock.json`.*
 
-- **Rust:** `tauri`, `windows`, `hidapi`, `base64`, `serde`, `serde_json`, `tiny-skia`, `ab_glyph` та їхні залежності / *and their dependencies*. Ліцензії / *Licences*: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, MPL-2.0, Zlib, 0BSD, Unicode-3.0, Unlicense, CC0-1.0.
+- **Rust:** `tauri`, `windows`, `hidapi`, `base64`, `minisign-verify`, `serde`, `serde_json`, `tiny-skia`, `ab_glyph` та їхні залежності / *and their dependencies*. Ліцензії / *Licences*: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, MPL-2.0, Zlib, 0BSD, Unicode-3.0, Unlicense, CC0-1.0.
 - **Вікно / Window:** `react`, `react-dom`, `scheduler`, `@tauri-apps/api` (MIT, Apache-2.0).
 - **Лише для збірки й тестів / Build and test only:** MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD, MPL-2.0, BlueOak-1.0.0.
 

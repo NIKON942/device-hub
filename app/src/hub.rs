@@ -149,6 +149,8 @@ struct Inner {
     writes: BTreeMap<DeviceId, WriteStatus>,
     /// Скільки змін пристрою ще не завершено.
     waiting: BTreeMap<DeviceId, usize>,
+    /// Програма завершується, нових змін не приймає.
+    closing: bool,
     hotkeys_taken: Vec<HotkeyAction>,
     helpers_taken: Vec<u8>,
     launch_failed: bool,
@@ -200,6 +202,7 @@ impl Hub {
             sim_autostart: false,
             writes: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            closing: false,
             hotkeys_taken: Vec::new(),
             helpers_taken: Vec::new(),
             launch_failed: false,
@@ -354,6 +357,23 @@ impl Hub {
     }
 
     /// Чи записується зараз картинка: обривати її не варто.
+    pub fn is_sim(&self) -> bool {
+        self.mode.is_sim()
+    }
+
+    /// Перед оновленням: `true`, якщо жодна зміна не йде, і відтепер нових не буде. Одним замком, щоб
+    /// між перевіркою й забороною нічого не проскочило.
+    pub fn stop_writes(&self) -> bool {
+        let mut inner = self.inner();
+        let busy = inner.waiting.values().any(|n| *n > 0) || !inner.progress.is_empty();
+        inner.closing = !busy;
+        !busy
+    }
+
+    pub fn allow_writes(&self) {
+        self.inner().closing = false;
+    }
+
     pub fn is_drawing(&self) -> bool {
         !self.inner().progress.is_empty()
     }
@@ -627,6 +647,9 @@ impl Hub {
         let worker = self.worker(device).ok_or(ErrorCode::Io.code())?;
         let seen = {
             let mut inner = self.inner();
+            if inner.closing {
+                return Err(WAIT);
+            }
             let known = inner.devices.get(&device);
             let seen = known.ok_or(ErrorCode::NotFound.code())?.details.clone();
             let waiting = inner.waiting.entry(device).or_default();
@@ -1171,6 +1194,29 @@ mod tests {
             let file = hub.store.folder().join(format!("{}.json", id.file_name()));
             assert!(file.is_file(), "{id}");
         }
+    }
+
+    #[test]
+    fn an_update_waits_for_writes_and_then_stops_them() {
+        const MINI: DeviceId = DeviceId::HUNTSMAN;
+        let (hub, _rx) = hub("update", "huntsman");
+        wait(&hub, "ready", |s| link(s, MINI) == Link::Ready);
+        hub.inner().waiting.insert(MINI, 1);
+        assert!(!hub.stop_writes());
+        hub.inner().waiting.clear();
+        hub.inner().progress.insert(DeviceId::S75, 40);
+        assert!(!hub.stop_writes());
+        hub.inner().progress.clear();
+        assert!(hub.stop_writes());
+        let game = |on| {
+            let change = Change::ChromaGame { on };
+            hub.apply_over(MINI, change, true, Some(Connection::Cable))
+        };
+        assert_eq!(game(true), Err(WAIT));
+        assert!(hub.snapshot().writes.is_empty());
+        // Інсталятор не запустився: програма працює далі.
+        hub.allow_writes();
+        assert_eq!(game(true), Ok(()));
     }
 
     #[test]

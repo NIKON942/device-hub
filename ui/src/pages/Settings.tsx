@@ -1,6 +1,6 @@
 import { nameOf } from "../models";
-import { useState } from "react";
-import { type Api, type DeviceId, type Scenario, type Snapshot, type Update, kindOf } from "../api";
+import { useEffect, useState } from "react";
+import { type Api, type DeviceId, type Scenario, type Snapshot, type Update, type UpdateStage, kindOf } from "../api";
 import { Row, Segments, Select, Switch, Tabs, Value } from "../components/controls";
 import { type Key, useText } from "../i18n";
 import type { Draft } from "../theme";
@@ -50,6 +50,8 @@ export function SettingsPage(props: Props) {
 function Updates({ version, portable, api, run }: { version: string; portable: boolean } & Pick<Props, "api" | "run">) {
   const { t } = useText();
   const [found, setFound] = useState<Update | "busy">();
+  const [stage, setStage] = useState<UpdateStage>();
+  useEffect(() => api.onUpdate(setStage), [api]);
   const check = async () => {
     setFound("busy");
     try {
@@ -59,28 +61,48 @@ function Updates({ version, portable, api, run }: { version: string; portable: b
       throw error;
     }
   };
+  const install = async (next: string) => {
+    setStage({ stage: "loading", percent: 0 });
+    try {
+      await api.installUpdate(next);
+    } catch (error) {
+      setStage(undefined);
+      throw error;
+    }
+  };
   const text = () => {
+    if (stage) return stage.stage === "loading" ? t("update.loading", { percent: stage.percent }) : t(`update.${stage.stage}`);
     if (!found) return t(portable ? "update.portable" : "update.now", { version });
     if (found === "busy") return t("update.busy");
     return found.state === "newer" ? t("update.newer", { version: found.version, now: version }) : t(`update.${found.state}`, { version });
   };
+  const newer = typeof found === "object" && found.state === "newer" ? found : null;
   return (
-    <Row label={t("update.title")}>
-      <div className="seg" style={{ alignItems: "center", gap: 12 }}>
-        <span className="muted" role="status">
-          {text()}
-        </span>
-        {typeof found === "object" && found.state === "newer" ? (
-          <button className="key" onClick={() => run(api.openRelease())}>
-            {t("update.open")}
-          </button>
-        ) : (
-          <button className="key" disabled={found === "busy"} onClick={() => run(check())}>
-            {t("update.check")}
-          </button>
-        )}
-      </div>
-    </Row>
+    <>
+      <Row label={t("update.title")}>
+        <div className="seg" style={{ alignItems: "center", gap: 12 }}>
+          <span className="muted" role="status">
+            {text()}
+          </span>
+          {!newer && (
+            <button className="key" disabled={found === "busy" || stage !== undefined} onClick={() => run(check())}>
+              {t("update.check")}
+            </button>
+          )}
+          {newer && (
+            <button className="key" onClick={() => run(api.openRelease())}>
+              {t("update.open")}
+            </button>
+          )}
+          {newer?.install && (
+            <button className="key main" disabled={stage !== undefined} onClick={() => run(install(newer.version))}>
+              {t("update.install")}
+            </button>
+          )}
+        </div>
+      </Row>
+      {newer?.install && <p className="hint">{t("update.hint")}</p>}
+    </>
   );
 }
 
