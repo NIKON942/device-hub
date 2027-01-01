@@ -60,6 +60,9 @@ const REFRESH: usize = 1;
 const SETTLE: usize = 2;
 /// Пристроїв, яких ще немає, довго не чекаємо: раптом під'єднали саме їх. Решту перечитує `REFRESH`.
 const ARRIVAL: usize = 3;
+/// Острівці Smooth міняють ширину мовчки: подій про це немає, тож зрідка перечитуємо.
+const ISLANDS: usize = 4;
+const ISLANDS_PAUSE: u32 = 5000;
 const ARRIVAL_PAUSE: u32 = 300;
 const DEVICE_PAUSE: u32 = 2000;
 /// Після сну USB і Bluetooth оживають не одразу.
@@ -81,7 +84,7 @@ pub struct Remote(Arc<Shared>);
 struct Shared {
     window: AtomicIsize,
     low: Mutex<Vec<LowBattery>>,
-    buttons: Mutex<Vec<(i32, i32)>>,
+    busy: Mutex<taskbar::Busy>,
     reading: AtomicBool,
 }
 
@@ -107,6 +110,13 @@ impl Remote {
         self.update();
     }
 
+    /// Зайняте на теперішній панелі. Прочитане з іншої вже не рахується.
+    fn busy(&self) -> Option<taskbar::Busy> {
+        let busy = &self.0.busy;
+        let busy = busy.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        busy.is_current().then_some(busy)
+    }
+
     /// Читання через UI Automation буває довгим, тому окремий потік і не більше одного водночас.
     fn read_buttons(&self) {
         if self.0.reading.swap(true, Ordering::AcqRel) {
@@ -115,12 +125,13 @@ impl Remote {
         let remote = self.clone();
         std::thread::spawn(move || {
             if let Ok(found) = taskbar::read_buttons() {
-                *remote
-                    .0
-                    .buttons
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = found;
-                remote.post(BUTTONS);
+                let busy = &remote.0.busy;
+                let mut busy = busy.lock().unwrap_or_else(PoisonError::into_inner);
+                if *busy != found {
+                    *busy = found;
+                    drop(busy);
+                    remote.post(BUTTONS);
+                }
             }
             remote.0.reading.store(false, Ordering::Release);
         });
@@ -177,6 +188,10 @@ struct Shell {
     buttons_read: Cell<Option<Instant>>,
     /// Хук на рух самої панелі: прив'язаний до потоку Провідника, після його перезапуску новий.
     bar_hook: Cell<Option<HWINEVENTHOOK>>,
+    /// Панель, за якою стежить хук: Smooth можуть запустити й закрити будь-коли.
+    bar: Cell<Option<HWND>>,
+    /// Блок стоїть острівцем на панелі Smooth: перетягнути його не можна.
+    island: Cell<bool>,
     /// Комбінації, зареєстровані зараз.
     hotkeys: Cell<Hotkeys>,
     helpers: RefCell<Vec<Helper>>,
@@ -246,6 +261,8 @@ fn run(
             right_closed: Cell::new(false),
             buttons_read: Cell::new(None),
             bar_hook: Cell::new(None),
+            bar: Cell::new(None),
+            island: Cell::new(false),
             hotkeys: Cell::default(),
             helpers: RefCell::default(),
             player: RefCell::default(),
@@ -395,25 +412,41 @@ fn fit(at: POINT, size: SIZE, area: RECT) -> POINT {
 impl Shell {
     /// Ставить блок на місце, малює, показує або ховає.
     fn dock(&self) {
+        if taskbar::handle() != self.bar.get() {
+            self.watch_bar();
+        }
         let bar = taskbar::find();
+        self.island.set(bar.is_some_and(|b| b.smooth));
         if let Some(bar) = &bar {
             // Масштаб потрібен і меню трею, навіть коли блок схований.
             self.scale.set(bar.scale);
         }
-        let bar = bar.filter(|b| !b.is_away());
+        let bar = bar.filter(|b| b.smooth || !b.is_away());
         self.covered.set(taskbar::covered());
         let snapshot = self.hub.snapshot();
         let Some(bar) = bar.filter(|_| snapshot.settings.block && !self.covered.get()) else {
-            // SAFETY: вікно наше.
-            let _ = unsafe { ShowWindow(self.block, SW_HIDE) };
-            return;
+            return self.hide();
         };
         let canvas = views::block(
             &snapshot,
             bar.scale,
             &bar_palette(&snapshot.settings),
             self.hover.get(),
+            bar.smooth,
         );
+        let size = SIZE {
+            cx: canvas.pixels.width() as i32,
+            cy: canvas.pixels.height() as i32,
+        };
+        let busy = self.remote.busy();
+        if bar.smooth {
+            // Доки острівців не прочитано, невідомо, де вільно.
+            let busy = busy.filter(|b| !b.places.is_empty());
+            return match busy.and_then(|b| bar.beside(size, &b.places)) {
+                Some(at) => self.show(at, &canvas, &snapshot),
+                None => self.hide(),
+            };
+        }
         self.width
             .set((canvas.pixels.width() as f32 / bar.scale).ceil() as i32);
         let offset = match &*self.drag.borrow() {
@@ -422,25 +455,29 @@ impl Shell {
                 (drag.offset + moved).clamp(0, (bar.width() - self.width.get()).max(0))
             }
             None => {
-                let busy = self
-                    .remote
-                    .0
-                    .buttons
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                bar.place(snapshot.settings.block_offset, self.width.get(), &busy)
+                let busy = busy.unwrap_or_default();
+                let wanted = snapshot.settings.block_offset;
+                bar.place(wanted, self.width.get(), &busy.places)
             }
         };
         self.offset.set(offset);
-        let height = canvas.pixels.height() as i32;
         let at = POINT {
             x: bar.rect.left + (offset as f32 * bar.scale).round() as i32,
-            y: bar.rect.top + (bar.rect.bottom - bar.rect.top - height) / 2,
+            y: bar.rect.top + (bar.rect.bottom - bar.rect.top - size.cy) / 2,
         };
-        present(self.block, at, &canvas);
+        self.show(at, &canvas, &snapshot);
+    }
+
+    fn hide(&self) {
+        // SAFETY: вікно наше.
+        let _ = unsafe { ShowWindow(self.block, SW_HIDE) };
+    }
+
+    fn show(&self, at: POINT, canvas: &Canvas, snapshot: &Snapshot) {
+        present(self.block, at, canvas);
         // SAFETY: вікно наше, рядок живе до кінця виклику.
         unsafe {
-            let _ = SetWindowTextW(self.block, &HSTRING::from(views::summary(&snapshot)));
+            let _ = SetWindowTextW(self.block, &HSTRING::from(views::summary(snapshot)));
             let _ = ShowWindow(self.block, SW_SHOWNOACTIVATE);
         }
         taskbar::raise_above(self.block);
@@ -452,7 +489,7 @@ impl Shell {
         if taskbar::fullscreen_game() != self.gaming.get() {
             self.arm_wheel();
         }
-        if taskbar::covered() == self.covered.get() {
+        if taskbar::covered() == self.covered.get() && taskbar::handle() == self.bar.get() {
             taskbar::raise_above(self.block);
         } else {
             self.dock();
@@ -478,7 +515,8 @@ impl Shell {
             if let Some(old) = self.bar_hook.take() {
                 let _ = UnhookWinEvent(old);
             }
-            let Some(bar) = taskbar::handle() else { return };
+            self.bar.set(taskbar::handle());
+            let Some(bar) = self.bar.get() else { return };
             let mut process = 0;
             let thread = GetWindowThreadProcessId(bar, Some(&mut process));
             let event = EVENT_OBJECT_LOCATIONCHANGE;
@@ -494,6 +532,9 @@ impl Shell {
             self.bar_hook.set(Some(hook));
         }
         self.look_for_buttons();
+        if taskbar::on_smooth() {
+            self.after(ISLANDS, ISLANDS_PAUSE);
+        }
     }
 
     fn look_for_buttons(&self) {
@@ -838,9 +879,19 @@ impl Shell {
                 match wp.0 {
                     REFRESH => self.hub.refresh(),
                     ARRIVAL => self.hub.greet(),
+                    ISLANDS if self.island.get() => {
+                        if !(self.covered.get() || self.locked.get() || self.unlit.get()) {
+                            self.look_for_buttons();
+                        }
+                        self.after(ISLANDS, ISLANDS_PAUSE);
+                    }
+                    ISLANDS => {}
                     _ => {
                         self.arm_wheel();
-                        self.dock()
+                        self.dock();
+                        if self.island.get() {
+                            self.look_for_buttons();
+                        }
                     }
                 }
             }
@@ -933,7 +984,8 @@ impl Shell {
         let mut repaint = false;
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
             // Дрібне тремтіння руки - ще не перетягування.
-            drag.moved |= (cursor().x - drag.from).abs() > (4.0 * self.scale.get()) as i32;
+            drag.moved |= !self.island.get()
+                && (cursor().x - drag.from).abs() > (4.0 * self.scale.get()) as i32;
             repaint = drag.moved;
         }
         if !self.hover.replace(true) {
@@ -1048,7 +1100,14 @@ impl Shell {
             }
             // Порядок вікон верхнього рівня змінює сам робочий стіл.
             EVENT_OBJECT_REORDER if hwnd == unsafe { GetDesktopWindow() } => self.follow_cover(),
-            EVENT_OBJECT_LOCATIONCHANGE if Some(hwnd) == taskbar::handle() => self.dock(),
+            EVENT_OBJECT_LOCATIONCHANGE if Some(hwnd) == taskbar::handle() => {
+                // Smooth рухає вікно на кожен кадр анімації, а місця відомі лише після неї.
+                if self.island.get() {
+                    self.after(SETTLE, SETTLE_PAUSE);
+                } else {
+                    self.dock();
+                }
+            }
             _ => {}
         }
     }

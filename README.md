@@ -74,6 +74,7 @@ Other models are not supported, even similar ones, such as the Huntsman Mini Ana
 **Program**
 - several devices of one kind at the same time, for example two keyboards: each has its own page, consents and saved data
 - a taskbar block with the battery of each earbud, the mouse and the keyboards (over the cable only its icon, since the keyboard does not report the level then), a tray icon, low battery notifications
+- with the [Smooth](https://github.com/fursonek/smooth) taskbar the block becomes an island of its own in a free place of that bar
 - a popup where you choose the devices, their order, data and buttons; only battery levels by default
 - three light and three dark themes, chosen separately for light and dark Windows, plus your own themes with a live preview and a warning about poor contrast
 - Ukrainian and English, switched without a restart
@@ -205,7 +206,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 ## Limitations
 
 - Windows 11 x64 only, and only the devices in the table.
-- The block works on the main monitor with a horizontal taskbar.
+- The block works on the main monitor with a horizontal taskbar. On the Smooth taskbar it chooses its place itself, cannot be dragged, moves a moment after the neighbouring islands and hides when there is no room. Checked with Smooth 0.7.1 only.
 - Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. A key with a macro in a mode the program does not enable is shown as "Other action" and stays as it was.
 - Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
 - The effect preview is approximate.

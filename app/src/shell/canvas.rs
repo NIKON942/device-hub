@@ -133,6 +133,18 @@ impl Canvas {
         );
     }
 
+    /// Тонка межа, 1 px, усередині того самого округлого прямокутника.
+    pub fn ring(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+        let place = self.at(x, y);
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, (0.0, 0.0, w, h), radius);
+        add_rounded(&mut path, (1.0, 1.0, w - 2.0, h - 2.0), radius - 1.0);
+        let path = path.finish().expect("a rectangle");
+        let paint = Self::paint(color);
+        self.pixels
+            .fill_path(&path, &paint, FillRule::EvenOdd, place, None);
+    }
+
     /// Значок 20x20, лінії 1,5 (docs/DESIGN.md).
     pub fn icon(&mut self, icon: Icon, x: f32, y: f32, size: f32, color: Color) {
         let stroke = Stroke {

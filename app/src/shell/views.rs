@@ -139,8 +139,16 @@ fn gap(before: Option<&(Piece, Color)>, piece: &Piece) -> f32 {
 }
 
 /// Блок: навушники, миші, клавіатури. Бездротовий пристрій без відомого заряду не показуємо.
-pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) -> Canvas {
-    const PADDING: f32 = 10.0;
+/// `island` - округлий острівець із власним тлом, для панелі Smooth.
+pub fn block(
+    snapshot: &Snapshot,
+    scale: f32,
+    palette: &Palette,
+    hover: bool,
+    island: bool,
+) -> Canvas {
+    // В острівця кути круглі, тому вміст далі від країв.
+    let padding = if island { 16.0 } else { 10.0 };
     /// Від пристрою до розділювача з кожного боку.
     const APART: f32 = 10.0;
     const DIVIDER: (f32, f32) = (1.0, 16.0);
@@ -154,7 +162,7 @@ pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) ->
         .collect();
     let empty = t(lang, "block.empty");
     let width = if items.is_empty() {
-        text_width(&empty, BLOCK) + 2.0 * PADDING
+        text_width(&empty, BLOCK) + 2.0 * padding
     } else {
         let one = |item: &Vec<(Piece, Color)>| -> f32 {
             let before = std::iter::once(None).chain(item.iter().map(Some));
@@ -165,19 +173,28 @@ pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) ->
         };
         let inner: f32 = items.iter().map(one).sum();
         let dividers = (items.len() - 1) as f32 * (2.0 * APART + DIVIDER.0);
-        inner + dividers + 2.0 * PADDING
+        inner + dividers + 2.0 * padding
     };
     let mut c = Canvas::new(width.ceil(), BLOCK_HEIGHT, scale);
-    let back = if hover {
-        Color::from_rgba8(136, 136, 136, 51)
-    } else {
-        catcher()
-    };
-    c.rounded(0.0, 0.0, width.ceil(), BLOCK_HEIGHT, RADIUS, back);
-    if items.is_empty() {
-        c.text(&empty, PADDING, 0.0, BLOCK_HEIGHT, BLOCK, palette.muted);
+    let (w, h) = (width.ceil(), BLOCK_HEIGHT);
+    let radius = if island { h / 2.0 } else { RADIUS };
+    if island {
+        let (mut back, mut edge) = (palette.panel, palette.text);
+        back.apply_opacity(0.8);
+        edge.apply_opacity(0.12);
+        c.rounded(0.0, 0.0, w, h, radius, back);
+        c.ring(0.0, 0.0, w, h, radius, edge);
     }
-    let mut x = PADDING;
+    if hover {
+        let over = Color::from_rgba8(136, 136, 136, 51);
+        c.rounded(0.0, 0.0, w, h, radius, over);
+    } else if !island {
+        c.rounded(0.0, 0.0, w, h, radius, catcher());
+    }
+    if items.is_empty() {
+        c.text(&empty, padding, 0.0, BLOCK_HEIGHT, BLOCK, palette.muted);
+    }
+    let mut x = padding;
     // Межі теми на панелі завдань губляться: на темній вони майже чорні.
     let mut divider = palette.muted;
     divider.apply_opacity(0.45);
@@ -781,7 +798,7 @@ mod tests {
     #[test]
     fn block_shows_the_keyboard_and_each_earbud() {
         let light = palette("light");
-        let width = |s: &Snapshot| block(s, 1.0, &light, false).pixels.width();
+        let width = |s: &Snapshot| block(s, 1.0, &light, false, false).pixels.width();
         let sim = |sim| width(&snapshot(sim, Lang::Uk));
         assert!(sim("none") > 0);
         // Кабель - самий значок, бездротова - ще й заряд, без клавіатури місця не займає.
@@ -867,7 +884,7 @@ mod tests {
         assert_eq!((s.devices.len(), rows), (5, 5));
         let light = palette("light");
         let width = |sim| {
-            block(&snapshot(sim, Lang::Uk), 1.0, &light, false)
+            block(&snapshot(sim, Lang::Uk), 1.0, &light, false, false)
                 .pixels
                 .width()
         };
@@ -1094,15 +1111,17 @@ mod tests {
                     .save_png(folder.join(format!("{what}-{name}.png")))
                     .unwrap();
             };
-            save("block", block(&s, 2.0, colors, true));
+            save("island", block(&s, 2.0, colors, false, true));
+            save("island-hover", block(&s, 2.0, colors, true, true));
+            save("block", block(&s, 2.0, colors, true, false));
             let low = snapshot("mouse,buds:low,keyboard:bluetooth", Lang::Uk);
-            save("block-wireless", block(&low, 2.0, colors, false));
+            save("block-wireless", block(&low, 2.0, colors, false, false));
             for (what, lost) in [("block-left", Part::Right), ("block-right", Part::Left)] {
                 let mut one = s.clone();
                 for d in &mut one.devices {
                     d.battery.retain(|c| c.part != lost);
                 }
-                save(what, block(&one, 2.0, colors, false));
+                save(what, block(&one, 2.0, colors, false, false));
             }
             save("card", popup(Popup::Card, &s, 2.0, colors, Some(1)));
             save(
@@ -1110,7 +1129,7 @@ mod tests {
                 popup(Popup::Card, &full(s.clone()), 2.0, colors, Some(1)),
             );
             let five = snapshot("mouse,buds,keyboard,huntsman,k235", Lang::Uk);
-            save("block-five", block(&five, 2.0, colors, false));
+            save("block-five", block(&five, 2.0, colors, false, false));
             save(
                 "card-five",
                 popup(Popup::Card, &full(five), 2.0, colors, None),
