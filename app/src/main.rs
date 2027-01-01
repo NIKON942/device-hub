@@ -10,7 +10,7 @@ mod window;
 
 use hub::{Event, Hub, Snapshot};
 use hub_core::sim::{Mode, Scenario};
-use hub_core::{Change, Connection, DeviceId};
+use hub_core::{Change, Connection, DeviceId, KeyColor, library};
 use shell::{Action, Page};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -62,6 +62,41 @@ fn apply_change(
 #[tauri::command]
 fn set_scenario(hub: Hubs, device: DeviceId, scenario: Scenario) {
     hub.set_scenario(device, scenario);
+}
+
+/// Поза головним потоком: чекає на пристрій.
+#[tauri::command(async)]
+fn colors_now(hub: Hubs, device: DeviceId) -> Result<Vec<KeyColor>, &'static str> {
+    hub.colors_now(device)
+}
+
+#[tauri::command(async)]
+fn library_list(hub: Hubs) -> Result<Vec<library::Item>, &'static str> {
+    hub.library().list()
+}
+
+/// Тіло запиту: довжина опису (4 байти, молодший перший), опис у JSON, сам файл.
+#[tauri::command(async)]
+fn library_add(hub: Hubs, request: tauri::ipc::Request<'_>) -> Result<u64, &'static str> {
+    const BAD: &str = "library";
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(BAD);
+    };
+    let (length, rest) = body.split_first_chunk::<4>().ok_or(BAD)?;
+    let length = u32::from_le_bytes(*length) as usize;
+    let (entry, file) = rest.split_at_checked(length).ok_or(BAD)?;
+    let entry = serde_json::from_slice(entry).map_err(|_| BAD)?;
+    hub.library().add(entry, file)
+}
+
+#[tauri::command(async)]
+fn library_file(hub: Hubs, id: u64) -> Result<tauri::ipc::Response, &'static str> {
+    hub.library().read(id).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command(async)]
+fn library_remove(hub: Hubs, id: u64) -> Result<(), &'static str> {
+    hub.library().remove(id)
 }
 
 /// Поза головним потоком: вікно вибору чекає на власника.
@@ -149,7 +184,12 @@ fn main() -> ExitCode {
             pick_program,
             check_update,
             install_update,
-            open_release
+            open_release,
+            colors_now,
+            library_list,
+            library_add,
+            library_file,
+            library_remove
         ])
         .on_window_event({
             let hub = hub.clone();

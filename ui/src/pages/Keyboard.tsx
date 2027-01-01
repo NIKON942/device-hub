@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { Change, Device, KeyAction, KeyBind, KeyboardDetails, KeyboardOptions, KeyClick, Layer, Lighting, Macro, Paint, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
 import { Colors, Note, Range, Row, Segments, Select, Switch, Unverified } from "../components/controls";
@@ -6,7 +6,7 @@ import { KeyboardPicture } from "../components/KeyboardPicture";
 import { KeyCapture } from "../components/KeyCapture";
 import { DIRECTIONS, EFFECTS, FN, FN_TAKEN, KEYS, type Rgb } from "../effects";
 import { comboName, hex } from "../hid";
-import { type Key, useText } from "../i18n";
+import { errorKey, type Key, useText } from "../i18n";
 import { Macros } from "./Macros";
 import { MEDIA } from "./Mouse";
 import type { Setter } from "./Buds";
@@ -108,21 +108,77 @@ export interface Tab {
   d: KeyboardDetails;
 }
 
+/** Пауза між читаннями. Саме читання триває ще близько 20 мс, тож виходить шість разів за секунду. */
+const LOOK = 140;
+/** Після невдачі питаємо рідше. */
+const LOOK_AGAIN = 1000;
+
+/** Кольори, якими клавіатура світить зараз. Читаємо лише доти, доки на них дивляться. */
+function useGlance(device: Device, on: boolean) {
+  const { api } = useChanges();
+  const [colors, setColors] = useState<Map<number, Rgb>>();
+  const [error, setError] = useState<string>();
+  const id = device.device;
+  useEffect(() => {
+    if (!on || !api) return;
+    let gone = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const look = async () => {
+      let pause = LOOK;
+      if (!document.hidden) {
+        try {
+          const all = await api.colors(id);
+          if (gone) return;
+          setColors(new Map(all.map((c) => [c.key, c.color])));
+          setError(undefined);
+        } catch (code) {
+          if (gone) return;
+          pause = LOOK_AGAIN;
+          // Триває запис: останні кольори ще правдиві.
+          if (code !== "wait") setError(String(code));
+        }
+      }
+      timer = setTimeout(() => void look(), pause);
+    };
+    void look();
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      setColors(undefined);
+      setError(undefined);
+    };
+  }, [api, id, on]);
+  return { colors: error ? undefined : colors, error };
+}
+
 function Light({ device, snapshot, d, draft, edit }: Tab & { draft: Lighting | null; edit(l: Lighting | null): void }) {
   const { t } = useText();
   const saved = d.glow === "effect" ? d.effect : null;
   const now = draft ?? d.effect ?? LIGHT;
-  const set = (patch: Partial<Lighting>) => edit({ ...now, ...patch });
+  const { send } = useChanges();
+  const [asked, setAsked] = useState(false);
+  const real = asked && device.connection === "cable" && device.link === "ready";
+  const { colors, error } = useGlance(device, real);
+  const set = (patch: Partial<Lighting>) => {
+    // Чернетку видно лише в перегляді.
+    setAsked(false);
+    edit({ ...now, ...patch });
+  };
   const effect = EFFECTS.find((e) => e.mode === now.mode)!;
   const { speed, colorful, direction } = effect.uses;
   const off = now.mode === 0;
   return (
     <>
-      <KeyboardPicture effect={now} />
-      <p className="hint">
-        {t("keyboard.approximate")}
-        <Unverified write="keyboardLight" />
-      </p>
+      {real ? <KeyboardPicture colors={colors} smooth /> : <KeyboardPicture effect={now} />}
+      <div className="look">
+        <p className="hint" role={error ? "alert" : undefined}>
+          {real ? t(error ? errorKey(error) : "light.now.hint") : t("keyboard.approximate")}
+          {!real && <Unverified write="keyboardLight" />}
+        </p>
+        <button className="key" aria-pressed={real} disabled={device.connection !== "cable"} onClick={() => setAsked(!real)}>
+          {t("light.now")}
+        </button>
+      </div>
       <div className="fx" role="group" aria-label={t("light.effect")}>
         {EFFECTS.map((e) => (
           <button
@@ -167,6 +223,22 @@ function Light({ device, snapshot, d, draft, edit }: Tab & { draft: Lighting | n
           )}
         </Row>
       </div>
+      <Row label={t("light.side")} write="keyboardSide">
+        <span className="muted">{d.side !== null && t(d.side ? "light.side.wasOn" : "light.side.wasOff")}</span>
+        <span className="seg">
+          {[true, false].map((on) => (
+            <button
+              key={String(on)}
+              className="key"
+              disabled={!d.recalled || blocked(device) !== null || snapshot.writes[device.device]?.state === "pending"}
+              onClick={() => send({ type: "sideLight", on })}
+            >
+              {t(on ? "light.side.on" : "light.side.off")}
+            </button>
+          ))}
+        </span>
+      </Row>
+      {d.elsewhere && device.connection === "cable" && <p className="hint">{t("light.side.elsewhere")}</p>}
       <Foot
         device={device}
         snapshot={snapshot}
@@ -385,6 +457,10 @@ export function KeyboardTabs({ device, snapshot, set, tab }: { device: Device; s
     <>
       {why && <Note>{t(why)}</Note>}
       {d.elsewhere && (tab === "light" || tab === "paint") && <Note>{t("keyboard.elsewhere")}</Note>}
+      {(tab === "light" || tab === "paint") &&
+        ([["keyboardLight", "tab.light"], ["keyboardPaint", "tab.paint"]] as const).map(
+          ([kind, name]) => d.unsure.includes(kind) && <Note key={kind}>{t("keyboard.lost", { tab: t(name) })}</Note>,
+        )}
       {tab === "light" && <Light {...common} draft={light} edit={setLight} />}
       {tab === "paint" && <Painting {...common} draft={paint} edit={setPaint} />}
       {tab === "macros" && <Macros {...common} draft={macros} edit={setMacros} />}

@@ -189,6 +189,7 @@ const fixtures = {
   macros: await all(macros, (d, m) => d.setMacros(toolkitMacros(m))),
   options: await all(options, (d, o) => d.setSettings(toolkitOptions(o))),
   clock: await all(clock, (d, t) => at(t, () => d.syncTime())),
+  side: await all([true, false], (d, on) => d.setBarLight(on ? 0x20 : 0x24)),
   live: await live(),
   screen: [await screen([510]), await screen([32, 100, 333]), await screen(Array(140).fill(40))],
   readColors: hex(P.command(P.OP.USER_LIGHT_READ, 0, P.BLOCK / 64)),

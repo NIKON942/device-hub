@@ -191,6 +191,11 @@ impl Session {
         )
     }
 
+    /// Чи це бокова підсвітка, а не ефект.
+    pub fn is_side(&self) -> bool {
+        self.write == Write::Light && [SIDE_ON, SIDE_OFF].contains(&self.data[0][0])
+    }
+
     /// Скільки кадрів донгла займуть макроси: формула драйвера AULA.
     fn macro_frames(&self) -> usize {
         self.length / PART
@@ -371,6 +376,34 @@ pub fn clock([year, month, day, hour, minute, second, weekday]: [u8; 7]) -> Vec<
     ]);
     p[62..].copy_from_slice(&[0xAA, 0x55]);
     short(Write::Clock, p)
+}
+
+/// Коди нижньої й бокової підсвітки. Інших не надсилати: 0x21-0x23 на справжній клавіатурі лише
+/// вмикають її, а решти джерела не описують.
+const SIDE_ON: u8 = 0x20;
+const SIDE_OFF: u8 = 0x24;
+
+/// Та сама команда, що й ефект, але прошивка бере з даних лише перший байт. Кабелем вона при цьому
+/// стирає збережений ефект, тож після неї завжди треба `put_back`.
+pub fn side(on: bool) -> Session {
+    let mut p = [0; 64];
+    p[0] = if on { SIDE_ON } else { SIDE_OFF };
+    p[62..].copy_from_slice(&[0xAA, 0x55]);
+    Session {
+        write: Write::Light,
+        data: vec![p],
+        length: 64,
+    }
+}
+
+/// Повертає прочитаний ефект байт у байт. `None`, якщо повертати нічого.
+pub fn put_back(light: &Packet) -> Option<Session> {
+    let nothing = stored_light(light) == Glowing::Nothing || light[0] >> 4 == SIDE_ON >> 4;
+    (!nothing).then(|| Session {
+        write: Write::Light,
+        data: vec![*light],
+        length: 64,
+    })
 }
 
 pub fn effect(l: &Lighting) -> Vec<Session> {
@@ -805,6 +838,20 @@ pub(crate) mod tests {
             .flat_map(Session::packets)
             .map(|p| hex(&p))
             .collect()
+    }
+
+    #[test]
+    fn the_side_light_matches_the_toolkit() {
+        for (on, packets) in cases::<bool>("side") {
+            assert_eq!(sent(&[side(on)]), packets);
+        }
+        // Донглом джерела розходяться в байті довжини: беремо той, який 1.10 вже приймає для ефекту.
+        assert_eq!(side(false).frames()[0][..4], [0x05, 16, 0, 0x24]);
+        let stored = effect(&cases::<Lighting>("effects")[0].0)[0].data[0];
+        assert_eq!(put_back(&stored).unwrap().data, [stored]);
+        for none in [[0; 64], [0xFF; 64], side(true).data[0]] {
+            assert_eq!(put_back(&none), None);
+        }
     }
 
     /// Записане драйвером AULA читається назад тим самим.

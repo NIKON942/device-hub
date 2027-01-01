@@ -1384,3 +1384,133 @@ fn live_frames_wait_after_a_broken_write() {
     assert_eq!(result, Err(ErrorCode::Unfinished));
     assert_eq!(lock(&b.memory).live_frames, 0);
 }
+
+#[test]
+fn the_side_light_gives_the_stored_light_back() {
+    let side = |on| Change::SideLight { on };
+    let mut b = bench("side");
+    // Ефекту ще немає, тож і повертати нічого.
+    b.details();
+    assert!(b.keyboard.write(&side(false)).unwrap().wrote);
+    assert_eq!((b.flash_writes(), lock(&b.memory).side), (1, Some(0x24)));
+    for change in [effect(7, false), painted(3)] {
+        b.keyboard.write(&change).unwrap();
+        let writes = b.flash_writes();
+        let light = lock(&b.memory).flash[&0x13].clone();
+        for (on, code) in [(true, 0x20), (false, 0x24)] {
+            b.keyboard.write(&side(on)).unwrap();
+            assert_eq!(lock(&b.memory).side, Some(code));
+            assert_eq!(lock(&b.memory).flash[&0x13], light);
+        }
+        assert_eq!(b.flash_writes(), writes + 4);
+        let k = replug(&mut b);
+        assert_eq!((k.side, k.unsure.len()), (Some(false), 0));
+    }
+    // Донглом ефект не стирається, а записаний ним коротший ефект кабелем теж повертається.
+    b.handle.set(Scenario::Low);
+    b.details();
+    b.keyboard.write(&effect(9, false)).unwrap();
+    let light = lock(&b.memory).flash[&0x13].clone();
+    b.keyboard.write(&side(true)).unwrap();
+    assert_eq!(lock(&b.memory).flash[&0x13], light);
+    b.handle.set(Scenario::Ready);
+    b.details();
+    b.keyboard.write(&side(false)).unwrap();
+    assert_eq!(lock(&b.memory).flash[&0x13], light);
+}
+
+/// Обрив на кожному з десяти кроків: підсвітка, тоді збережений ефект.
+#[test]
+fn a_broken_side_light_says_what_to_write_again() {
+    for (name, before, lost) in [
+        ("effect", effect(7, false), WriteKind::KeyboardLight),
+        ("paint", painted(5), WriteKind::KeyboardPaint),
+    ] {
+        for left in 0..10 {
+            let mut b = bench(&format!("side-cut-{name}-{left}"));
+            b.details();
+            b.keyboard.write(&before).unwrap();
+            lock(&b.memory).cut_after = Some(left);
+            let result = b.keyboard.write(&Change::SideLight { on: false });
+            assert_eq!(result, Err(ErrorCode::Interrupted), "{left}");
+            lock(&b.memory).cut_after = None;
+            let k = b.details();
+            assert_eq!((k.side, k.unsure), (None, vec![lost]));
+            // Далі не читаємо й не пишемо нічого, крім утраченого.
+            let again = b.keyboard.write(&Change::SideLight { on: false });
+            assert_eq!(again, Err(ErrorCode::Unfinished));
+            assert_eq!(b.keyboard.glance(), Err(ErrorCode::Unfinished));
+            b.keyboard.write(&before).unwrap();
+            assert!(b.details().unsure.is_empty());
+        }
+    }
+}
+
+/// Ефект не повернувся або невідомо, чи повернувся: позначка лишається.
+#[test]
+fn a_light_that_did_not_come_back_is_not_called_stored() {
+    for silent in [false, true] {
+        let mut b = bench(&format!("side-lost-{silent}"));
+        b.keyboard.write(&effect(7, false)).unwrap();
+        let mut memory = lock(&b.memory);
+        (memory.stuck, memory.vague_end) = (!silent, silent);
+        memory.garbled_after_write = silent;
+        drop(memory);
+        let result = b.keyboard.write(&Change::SideLight { on: false });
+        let expected = if silent {
+            ErrorCode::Unconfirmed
+        } else {
+            ErrorCode::Interrupted
+        };
+        assert_eq!(result, Err(expected));
+        let mut memory = lock(&b.memory);
+        (memory.stuck, memory.vague_end, memory.garbled) = (false, false, false);
+        drop(memory);
+        let k = b.details();
+        assert_eq!((k.side, k.unsure), (None, vec![WriteKind::KeyboardLight]));
+        b.keyboard.write(&effect(7, false)).unwrap();
+        assert!(b.details().unsure.is_empty());
+    }
+}
+
+#[test]
+fn a_refused_side_light_changes_nothing() {
+    let mut b = bench("side-refused");
+    b.keyboard.write(&effect(7, false)).unwrap();
+    b.keyboard.write(&Change::SideLight { on: true }).unwrap();
+    let writes = b.flash_writes();
+    lock(&b.memory).busy = 3;
+    let result = b.keyboard.write(&Change::SideLight { on: false });
+    assert_eq!(result, Err(ErrorCode::Refused));
+    let k = b.details();
+    assert_eq!((k.side, k.unsure.len()), (Some(true), 0));
+    assert_eq!(b.flash_writes(), writes);
+    lock(&b.memory).vague_end = true;
+    let result = b.keyboard.write(&Change::SideLight { on: false });
+    assert_eq!(result, Err(ErrorCode::Unconfirmed));
+    assert!(b.details().unsure.is_empty());
+}
+
+#[test]
+fn a_glance_only_reads_and_never_asks_between_live_frames() {
+    let mut b = bench("glance");
+    assert_eq!(b.keyboard.glance(), Err(ErrorCode::OnlyCable));
+    b.keyboard.write(&effect(1, false)).unwrap();
+    b.details();
+    let (writes, noted) = (b.flash_writes(), b.journal.counts());
+    for _ in 0..20 {
+        let colors = b.keyboard.glance().unwrap();
+        assert!(colors.len() == 80 && colors.iter().all(|c| c.color == [9, 8, 7]));
+    }
+    assert_eq!((b.flash_writes(), b.journal.counts()), (writes, noted));
+    // Після читання запис і живі кадри йдуть, як завжди.
+    let frame = crate::live::dark();
+    assert_eq!(b.keyboard.live(&frame), Ok(true));
+    lock(&b.memory).forgetful = true;
+    assert_eq!(b.keyboard.glance(), Ok(frame));
+    lock(&b.memory).forgetful = false;
+    assert!(b.keyboard.write(&keymap(Layer::Fn, 4)).unwrap().wrote);
+    b.handle.set(Scenario::Low);
+    b.details();
+    assert_eq!(b.keyboard.glance(), Err(ErrorCode::OnlyCable));
+}

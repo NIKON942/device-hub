@@ -97,6 +97,11 @@ pub enum Change {
         #[serde(flatten)]
         options: KeyboardOptions,
     },
+    /// Нижня й бокова підсвітка клавіатури. Чи світить вона зараз, клавіатура не каже, а змінити її
+    /// можна й клавішами, тому кожне натискання пише.
+    SideLight {
+        on: bool,
+    },
     /// Час комп'ютера на екран клавіатури. Йде в годинник, а не в пам'ять, що зношується.
     KeyboardClock,
     /// Дві секунди живої підсвітки: чи клавіатура приймає кадри. У пам'ять нічого не йде.
@@ -158,6 +163,7 @@ pub enum WriteKind {
     KeyboardFn,
     KeyboardMacros,
     KeyboardOptions,
+    KeyboardSide,
     KeyboardClock,
     KeyboardReset,
     KeyboardScreen,
@@ -169,7 +175,7 @@ pub enum WriteKind {
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 26] = [
+    pub const ALL: [WriteKind; 27] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -188,6 +194,7 @@ impl WriteKind {
         WriteKind::KeyboardFn,
         WriteKind::KeyboardMacros,
         WriteKind::KeyboardOptions,
+        WriteKind::KeyboardSide,
         WriteKind::KeyboardClock,
         WriteKind::KeyboardReset,
         WriteKind::KeyboardScreen,
@@ -230,6 +237,7 @@ impl WriteKind {
             WriteKind::KeyboardFn => "keyboardFn",
             WriteKind::KeyboardMacros => "keyboardMacros",
             WriteKind::KeyboardOptions => "keyboardOptions",
+            WriteKind::KeyboardSide => "keyboardSide",
             WriteKind::KeyboardClock => "keyboardClock",
             WriteKind::KeyboardReset => "keyboardReset",
             WriteKind::KeyboardScreen => "keyboardScreen",
@@ -266,6 +274,7 @@ impl Change {
             },
             Change::Macros { .. } => WriteKind::KeyboardMacros,
             Change::KeyboardOptions { .. } => WriteKind::KeyboardOptions,
+            Change::SideLight { .. } => WriteKind::KeyboardSide,
             Change::KeyboardClock => WriteKind::KeyboardClock,
             Change::ResetKeyboard => WriteKind::KeyboardReset,
             Change::Screen { .. } => WriteKind::KeyboardScreen,
@@ -406,8 +415,11 @@ impl Change {
             }
             (Change::WearDetection { .. }, Details::Buds(b)) => b.wear_detection.is_some(),
             (Change::GameMode { .. }, Details::Buds(b)) => b.game_mode.is_some(),
-            // Клавіатура, якій ефекту ще не записували, відповість, що його немає.
-            (Change::Lighting { .. }, Details::Keyboard(k)) => k.recalled,
+            // Клавіатура, якій ефекту ще не записували, відповість, що його немає. Бокова підсвітка
+            // кабелем стирає той самий ефект, а драйвер його повертає.
+            (Change::Lighting { .. } | Change::SideLight { .. }, Details::Keyboard(k)) => {
+                k.recalled
+            }
             (Change::Paint { .. }, Details::Keyboard(k)) => k.recalled && k.paint.is_some(),
             (Change::Keymap { layer, .. }, Details::Keyboard(k)) => {
                 k.recalled && k.layer(*layer).is_some()

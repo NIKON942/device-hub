@@ -1,4 +1,5 @@
-import { type Api, type ButtonState, type Change, type Details, type Device, type DeviceId, type Gesture, type Kind, type PopupDevice, type Scenario, type Snapshot, kindOf, writeKind } from "./api";
+import { type Api, type ButtonState, type Change, type Details, type Device, type DeviceId, type Gesture, type Kept, type Kind, type PopupDevice, type Scenario, type Snapshot, kindOf, writeKind } from "./api";
+import { frame, KEYS } from "./effects";
 
 const BUTTONS: ButtonState[] = [
   { button: "left", action: { type: "click", button: "left" }, raw: [1, 1, 1, 0, 0, 0, 0] },
@@ -89,6 +90,7 @@ const READY: Record<Name, Omit<Device, "device" | "kind" | "link" | "error" | "r
       fnLayer: [],
       macros: [],
       options: { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 },
+      side: null,
       screen: null,
       unsure: [],
     },
@@ -186,6 +188,8 @@ function changed(details: Details, change: Change): Details {
       }
       case "resetKeyboard":
         return { ...details, base: [], fnLayer: [], macros: [], options: { lockWindows: false, lockAltF4: false, sleep: 0, response: 1 }, effect: { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 }, glow: "effect" };
+      case "sideLight":
+        return { ...details, side: change.on };
       case "screen":
         return { ...details, screen: { frames: change.picture.delays.length, at: Math.round(Date.now() / 1000) } };
       case "macros":
@@ -249,6 +253,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
   };
   const memory = Object.fromEntries(NAMES.map((n) => [n, READY[n].details])) as Record<Name, Details | null>;
   const calls = new Set<() => void>();
+  let shelf: { item: Kept & { id: number }; file: ArrayBuffer }[] = [];
   const change = async (patch: Partial<Snapshot>) => {
     state = { ...state, ...patch };
     calls.forEach((call) => call());
@@ -264,6 +269,32 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     refresh: () => change({}),
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
     popupPicture: async () => null,
+    colors: async (id) => {
+      const d = memory[nameOf(id)];
+      if (d?.type !== "keyboard" || state.sim![id] !== "ready") throw "onlyCable";
+      if (d.glow === "paint") {
+        const lit = new Map(d.paint?.colors.map((c) => [c.key, c.color]));
+        return KEYS.map(({ code }) => ({ key: code, color: lit.get(code) ?? [0, 0, 0] }));
+      }
+      const now = frame(d.effect ?? { mode: 11, color: [255, 255, 255], colorful: true, brightness: 5, speed: 3, direction: 0 }, performance.now() / 1000);
+      return KEYS.map(({ code }, i) => ({ key: code, color: now[i] ?? [0, 0, 0] }));
+    },
+    library: {
+      list: async () => shelf.map((s) => s.item).reverse(),
+      add: async (entry, file) => {
+        const same = shelf.find((s) => s.item.name === entry.name && s.file.byteLength === file.byteLength);
+        const id = same?.item.id ?? Math.max(0, ...shelf.map((s) => s.item.id)) + 1;
+        const next = { item: { ...entry, id }, file };
+        shelf = same ? shelf.map((s) => (s === same ? next : s)) : [...shelf, next];
+        return id;
+      },
+      file: async (id) => {
+        const found = shelf.find((s) => s.item.id === id);
+        if (!found) throw "library";
+        return found.file;
+      },
+      remove: async (id) => void (shelf = shelf.filter((s) => s.item.id !== id)),
+    },
     checkUpdate: async () => ({ state: "newer", version: "9.9.9", install: true }),
     installUpdate: async () => {},
     onUpdate: () => () => {},

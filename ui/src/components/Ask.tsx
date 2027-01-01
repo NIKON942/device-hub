@@ -8,6 +8,7 @@ const first = (kind: WriteKind): Key => {
   if (kind === "keyboardMacros") return "consent.first.macros";
   if (kind === "keyboardOptions") return "consent.first.options";
   if (kind === "keyboardClock") return "consent.first.clock";
+  if (kind === "keyboardSide") return "consent.first.side";
   if (kind === "keyboardLive") return "consent.first.live";
   if (kind === "keyboardScreen") return "consent.first.screen";
   if (kind === "chromaBrightness" || kind === "chromaGame") return "consent.first.chroma";

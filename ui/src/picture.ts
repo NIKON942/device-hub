@@ -139,6 +139,17 @@ export function draw(to: CanvasRenderingContext2D | OffscreenCanvasRenderingCont
   to.drawImage(source.images.get(index)!, left, top, width, height);
 }
 
+/** Мініатюра першого кадру для бібліотеки, удвічі більша за її місце на екрані. */
+export function thumb(source: Source, crop: Crop): string {
+  const [full, small] = [document.createElement("canvas"), document.createElement("canvas")];
+  [full.width, full.height, small.width, small.height] = [WIDTH, HEIGHT, 90, 160];
+  draw(full.getContext("2d")!, source, source.frames[0]!.index, crop);
+  const to = small.getContext("2d")!;
+  to.imageSmoothingQuality = "high";
+  to.drawImage(full, 0, 0, 90, 160);
+  return small.toDataURL("image/webp", 0.8);
+}
+
 /** Те саме, що в перегляді, у вигляді, який приймає клавіатура. */
 export function render(source: Source, crop: Crop): Picture {
   const canvas = new OffscreenCanvas(WIDTH, HEIGHT);

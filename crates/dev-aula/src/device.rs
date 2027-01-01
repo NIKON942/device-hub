@@ -162,6 +162,8 @@ pub struct Keyboard {
     looked: Option<Instant>,
     /// Коли надіслано останній живий кадр.
     lit: Option<Instant>,
+    /// Той самий кадр: поки він свіжий, клавіші світять ним, і питати клавіатуру не треба.
+    lights: Lights,
     /// Коли кадр обірвався: доти, доки клавіатура його не забуде, їй нічого не надсилаємо.
     stray: Option<Instant>,
     /// Скільки разів поспіль на кадр відповіли "зайнята".
@@ -200,6 +202,7 @@ impl Keyboard {
             stream: None,
             looked: None,
             lit: None,
+            lights: vec![],
             stray: None,
             refused: 0,
         }
@@ -263,10 +266,26 @@ impl Keyboard {
     /// Кольори, які клавіші показують зараз. Під час ефекту це один його кадр.
     fn read_colors(&self) -> Result<Vec<KeyColor>, ErrorCode> {
         let mut cable = self.port.cable()?;
-        let pause = self.pace.read;
-        let count = (BLOCK / 64) as u8;
-        let request = protocol::command(READ_COLORS, count);
-        let reply = self.ask(cable.as_mut(), &request, Access::Read, pause)?;
+        self.colors_from(cable.as_mut(), self.pace.read, true)
+    }
+
+    /// `noted` - записати обмін у журнал. Живий вигляд читає щомиті й витіснив би з нього решту.
+    fn colors_from(
+        &self,
+        cable: &mut dyn Cable,
+        pause: Duration,
+        noted: bool,
+    ) -> Result<Vec<KeyColor>, ErrorCode> {
+        let ask = |cable: &mut dyn Cable, packet: &Packet| {
+            if noted {
+                return self.ask(cable, packet, Access::Read, pause);
+            }
+            cable.send(packet)?;
+            sleep(pause);
+            cable.receive()
+        };
+        let request = protocol::command(READ_COLORS, (BLOCK / 64) as u8);
+        let reply = ask(cable, &request)?;
         let mut block = [0; BLOCK];
         let mut result = if (reply[1], reply[3]) == (READ_COLORS, ACCEPTED) {
             Ok(())
@@ -284,15 +303,12 @@ impl Keyboard {
                     }
                 }
             }
-            self.log(Access::Reply, &block);
+            if noted {
+                self.log(Access::Reply, &block);
+            }
         }
         // Читання завжди закриваємо, навіть невдале: так робить і драйвер AULA.
-        let end = self.ask(
-            cable.as_mut(),
-            &protocol::command(END, 0),
-            Access::Read,
-            pause,
-        );
+        let end = ask(cable, &protocol::command(END, 0));
         result.and(end)?;
         protocol::colors(&block).ok_or(ErrorCode::BadReply)
     }
@@ -443,7 +459,12 @@ impl Keyboard {
             // Після збою не надсилаємо нічого, навіть "кінець": він зберіг би половину даних.
             cable.send(packet).map_err(failed(true))?;
         }
-        sleep(self.pace.write);
+        // Бокова підсвітка не пише даних, але її збереження триває довше (`aula_s75pro.py`).
+        sleep(if session.is_side() {
+            self.pace.settle
+        } else {
+            self.pace.write
+        });
         // За джерелами клавіатура інколи відповідає тут "зайнята", хоча дані зберегла. Тому запис
         // доводимо до кінця, але підтвердженим такий не вважаємо.
         let ended = self.order(cable, &end);
@@ -460,6 +481,10 @@ impl Keyboard {
         };
         if !matches!(applied, Ok(()) | Err(ErrorCode::Refused)) {
             return applied.map_err(failed(true));
+        }
+        if session.is_side() {
+            // Далі повертаємо стертий ефект: зайнята клавіатура відмовила б.
+            sleep(self.pace.settle);
         }
         ended
             .and(applied)
@@ -574,6 +599,137 @@ impl Keyboard {
             }
         }
         Ok(now)
+    }
+
+    /// Вмикає або вимикає нижню й бокову підсвітку. Чи світить вона, прочитати не можна: є лише
+    /// підтвердження команд.
+    fn side(&mut self, on: bool) -> Result<Written, ErrorCode> {
+        let connection = self.now()?;
+        if self.connection.is_some_and(|c| c != connection) {
+            return Err(ErrorCode::Moved);
+        }
+        if self.quiet || self.port.is_taken() {
+            return Err(ErrorCode::Conflict);
+        }
+        match connection {
+            Connection::Cable => self.side_by_cable(on)?,
+            Connection::Bluetooth => return Err(ErrorCode::OverBluetooth),
+            Connection::Dongle if !self.seen => return Err(ErrorCode::NeedCable),
+            // За розбором через донгл прошивка збереженого ефекту не стирає.
+            Connection::Dongle => {
+                let mut radio = self.own_radio()?;
+                // Доки не підтверджено, нічого певного сказати не можна.
+                let unknown = KeyboardDetails {
+                    side: None,
+                    ..self.copy.now.clone()
+                };
+                self.copy.save(unknown).map_err(|_| ErrorCode::CopyFailed)?;
+                self.send_radio(radio.as_mut(), &[protocol::side(on)])
+                    .map_err(|f| f.error)?;
+            }
+        }
+        let _ = self.copy.save(KeyboardDetails {
+            side: Some(on),
+            ..self.copy.now.clone()
+        });
+        Ok(Written {
+            details: Some(self.details()),
+            wrote: true,
+        })
+    }
+
+    /// Кабелем ця команда стирає збережений ефект, нічого не записавши на його місце
+    /// (`FIRMWARE_AUDIT`, розділ 4.5). Тому спершу читаємо його, а потім повертаємо ті самі байти.
+    fn side_by_cable(&mut self, on: bool) -> Result<(), ErrorCode> {
+        if self.is_broken() {
+            return Err(ErrorCode::Unfinished);
+        }
+        let before = self.recall(&[WriteKind::KeyboardLight])?;
+        let now = KeyboardDetails {
+            side: None,
+            ..before.clone()
+        };
+        let block = self.recall_block(Stored::Light)?;
+        let light: Packet = *block.first_chunk().ok_or(ErrorCode::BadReply)?;
+        // Обірветься - повторити треба саме те, чого клавіатура позбулася: ефект або власні кольори.
+        let lost = if now.glow == Some(Glow::Paint) {
+            WriteKind::KeyboardPaint
+        } else {
+            WriteKind::KeyboardLight
+        };
+        let mut marked = now.clone();
+        marked.unsure.push(lost);
+        self.copy.save(marked).map_err(|_| ErrorCode::CopyFailed)?;
+        let back = protocol::put_back(&light);
+        let sessions: Vec<_> = [Some(protocol::side(on)), back.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let sent = self.send(&sessions);
+        let unclear = match sent {
+            Ok(()) => false,
+            Err(Failure { error, started }) => {
+                if error != ErrorCode::Unconfirmed {
+                    if started {
+                        return Err(ErrorCode::Interrupted);
+                    }
+                    let _ = self.copy.save(before);
+                    return Err(error);
+                }
+                true
+            }
+        };
+        sleep(self.pace.settle);
+        let read = (0..TRIES).find_map(|_| self.recall_block(Stored::Light).ok());
+        match read {
+            // Ефект міг і не повернутися: позначка лишається, доки його не запишуть знову.
+            None if unclear => return Err(ErrorCode::Unconfirmed),
+            Some(read) if back.is_some() && read != light => return Err(ErrorCode::Interrupted),
+            _ => {}
+        }
+        self.fresh &= read.is_some();
+        // Разом зі збереженим ефектом клавіші тепер показують саме його.
+        self.elsewhere &= back.is_none();
+        self.copy.learn(now);
+        if unclear || read.is_none() {
+            return Err(ErrorCode::Unconfirmed);
+        }
+        Ok(())
+    }
+
+    /// Кольори клавіш цієї миті. Лише кабель, лише читання.
+    fn glance_at(&mut self) -> Result<Vec<KeyColor>, ErrorCode> {
+        const TAKEN: Duration = Duration::from_millis(500);
+        /// Довше за найрідше нагадування живої підсвітки.
+        const FRESH: Duration = Duration::from_secs(1);
+        if self.connection != Some(Connection::Cable) {
+            return Err(ErrorCode::OnlyCable);
+        }
+        // Читання закінчується командою "кінець": після обірваного запису вона зберегла б половину.
+        if self.quiet || self.is_broken() {
+            return Err(ErrorCode::Unfinished);
+        }
+        // Поки програма малює сама, команди між її кадрами лише заважали б.
+        if !self.lights.is_empty() && self.lit.is_some_and(|at| at.elapsed() < FRESH) {
+            return Ok(self.lights.clone());
+        }
+        if !self.stray_left().is_zero() {
+            return Err(ErrorCode::Refused);
+        }
+        if self.looked.is_none_or(|at| at.elapsed() > TAKEN) {
+            if self.port.is_taken() {
+                self.stream = None;
+                return Err(ErrorCode::Conflict);
+            }
+            self.looked = Some(Instant::now());
+        }
+        let mut cable = match self.stream.take() {
+            Some(cable) => cable,
+            None => self.port.cable()?,
+        };
+        let colors = self.colors_from(cable.as_mut(), self.pace.live, false)?;
+        self.stream = Some(cable);
+        Ok(colors)
     }
 
     /// Записує картинку на екран. Копію тримаємо у файлі поруч: прочитати її з клавіатури не можна.
@@ -771,8 +927,14 @@ impl Keyboard {
             shown = Err(ErrorCode::Refused);
         }
         match shown {
-            Ok(_) => self.stream = Some(cable),
+            Ok(whole) => {
+                self.stream = Some(cable);
+                if whole {
+                    self.lights.clone_from(frame);
+                }
+            }
             Err(error) => {
+                self.lights.clear();
                 self.log(
                     Access::Reply,
                     format!("live {step}: {}", error.code()).as_bytes(),
@@ -1238,6 +1400,10 @@ impl Device for Keyboard {
         self.show_frame(frame, false)
     }
 
+    fn glance(&mut self) -> Result<Vec<KeyColor>, ErrorCode> {
+        self.glance_at()
+    }
+
     fn read(&mut self) -> Result<Reading, ErrorCode> {
         self.stream = None;
         let all = self.port.list()?;
@@ -1303,6 +1469,9 @@ impl Device for Keyboard {
         }
         if let Change::Screen { picture, again } = change {
             return self.show(picture, *again);
+        }
+        if let Change::SideLight { on } = change {
+            return self.side(*on);
         }
         self.put(change, false)
     }

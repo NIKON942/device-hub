@@ -20,6 +20,8 @@ interface Props {
   effect?: Lighting;
   /** Кольори клавіш за HID usage. */
   colors?: Map<number, Rgb>;
+  /** Кольори щойно прочитано з клавіатури: між читаннями вони переходять плавно. */
+  smooth?: boolean;
   /** Клавіші, які можна натиснути на рисунку. */
   keys?: { label(name: string): string; press(code: number): void; selected?: number; marked?: Set<number>; off?: number; paint?: boolean };
 }
@@ -27,7 +29,7 @@ interface Props {
 const FRAME = 50;
 
 /** Без ефекту й кольорів клавіші просто сірі: що світиться насправді, клавіатура не каже. */
-export function KeyboardPicture({ board: look = S75, effect, colors, keys }: Props) {
+export function KeyboardPicture({ board: look = S75, effect, colors, smooth, keys }: Props) {
   const { t } = useText();
   const board = useRef<SVGGElement>(null);
   /** Клавіша, на яку веде Tab. Між клавішами ходять стрілками, інакше їх довелося б пройти всі. */
@@ -60,7 +62,7 @@ export function KeyboardPicture({ board: look = S75, effect, colors, keys }: Pro
     >
       <rect className="body" x="-13" y="-13" width={look.body[0]} height={look.body[1]} rx="12" />
       {look.wheel && <circle className="zone" cx="590" cy="15" r="16" />}
-      <g ref={board}>
+      <g ref={board} className={smooth ? "smooth" : undefined}>
         {look.keys.map(({ code, name, x, y, w, h }) => {
           const press = keys && code !== keys.off ? () => keys.press(code) : undefined;
           return (

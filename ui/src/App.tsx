@@ -145,7 +145,7 @@ export function App({ api }: { api: Api }) {
             {page === "devices" && <Devices snapshot={snapshot} open={show} send={send} />}
             {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} preview={setDraft} />}
             {device && (
-                <ChangesOf device={device} settings={snapshot.settings} send={send}>
+                <ChangesOf device={device} settings={snapshot.settings} send={send} api={api}>
                   <DevicePage key={device.device} device={device} snapshot={snapshot} refresh={() => void run(api.refresh())} set={set} pick={api.pickProgram} />
                 </ChangesOf>
               )}

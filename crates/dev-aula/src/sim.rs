@@ -68,6 +68,8 @@ pub struct Memory {
     pub busy_reads: u8,
     /// Запис підтвердити, але даних не змінити.
     pub stuck: bool,
+    /// Остання команда нижньої й бокової підсвітки.
+    pub side: Option<u8>,
     /// Підсвітку вимкнули на самій клавіатурі.
     pub dark: bool,
     /// На "кінець" завжди відповідати "зайнята", хоч дані й збережено.
@@ -285,7 +287,9 @@ impl Memory {
                 Step::Data(op, p[8])
             }
             (Step::Data(op, 0), END, _) => {
-                if !self.incoming.ends_with(&[0xAA, 0x55]) {
+                // Ефект, записаний донглом, коротший, і повертають його так само.
+                let short = op == Write::Light as u8 && self.incoming[14..16] == [0xAA, 0x55];
+                if !short && !self.incoming.ends_with(&[0xAA, 0x55]) {
                     return Err(ErrorCode::BadReply);
                 }
                 let data = std::mem::take(&mut self.incoming);
@@ -301,7 +305,11 @@ impl Memory {
                     return Ok(());
                 }
                 let astray = self.lit.is_some_and(|at| at.elapsed() < self.lamp);
-                if astray {
+                if op == Write::Light as u8 && data[0] >> 4 == 2 {
+                    // Сторінку ефекту вже стерто, а нового на її місце прошивка не пише.
+                    self.side = Some(data[0]);
+                    self.flash.remove(&op);
+                } else if astray {
                     self.flash.insert(op, vec![0xFF; data.len()]);
                 } else if !self.stuck {
                     self.flash.insert(op, data);
@@ -381,7 +389,9 @@ impl Memory {
                     self.clock = part.to_vec();
                     return Some(reply);
                 }
-                if matches!(write, Write::Light | Write::Options) {
+                if write == Write::Light && part[0] >> 4 == 2 {
+                    self.side = Some(part[0]);
+                } else if matches!(write, Write::Light | Write::Options) {
                     let mut all = [0; 64];
                     all[..part.len()].copy_from_slice(part);
                     self.flash.insert(write as u8, all.to_vec());

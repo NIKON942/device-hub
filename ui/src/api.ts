@@ -180,6 +180,8 @@ export interface KeyboardDetails {
   /** За місцями. Порожнє місце - без кроків. */
   macros: Macro[] | null;
   options: KeyboardOptions | null;
+  /** Остання команда бокової підсвітки. Чи світить вона, клавіатура не каже. */
+  side: boolean | null;
   /** Остання картинка, яку записала програма. З клавіатури її не прочитати. */
   screen: { frames: number; at: number } | null;
   /** Записи, що обірвалися. */
@@ -225,6 +227,7 @@ export type Change =
   | { type: "macros"; macros: Macro[] }
   | { type: "screen"; picture: Picture; again: boolean }
   | ({ type: "keyboardOptions" } & KeyboardOptions)
+  | { type: "sideLight"; on: boolean }
   | { type: "keyboardClock" | "resetKeyboard" | "liveTry" }
   | { type: "chromaBrightness"; level: number }
   | { type: "chromaGame"; on: boolean }
@@ -251,6 +254,7 @@ export const WRITE_KINDS = {
   paint: "keyboardPaint",
   macros: "keyboardMacros",
   keyboardOptions: "keyboardOptions",
+  sideLight: "keyboardSide",
   keyboardClock: "keyboardClock",
   resetKeyboard: "keyboardReset",
   screen: "keyboardScreen",
@@ -395,6 +399,24 @@ export type Update = { state: "none" | "latest" } | { state: "newer"; version: s
 /** Перебіг оновлення. Після `installing` програма закривається й відкривається новою. */
 export type UpdateStage = { stage: "loading"; percent: number } | { stage: "waiting" | "installing" };
 
+/** Картинка з бібліотеки: сам файл лежить у програми. */
+export interface Kept {
+  name: string;
+  /** MIME. */
+  kind: string;
+  crop: { zoom: number; x: number; y: number };
+  /** `data:image/...` */
+  thumb: string;
+}
+export interface Library {
+  /** Від найновішої. */
+  list(): Promise<(Kept & { id: number })[]>;
+  /** Повертає номер. Такий самий файл удруге лише міняє обрізання. */
+  add(entry: Kept, file: ArrayBuffer): Promise<number>;
+  file(id: number): Promise<ArrayBuffer>;
+  remove(id: number): Promise<void>;
+}
+
 export interface Api {
   snapshot(): Promise<Snapshot>;
   refresh(): Promise<void>;
@@ -405,6 +427,9 @@ export interface Api {
   /** `connection` - те, яке бачить власник: якщо пристрій уже на іншому, запису не буде. */
   apply(device: DeviceId, change: Change, confirmed: boolean, connection: Connection | null): Promise<void>;
   setScenario(device: DeviceId, scenario: Scenario): Promise<void>;
+  /** Якими кольорами клавіатура світить цієї миті. Лише читання. */
+  colors(device: DeviceId): Promise<KeyColor[]>;
+  library: Library;
   /** Спливна панель картинкою PNG, намальована самою програмою. `null` у браузері. */
   popupPicture(scale: number): Promise<ArrayBuffer | null>;
   /** Вікно вибору програми. `null` - передумали. */
@@ -426,6 +451,16 @@ function subscribe<T>(event: string, call: (payload: T) => void): () => void {
   return () => void off.then((stop) => stop());
 }
 
+/** Опис і файл одним двійковим запитом: у JSON файл став би вчетверо більшим. */
+function packed(entry: Kept, file: ArrayBuffer): Uint8Array {
+  const head = new TextEncoder().encode(JSON.stringify(entry));
+  const all = new Uint8Array(4 + head.length + file.byteLength);
+  new DataView(all.buffer).setUint32(0, head.length, true);
+  all.set(head, 4);
+  all.set(new Uint8Array(file), 4 + head.length);
+  return all;
+}
+
 const tauri: Api = {
   snapshot: () => invoke("snapshot"),
   refresh: () => invoke("refresh"),
@@ -433,6 +468,13 @@ const tauri: Api = {
   setAutostart: (on) => invoke("set_autostart", { on }),
   apply: (device, change, confirmed, connection) => invoke("apply_change", { device, change, confirmed, connection }),
   setScenario: (device, scenario) => invoke("set_scenario", { device, scenario }),
+  colors: (device) => invoke("colors_now", { device }),
+  library: {
+    list: () => invoke("library_list"),
+    add: (entry, file) => invoke("library_add", packed(entry, file)),
+    file: (id) => invoke("library_file", { id }),
+    remove: (id) => invoke("library_remove", { id }),
+  },
   popupPicture: (scale) => invoke("popup_picture", { scale }),
   pickProgram: () => invoke("pick_program"),
   checkUpdate: () => invoke("check_update"),

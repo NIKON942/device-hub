@@ -6,13 +6,14 @@ use hub_core::battery::{LowBattery, LowBatteryWatch};
 use hub_core::catalog::Family;
 use hub_core::conflicts::{self, Conflict};
 use hub_core::journal::Journal;
+use hub_core::library::Library;
 use hub_core::live::{Frame, LiveMode};
 use hub_core::settings::{Settings, Store, Wheel};
 use hub_core::sim::{Mode, Scenario};
 use hub_core::worker::{Pace, Worker};
 use hub_core::{
     ButtonAction, Change, Connection, Details, DeviceId, DeviceKind, DeviceState, ErrorCode,
-    KeyboardDetails, Link, NoiseMode, WriteKind, catalog, originals,
+    KeyColor, KeyboardDetails, Link, NoiseMode, WriteKind, catalog, originals,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -182,6 +183,8 @@ pub struct Hub {
     inner: Mutex<Inner>,
     workers: Mutex<BTreeMap<DeviceId, Arc<Worker>>>,
     journal: Journal,
+    /// Картинки для екрана клавіатури. Замок, щоб два збереження не зіпсували списку.
+    library: Mutex<Library>,
     /// Скільки прохань пошукати нові пристрої ще не виконано.
     scans: AtomicU32,
     listener: OnceLock<Listener>,
@@ -190,6 +193,7 @@ pub struct Hub {
 impl Hub {
     pub fn new(mode: Mode, folder: PathBuf) -> Self {
         let store = Store::new(folder);
+        let library = Library::new(store.folder().join("library"));
         let mut settings = store.load();
         settings.tidy();
         let inner = Inner {
@@ -221,6 +225,7 @@ impl Hub {
             inner: Mutex::new(inner),
             workers: Mutex::default(),
             journal: Journal::default(),
+            library: Mutex::new(library),
             scans: AtomicU32::new(0),
             listener: OnceLock::new(),
         }
@@ -1004,6 +1009,28 @@ impl Hub {
         } else {
             Ok(plan)
         }
+    }
+
+    pub fn library(&self) -> MutexGuard<'_, Library> {
+        self.library.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Якими кольорами клавіатура світить цієї миті. Лише читання.
+    pub fn colors_now(&self, device: DeviceId) -> Result<Vec<KeyColor>, &'static str> {
+        const PATIENCE: Duration = Duration::from_secs(2);
+        {
+            let inner = self.inner();
+            // Запис на екран триває хвилинами: прохання лише зібралися б у черзі.
+            if inner.closing || inner.waiting.get(&device).is_some_and(|n| *n > 0) {
+                return Err(WAIT);
+            }
+            let family = catalog::of(device).map(|s| s.family);
+            if inner.conflicts.iter().any(|c| Some(c.family) == family) {
+                return Err(ErrorCode::Conflict.code());
+            }
+        }
+        let worker = self.worker(device).ok_or(ErrorCode::NotFound.code())?;
+        worker.glance(PATIENCE).map_err(ErrorCode::code)
     }
 
     /// Починає спочатку: старі невдачі вже не рахуються.

@@ -49,6 +49,9 @@ Other models are not supported, even similar ones, such as the Huntsman Mini Ana
 - shows the assignments, colours and effect already in the keyboard, including those set by another program, and checks them after writing
 - macros: record key presses, edit steps and pauses, repeat them, assign them to a key
 - a picture or GIF on the keyboard screen: cropping, preview, size and write progress; the screen clock set from the computer (the clock works, pictures not tested on the keyboard yet)
+- a library of pictures and GIFs for the screen: each keeps its cropping, all files stay on the computer
+- shows the real key colours as they are right now, over the cable (not tested on the keyboard yet)
+- turns the side lighting on and off (not tested on the keyboard yet)
 - live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (the keyboard accepts it, how it looks not checked yet)
 - blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (only the sleep time tested on the keyboard)
 - saves everything from the keyboard to a file and opens it as a preview, resets the keyboard to factory state after a separate confirmation (reset not tested yet)
@@ -207,7 +210,7 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 - Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
 - The effect preview is approximate.
 - Over the dongle the keyboard only confirms that it received the data. The data cannot be read back.
-- The keyboard has no side strip control yet. The strip next to Home/End cannot be controlled from a computer.
+- The side lighting can only be turned on and off; its colour and effect are changed on the keyboard. The keyboard does not report whether it is on. The strip next to Home/End cannot be controlled from a computer.
 - The program does not check for updates by itself, only when you press the button. The portable version cannot replace itself, it only opens the release page.
 - Keyboard macros play a set number of times. The "toggle" and "while held" modes are not enabled: the sources describe them differently.
 - The keyboard blocks Win and Alt + Tab only together.

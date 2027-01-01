@@ -859,6 +859,64 @@ test("екран: час ставить кнопка, а без файлу за�
   await waitFor(() => expect(apply.mock.calls.map((c) => c[1])).toEqual([{ type: "keyboardClock" }]));
 });
 
+test("бокова підсвітка: окремі команди ввімкнути й вимкнути, лише після згоди", async () => {
+  const apply = await keyboard();
+  const off = () => screen.getByRole("button", { name: uk["light.side.off"] });
+  fireEvent.click(off());
+  const ask = await screen.findByRole("alertdialog");
+  expect(ask.textContent).toContain("стирає збережений ефект");
+  fireEvent.click(within(ask).getByRole("button", { name: uk["consent.write"] }));
+  await screen.findByText(uk["light.side.wasOff"]);
+  // Чи світить вона насправді, програма не знає, тож те саме можна надіслати ще раз.
+  expect(off().matches(":disabled")).toBe(false);
+  expect(apply).toHaveBeenLastCalledWith(IDS.keyboard, { type: "sideLight", on: false }, true, "cable");
+});
+
+test("живий вигляд читає кольори лише доти, доки на нього дивляться", async () => {
+  const api = demo();
+  const colors = vi.spyOn(api, "colors").mockResolvedValue([{ key: 0x04, color: [1, 2, 3] }]);
+  const apply = vi.spyOn(api, "apply");
+  await start(api);
+  go(uk["device.keyboard"]);
+  expect(colors).not.toHaveBeenCalled();
+  const now = () => screen.getByRole("button", { name: uk["light.now"] });
+  fireEvent.click(now());
+  await waitFor(() => expect(document.querySelector<SVGElement>('.smooth rect[style*="1, 2, 3"]')).toBeTruthy());
+  await waitFor(() => expect(colors.mock.calls.length).toBeGreaterThan(1));
+  // Вибраний ефект - чернетка: її видно в перегляді, і читання зупиняється.
+  fireEvent.click(screen.getByRole("button", { name: uk[EFFECTS[3]!.name] }));
+  expect(now().getAttribute("aria-pressed")).toBe("false");
+  const count = colors.mock.calls.length;
+  await new Promise((done) => setTimeout(done, 300));
+  expect(colors).toHaveBeenCalledTimes(count);
+  expect(apply).not.toHaveBeenCalled();
+});
+
+test("живий вигляд: невдалу причину видно, а старих кольорів уже ні", async () => {
+  const api = demo();
+  vi.spyOn(api, "colors").mockRejectedValue("unfinished");
+  await start(api);
+  go(uk["device.keyboard"]);
+  fireEvent.click(screen.getByRole("button", { name: uk["light.now"] }));
+  expect((await screen.findByRole("alert")).textContent).toBe(uk["error.unfinished"]);
+});
+
+test("бібліотека: зіпсований файл не губить решти", async () => {
+  const api = demo();
+  const entry = { name: "cat.gif", kind: "image/gif", crop: { zoom: 1, x: 0.5, y: 0.5 }, thumb: "data:image/png;base64,AAAA" };
+  await api.library.add(entry, new ArrayBuffer(3));
+  const apply = vi.spyOn(api, "apply");
+  await start(api);
+  go(uk["device.keyboard"]);
+  tab(uk["tab.screen"]);
+  const saved = await screen.findByRole("button", { name: "cat.gif" });
+  expect(screen.getByText(uk["library.add"]).matches(":disabled")).toBe(true);
+  fireEvent.click(saved);
+  await screen.findByText(uk["screen.bad"]);
+  expect(screen.getByRole("button", { name: "cat.gif" })).toBeTruthy();
+  expect(apply).not.toHaveBeenCalled();
+});
+
 test("екран: гіфка вкладається в 140 кадрів і зберігає темп", () => {
   const total = (list: { delay: number }[]) => list.reduce((sum, f) => sum + f.delay, 0);
   expect(fit([40, 100])).toEqual([{ index: 0, delay: 40 }, { index: 1, delay: 100 }]);

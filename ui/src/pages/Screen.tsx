@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import type { Kept } from "../api";
 import { useChanges } from "../changes";
 import { Note, Range, Row } from "../components/controls";
-import { useText } from "../i18n";
-import { type Crop, draw, HEIGHT, MAX_FRAMES, open, render, size, type Source, WIDTH } from "../picture";
-import { Foot, type Tab } from "./Keyboard";
+import { errorKey, useText } from "../i18n";
+import { type Crop, draw, HEIGHT, MAX_FRAMES, open, render, size, type Source, thumb, WIDTH } from "../picture";
+import { Foot, same, type Tab } from "./Keyboard";
 
 const START: Crop = { zoom: 1, x: 0.5, y: 0.5 };
 /** Повзунок масштабу: 0 - уся картинка, 25 - заповнює екран, 100 - учетверо ближче. */
@@ -13,12 +14,16 @@ const zoomOf = (v: number) => (v <= FILL ? v / FILL : 1 + ((v - FILL) / (100 - F
 export interface Chosen {
   source: Source;
   crop: Crop;
+  /** Сам файл: бібліотека зберігає його, а не перемальовані кадри. */
+  file: File;
+  /** Номер і обрізання в бібліотеці. */
+  kept?: { id: number; crop: Crop };
   /** Саме таку вже надіслано. */
   sent?: boolean;
 }
 
 /** Рухомий перегляд того самого, що піде на екран. */
-function Preview({ source, crop, move }: Chosen & { move(dx: number, dy: number): void }) {
+function Preview({ source, crop, move }: Pick<Chosen, "source" | "crop"> & { move(dx: number, dy: number): void }) {
   const { t } = useText();
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -51,7 +56,12 @@ function Preview({ source, crop, move }: Chosen & { move(dx: number, dy: number)
 
 export function Screen({ device, snapshot, d, chosen, choose }: Tab & { chosen: Chosen | null; choose(c: Chosen | null): void }) {
   const { t, number, date, time } = useText();
-  const { send } = useChanges();
+  const { send, api } = useChanges();
+  const library = api?.library;
+  const [items, setItems] = useState<(Kept & { id: number })[]>([]);
+  const [failed, setFailed] = useState<string>();
+  /** Картинка, видалення якої чекає на друге натискання. */
+  const [sure, setSure] = useState<number>();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState(false);
@@ -59,17 +69,46 @@ export function Screen({ device, snapshot, d, chosen, choose }: Tab & { chosen: 
   const progress = snapshot.progress[device.device];
   const written = !!chosen?.sent && snapshot.writes[device.device]?.state === "applied" && !!d.screen;
   const frames = chosen?.source.frames.length ?? 0;
+  const shelf = (work?: Promise<unknown>) =>
+    Promise.resolve(work)
+      .then(() => library?.list())
+      .then((all) => {
+        setItems(all ?? []);
+        setFailed(undefined);
+      })
+      .catch((code: unknown) => setFailed(String(code)));
+  // Список читаємо один раз, коли вкладку відкрито: міняє його лише вона.
+  useEffect(() => void shelf(), [library]);
+  const keep = async ({ source, crop, file, sent }: Chosen) => {
+    const entry = { name: source.name.slice(0, 200), kind: file.type || "image/png", crop, thumb: thumb(source, crop) };
+    const id = await library!.add(entry, await file.arrayBuffer());
+    choose({ source, crop, file, sent, kept: { id, crop } });
+  };
+  const fetch = async ({ id, name, kind, crop }: Kept & { id: number }) => {
+    setBusy(true);
+    setBad(false);
+    setSure(undefined);
+    try {
+      const file = new File([await library!.file(id)], name, { type: kind });
+      choose({ source: await open(file), crop, file, kept: { id, crop } });
+      setFailed(undefined);
+    } catch (code) {
+      if (typeof code === "string") setFailed(code);
+      else setBad(true);
+    }
+    setBusy(false);
+  };
   const take = async (file: File) => {
     setBusy(true);
     setBad(false);
     try {
-      choose({ source: await open(file), crop: START });
+      choose({ source: await open(file), crop: START, file });
     } catch {
       setBad(true);
     }
     setBusy(false);
   };
-  const set = (patch: Partial<Crop>) => chosen && choose({ source: chosen.source, crop: { ...chosen.crop, ...patch } });
+  const set = (patch: Partial<Crop>) => chosen && choose({ ...chosen, crop: { ...chosen.crop, ...patch }, sent: false });
   const limit = (v: number) => Math.min(1, Math.max(0, v));
   const zoom = chosen ? (chosen.crop.zoom <= 1 ? chosen.crop.zoom * FILL : FILL + ((chosen.crop.zoom - 1) / 3) * (100 - FILL)) : FILL;
   return (
@@ -140,6 +179,40 @@ export function Screen({ device, snapshot, d, chosen, choose }: Tab & { chosen: 
         {chosen && chosen.source.original !== frames && `${t("screen.cut", { n: chosen.source.original })} `}
         {t("screen.wear")} {t("clock.where")}
       </p>
+      <Row label={t("library.title")}>
+        {items.length === 0 && <span className="muted">{t("library.empty")}</span>}
+        <span className="seg">
+          {chosen?.kept && (
+            <button
+              className="key"
+              disabled={busy}
+              onBlur={() => setSure(undefined)}
+              onClick={() => {
+                const { id } = chosen.kept!;
+                if (sure !== id) return setSure(id);
+                setSure(undefined);
+                choose({ ...chosen, kept: undefined });
+                void shelf(library?.remove(id));
+              }}
+            >
+              {t(sure === chosen.kept.id ? "library.removeSure" : "library.remove")}
+            </button>
+          )}
+          <button className="key" disabled={!chosen || busy || (!!chosen.kept && same(chosen.kept.crop, chosen.crop))} onClick={() => void shelf(keep(chosen!))}>
+            {t(chosen?.kept ? "library.update" : "library.add")}
+          </button>
+        </span>
+      </Row>
+      {failed && <Note>{t(errorKey(failed))}</Note>}
+      {items.length > 0 && (
+        <div className="shelf" role="group" aria-label={t("library.title")}>
+          {items.map((item) => (
+            <button key={item.id} title={item.name} aria-label={item.name} aria-pressed={item.id === chosen?.kept?.id} disabled={busy || progress !== undefined} onClick={() => void fetch(item)}>
+              <img src={item.thumb} alt="" />
+            </button>
+          ))}
+        </div>
+      )}
       {progress !== undefined ? (
         <div className="foot">
           <span role="status">

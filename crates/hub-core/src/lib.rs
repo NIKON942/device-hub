@@ -12,6 +12,7 @@ pub mod hid;
 pub mod i18n;
 pub mod id;
 pub mod journal;
+pub mod library;
 pub mod live;
 pub mod macros;
 pub mod model;

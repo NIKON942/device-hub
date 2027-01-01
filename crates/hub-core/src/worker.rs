@@ -2,7 +2,8 @@
 
 use crate::live::Frame;
 use crate::{
-    Change, Connection, Details, DeviceId, DeviceState, ErrorCode, Link, Reading, unix_now,
+    Change, Connection, Details, DeviceId, DeviceState, ErrorCode, KeyColor, Link, Reading,
+    unix_now,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,6 +23,10 @@ pub trait Device: Send {
     }
     /// Кадр живої підсвітки, у пам'ять не пишеться. `false` - пристрій зайнятий, кадр пропущено.
     fn live(&mut self, _frame: &Frame) -> Result<bool, ErrorCode> {
+        Err(ErrorCode::NotSupported)
+    }
+    /// Кольори, якими клавіші світять цієї миті. Лише читання.
+    fn glance(&mut self) -> Result<Vec<KeyColor>, ErrorCode> {
         Err(ErrorCode::NotSupported)
     }
 }
@@ -89,8 +94,11 @@ enum Command {
     Change(Change, Option<Connection>, Option<Box<Details>>, Done),
     /// Кадр лежить у `Live`.
     Frame,
+    Glance(Seen),
     Stop,
 }
+
+type Seen = Sender<Result<Vec<KeyColor>, ErrorCode>>;
 
 /// Найновіший кадр живої підсвітки. Старіший, якого ще не надіслано, вже нікому не потрібен.
 #[derive(Default)]
@@ -151,6 +159,15 @@ impl Worker {
                                     }
                                 }
                             }
+                            continue;
+                        }
+                        Wake::Glance(seen) => {
+                            let colors = if state.link == Link::Ready {
+                                alone(device.as_mut(), |d| d.glance())
+                            } else {
+                                Err(state.error.unwrap_or(ErrorCode::NotFound))
+                            };
+                            let _ = seen.send(colors);
                             continue;
                         }
                         Wake::Change(change, over, seen, done) => {
@@ -217,6 +234,15 @@ impl Worker {
         self.live.failures.load(Ordering::Relaxed)
     }
 
+    /// Кольори клавіш цієї миті. Чекає на чергу пристрою, але не довше за `patience`.
+    pub fn glance(&self, patience: Duration) -> Result<Vec<KeyColor>, ErrorCode> {
+        let (seen, colors) = channel();
+        let _ = self.commands.send(Command::Glance(seen));
+        colors
+            .recv_timeout(patience)
+            .unwrap_or(Err(ErrorCode::Timeout))
+    }
+
     /// Стає в чергу. `done` викликається з потоку пристрою один раз, коли зміну підтверджено або
     /// вона не вдалася; `Ok(false)` - таке значення вже було, запису не знадобилося. Сам потік
     /// невдалий запис не повторює. `over` - з'єднання, для якого дано згоду: через інше не пишемо.
@@ -241,6 +267,7 @@ enum Wake {
     Event,
     Change(Change, Option<Connection>, Option<Box<Details>>, Done),
     Frame,
+    Glance(Seen),
     Time,
     Stop,
 }
@@ -277,6 +304,7 @@ fn wait(
             Wake::Event
         }
         Ok(Command::Frame) => Wake::Frame,
+        Ok(Command::Glance(seen)) => Wake::Glance(seen),
         Ok(Command::Change(change, over, seen, done)) => Wake::Change(change, over, seen, done),
     }
 }

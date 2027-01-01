@@ -419,6 +419,33 @@
     cursor: move;
   }
 
+  /* Бібліотека картинок: мініатюри втричі менші за екран */
+  .shelf {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 4px 2px 8px;
+  }
+  .shelf button {
+    flex: none;
+    width: 45px;
+    height: 80px;
+    border-radius: var(--r-s);
+    overflow: hidden;
+    background: var(--well);
+    box-shadow: 0 0 0 1px var(--line);
+  }
+  .shelf button[aria-pressed="true"] {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .shelf img {
+    width: 100%;
+    height: 100%;
+  }
+  .smooth * {
+    transition: fill 150ms linear;
+  }
+
   /* Кроки макросу */
   .steps {
     max-height: 250px;
@@ -496,6 +523,16 @@
     line-height: 16px;
     color: var(--muted);
     text-align: center;
+  }
+  .look {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 4px 0 6px;
+  }
+  .look .hint {
+    flex: 1;
+    margin: 0;
   }
   .fx {
     display: grid;
