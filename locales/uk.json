@@ -400,6 +400,7 @@
   "wheel.do.desktops": "Віртуальні робочі столи",
   "wheel.do.arrows": "Стрілки вліво та вправо",
   "wheel.do.scroll": "Горизонтальне прокручування",
+  "wheel.do.scrollVertical": "Вертикальне прокручування",
   "wheel.do.nothing": "Нічого",
   "wheel.do.screenshot": "Скріншот області",
   "wheel.do.mute": "Вимкнути звук",

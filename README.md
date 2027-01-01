@@ -52,7 +52,7 @@ Other models are not supported, even similar ones, such as the Huntsman Mini Ana
 - live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (the keyboard accepts it, how it looks not checked yet)
 - blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (only the sleep time tested on the keyboard)
 - saves everything from the keyboard to a file and opens it as a preview, resets the keyboard to factory state after a separate confirmation (reset not tested yet)
-- wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
+- wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal and vertical scrolling (vertical not tested with the real wheel yet); off by default
 - lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
 
 **Razer Huntsman Mini keyboard** (not tested on a real device)

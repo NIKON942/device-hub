@@ -38,6 +38,8 @@ enum Do {
     ArrowLeft,
     ScrollRight,
     ScrollLeft,
+    ScrollDown,
+    ScrollUp,
     Screenshot,
 }
 
@@ -163,18 +165,30 @@ impl Decider {
             (TurnAction::Arrows, false) => Some(Some(Do::ArrowLeft)),
             (TurnAction::Scroll, true) => Some(Some(Do::ScrollRight)),
             (TurnAction::Scroll, false) => Some(Some(Do::ScrollLeft)),
+            (TurnAction::ScrollVertical, true) => Some(Some(Do::ScrollDown)),
+            (TurnAction::ScrollVertical, false) => Some(Some(Do::ScrollUp)),
             (TurnAction::Nothing, _) => Some(None),
         }
     }
 }
 
-/// На скільки поділок прокрутити вбік після клавіш, праворуч - додатне.
-pub fn scroll(job: Job) -> i32 {
-    match job.what {
-        Do::ScrollRight => 1,
-        Do::ScrollLeft => -1,
-        _ => 0,
-    }
+/// Одна поділка прокручування після клавіш. Знаки - як у Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notch {
+    /// Праворуч - додатне.
+    Sideways(i32),
+    /// Угору - додатне.
+    Vertical(i32),
+}
+
+pub fn scroll(job: Job) -> Option<Notch> {
+    Some(match job.what {
+        Do::ScrollRight => Notch::Sideways(1),
+        Do::ScrollLeft => Notch::Sideways(-1),
+        Do::ScrollUp => Notch::Vertical(1),
+        Do::ScrollDown => Notch::Vertical(-1),
+        _ => return None,
+    })
 }
 
 /// Клавіші для дії по черзі: код і чи це натискання.
@@ -200,7 +214,7 @@ pub fn strokes(job: Job) -> Vec<(u16, bool)> {
         Do::ArrowRight => &[RIGHT],
         Do::ArrowLeft => &[LEFT],
         // Це робить не клавіша, див. `scroll`.
-        Do::ScrollRight | Do::ScrollLeft => &[],
+        Do::ScrollRight | Do::ScrollLeft | Do::ScrollDown | Do::ScrollUp => &[],
         Do::Screenshot => &[WIN_KEY, SHIFT_KEY, S],
     };
     all.extend(chord.iter().map(|key| (*key, true)));
@@ -338,6 +352,8 @@ mod tests {
             Do::ArrowLeft,
             Do::ScrollRight,
             Do::ScrollLeft,
+            Do::ScrollDown,
+            Do::ScrollUp,
             Do::Screenshot,
         ] {
             for held in 0..=255 {
@@ -368,7 +384,10 @@ mod tests {
         let Verdict::Act(job) = press(&mut d, UP) else {
             panic!()
         };
-        assert_eq!((strokes(job), scroll(job)), (vec![(L_SHIFT, false)], 1));
+        assert_eq!(
+            (strokes(job), scroll(job)),
+            (vec![(L_SHIFT, false)], Some(Notch::Sideways(1)))
+        );
         release(&mut d, L_SHIFT);
         assert_eq!(press(&mut d, UP), Verdict::Pass);
     }
@@ -376,9 +395,21 @@ mod tests {
     /// Alt + стрілка в браузері - це "назад", тож Alt має бути відпущено раніше.
     #[test]
     fn arrows_and_scrolling_come_without_alt() {
-        for (action, chord, notches) in [
-            (TurnAction::Arrows, &[(RIGHT, true), (RIGHT, false)][..], 0),
-            (TurnAction::Scroll, &[], 1),
+        let (side, vertical) = (Notch::Sideways, Notch::Vertical);
+        for (action, chord, up, down) in [
+            (
+                TurnAction::Arrows,
+                &[(RIGHT, true), (RIGHT, false)][..],
+                None,
+                None,
+            ),
+            (TurnAction::Scroll, &[], Some(side(1)), Some(side(-1))),
+            (
+                TurnAction::ScrollVertical,
+                &[],
+                Some(vertical(-1)),
+                Some(vertical(1)),
+            ),
         ] {
             let mut d = Decider::new(Wheel {
                 alt_turn: action,
@@ -390,11 +421,29 @@ mod tests {
             };
             let mut expected = vec![(MASK, true), (MASK, false), (L_ALT, false)];
             expected.extend(chord);
-            assert_eq!((strokes(job), scroll(job)), (expected, notches));
+            assert_eq!((strokes(job), scroll(job)), (expected, up));
             let Verdict::Act(job) = d.key(DOWN, true, |_| false) else {
                 panic!()
             };
-            assert_eq!(scroll(job), -notches);
+            assert_eq!(scroll(job), down);
+        }
+    }
+
+    /// Ctrl + прокручування міняло б масштаб, а Shift + прокручування йшло б убік.
+    #[test]
+    fn vertical_scrolling_comes_without_ctrl_or_shift() {
+        for key in [L_CTRL, L_SHIFT] {
+            let mut d = Decider::new(Wheel {
+                ctrl_turn: TurnAction::ScrollVertical,
+                shift_turn: TurnAction::ScrollVertical,
+                ..Wheel::default()
+            });
+            press(&mut d, key);
+            let Verdict::Act(job) = press(&mut d, UP) else {
+                panic!()
+            };
+            assert_eq!(strokes(job), [(key, false)]);
+            assert_eq!(scroll(job), Some(Notch::Vertical(-1)));
         }
     }
 

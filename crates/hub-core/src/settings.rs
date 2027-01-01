@@ -149,6 +149,8 @@ pub enum TurnAction {
     Arrows,
     /// Прокручування вбік під вказівником миші.
     Scroll,
+    /// Як коліщатко миші: праворуч - униз.
+    ScrollVertical,
     Nothing,
 }
 

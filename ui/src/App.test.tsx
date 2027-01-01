@@ -471,12 +471,14 @@ test("коліщатко: вимкнене, доки не ввімкнути, а
   expect(await screen.findByText(uk["wheel.state.paused"])).toBeTruthy();
   expect(press.matches(":disabled")).toBe(false);
   fireEvent.change(press, { target: { value: "mute" } });
+  await waitFor(() => expect((press as HTMLSelectElement).value).toBe("mute"));
+  fireEvent.change(screen.getByLabelText(uk["wheel.altTurn"]), { target: { value: "scrollVertical" } });
   await waitFor(async () =>
     expect((await api.snapshot()).settings.wheel).toEqual({
       on: true,
       turn: "volume",
       press: "mute",
-      altTurn: "tracks",
+      altTurn: "scrollVertical",
       ctrlTurn: "arrows",
       shiftTurn: "scroll",
       ctrlAltTurn: "desktops",

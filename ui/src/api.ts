@@ -294,7 +294,7 @@ export interface PopupDevice {
   buttons: PopupButtons[];
 }
 
-export type TurnAction = "volume" | "tracks" | "desktops" | "arrows" | "scroll" | "nothing";
+export type TurnAction = "volume" | "tracks" | "desktops" | "arrows" | "scroll" | "scrollVertical" | "nothing";
 export type PressAction = "screenshot" | "mute" | "playPause" | "nothing";
 /** Дії коліщатка клавіатури. `volume` і `mute` - як без програми. */
 export interface Wheel {

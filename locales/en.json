@@ -400,6 +400,7 @@
   "wheel.do.desktops": "Virtual desktops",
   "wheel.do.arrows": "Left and right arrows",
   "wheel.do.scroll": "Horizontal scrolling",
+  "wheel.do.scrollVertical": "Vertical scrolling",
   "wheel.do.nothing": "Nothing",
   "wheel.do.screenshot": "Screenshot of an area",
   "wheel.do.mute": "Mute",

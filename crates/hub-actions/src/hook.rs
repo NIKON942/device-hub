@@ -1,7 +1,7 @@
 //! Перехоплення клавіш у Windows. Окремий потік лише вирішує, ще один виконує дії: доки
 //! перехоплення не відповіло, стоїть увесь ввід системи.
 
-use crate::wheel::{Decider, Job, Verdict, is_volume, scroll, strokes};
+use crate::wheel::{Decider, Job, Notch, Verdict, is_volume, scroll, strokes};
 use hub_core::settings::Wheel;
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -118,9 +118,7 @@ fn decide(key: u16, message: u32) -> bool {
 fn work(inbox: &Receiver<Job>) {
     for job in inbox {
         let mut all = inputs(&strokes(job), OURS);
-        if scroll(job) != 0 {
-            all.push(sideways(scroll(job)));
-        }
+        all.extend(scroll(job).map(notch));
         send(&all);
     }
 }
@@ -131,14 +129,18 @@ pub(crate) fn send(all: &[INPUT]) {
     unsafe { SendInput(all, size_of::<INPUT>() as i32) };
 }
 
-fn sideways(notches: i32) -> INPUT {
+fn notch(notch: Notch) -> INPUT {
+    let (flags, notches) = match notch {
+        Notch::Sideways(n) => (MOUSEEVENTF_HWHEEL, n),
+        Notch::Vertical(n) => (MOUSEEVENTF_WHEEL, n),
+    };
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 // Від'ємне значення Windows читає з того самого поля як число зі знаком.
                 mouseData: (notches * WHEEL_DELTA as i32) as u32,
-                dwFlags: MOUSEEVENTF_HWHEEL,
+                dwFlags: flags,
                 dwExtraInfo: OURS,
                 ..Default::default()
             },
