@@ -71,6 +71,7 @@
   "battery.dongle": "Заряд через донгл ще не прочитано",
   "battery.low": "низький заряд",
   "read.at": "Прочитано о {time}",
+  "read.settings": "Читаю налаштування",
   "read.old": "Останні відомі дані, {time}",
   "mouse.dpi": "DPI",
   "mouse.stages": "Рівні DPI",

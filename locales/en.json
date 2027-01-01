@@ -71,6 +71,7 @@
   "battery.dongle": "Battery not read over the dongle yet",
   "battery.low": "low battery",
   "read.at": "Read at {time}",
+  "read.settings": "Reading the settings",
   "read.old": "Last known data, {time}",
   "mouse.dpi": "DPI",
   "mouse.stages": "DPI stages",

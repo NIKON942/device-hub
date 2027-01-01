@@ -2,8 +2,8 @@
 
 use crate::live::Frame;
 use crate::{
-    Change, Connection, Details, DeviceId, DeviceState, ErrorCode, KeyColor, Link, Reading,
-    unix_now,
+    Change, Connection, Details, DeviceId, DeviceKind, DeviceState, ErrorCode, KeyColor, Link,
+    Reading, unix_now,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,6 +17,11 @@ pub trait Device: Send {
     fn id(&self) -> DeviceId;
     /// Повне читання. Може тривати секунди: виконується в потоці пристрою.
     fn read(&mut self) -> Result<Reading, ErrorCode>;
+    /// Швидка відповідь перед довгим читанням, щоб щойно під'єднаний пристрій з'явився одразу. Її
+    /// подробиць не показуємо. `None` - читати цілком; помилка означає, що й читати нема чого.
+    fn greet(&mut self) -> Result<Option<Reading>, ErrorCode> {
+        Ok(None)
+    }
     /// Одна зміна: прочитати поточне, записати, якщо воно інше, перечитати й порівняти.
     fn write(&mut self, _change: &Change) -> Result<Written, ErrorCode> {
         Err(ErrorCode::NotSupported)
@@ -77,19 +82,42 @@ pub struct Pace {
     pub ready: Duration,
     /// Коли спить або не відповів. Відсутній пристрій не опитуємо зовсім: чекаємо події.
     pub retry: Duration,
-    /// Подія Windows приходить раніше, ніж пристрій готовий відповідати: через стільки питаємо ще.
+    /// Подія Windows приходить раніше, ніж пристрій готовий відповідати: питаємо ще. `first` - перша
+    /// пауза, кожна наступна вдвічі довша, але не довша за `settle`.
+    pub first: Duration,
     pub settle: Duration,
+    /// Скільки разів ще спитати після події, якщо пристрій не відповів.
+    pub tries: u32,
 }
 
-/// Скільки разів ще спитати після події, якщо пристрій не відповів.
-const AGAIN: u32 = 3;
+impl Pace {
+    /// Кожна спроба до навушників відкриває й закриває канал Bluetooth, тож питаємо їх рідше.
+    pub fn of(kind: DeviceKind) -> Self {
+        match kind {
+            DeviceKind::Buds => Self {
+                first: Duration::from_secs(1),
+                tries: 4,
+                ..Self::default()
+            },
+            _ => Self::default(),
+        }
+    }
+
+    /// Пауза перед наступною спробою, коли їх лишилося `again`.
+    fn pause(&self, again: u32) -> Duration {
+        let past = self.tries.saturating_sub(again).min(16);
+        (self.first * (1 << past)).min(self.settle)
+    }
+}
 
 impl Default for Pace {
     fn default() -> Self {
         Self {
             ready: Duration::from_secs(300),
             retry: Duration::from_secs(120),
+            first: Duration::from_millis(250),
             settle: Duration::from_secs(4),
+            tries: 6,
         }
     }
 }
@@ -137,13 +165,34 @@ impl Worker {
         let asked = anew.clone();
         let body = move || {
             let mut state = DeviceState::new(device.id());
-            let mut again = AGAIN;
+            let mut again = pace.tries;
+            // Раз на подію: якщо далі читання не вдається, стан не блимає.
+            let mut greeted = false;
             let mut queue = VecDeque::new();
             loop {
                 if asked.swap(false, Ordering::Relaxed) {
                     device.forget();
                 }
-                let result = read(device.as_mut());
+                let greeting = if state.details.is_none() {
+                    alone(device.as_mut(), |d| d.greet())
+                } else {
+                    Ok(None)
+                };
+                let result = match greeting {
+                    Ok(first) => {
+                        if let Some(first) = first.filter(|_| !greeted) {
+                            greeted = true;
+                            let before = state.clone();
+                            state.apply(Ok(first), unix_now());
+                            state.details = None;
+                            if state != before {
+                                report(state.clone());
+                            }
+                        }
+                        read(device.as_mut())
+                    }
+                    Err(error) => Err(error),
+                };
                 let checked = Instant::now();
                 let before = state.clone();
                 state.apply(result, unix_now());
@@ -152,9 +201,10 @@ impl Worker {
                 }
                 loop {
                     let settling = state.link != Link::Ready && (again > 0 || device.unsettled());
+                    let settling = settling.then(|| pace.pause(again));
                     match wait(&inbox, &mut queue, state.link, settling, pace, checked) {
                         Wake::Stop => return,
-                        Wake::Event => again = AGAIN,
+                        Wake::Event => (again, greeted) = (pace.tries, false),
                         Wake::Time => again = again.saturating_sub(1),
                         Wake::Frame => {
                             let frame = shown
@@ -209,7 +259,7 @@ impl Worker {
                             }
                             // Після невдачі показуємо те, що пристрій має насправді.
                             done(wrote);
-                            again = AGAIN;
+                            again = pace.tries;
                         }
                     }
                     break;
@@ -298,20 +348,18 @@ fn wait(
     inbox: &Receiver<Command>,
     queue: &mut VecDeque<Command>,
     link: Link,
-    settling: bool,
+    settling: Option<Duration>,
     pace: Pace,
     checked: Instant,
 ) -> Wake {
-    let first = match link {
+    // Відлік від перевірки: інакше живі кадри чи погляди на кольори відкладали б її без кінця.
+    let until = |pause: Duration| inbox.recv_timeout(pause.saturating_sub(checked.elapsed()));
+    let first = match (link, settling) {
         _ if !queue.is_empty() => queue.pop_front().ok_or(RecvTimeoutError::Timeout),
-        _ if settling => inbox.recv_timeout(pace.settle),
-        Link::Absent => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        Link::Ready => {
-            // Відлік від перевірки: інакше живі кадри відкладали б її без кінця.
-            let left = pace.ready.saturating_sub(checked.elapsed());
-            inbox.recv_timeout(left)
-        }
-        _ => inbox.recv_timeout(pace.retry),
+        (_, Some(pause)) => until(pause),
+        (Link::Absent, _) => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        (Link::Ready, _) => until(pace.ready),
+        _ => until(pace.retry),
     };
     match first {
         Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => Wake::Stop,
@@ -366,7 +414,9 @@ mod tests {
         let pace = Pace {
             ready: LONG,
             retry: LONG,
+            first: Duration::from_millis(5),
             settle: Duration::from_millis(5),
+            tries: 3,
         };
         let _worker = Worker::spawn(Box::new(Leaving(10, reads.clone())), pace, |_| {});
         let started = Instant::now();
@@ -442,7 +492,9 @@ mod tests {
     const NEVER: Pace = Pace {
         ready: Duration::from_secs(60),
         retry: Duration::from_secs(60),
+        first: Duration::from_secs(60),
         settle: Duration::from_secs(60),
+        tries: 3,
     };
 
     #[test]
@@ -500,7 +552,9 @@ mod tests {
         let pace = Pace {
             ready: Duration::from_secs(60),
             retry: Duration::from_millis(10),
+            first: Duration::from_millis(10),
             settle: Duration::from_millis(10),
+            tries: 3,
         };
         let (_w, rx) = run(
             vec![Some(Err(ErrorCode::Asleep)), Some(Ok(reading(5)))],
@@ -514,6 +568,7 @@ mod tests {
     #[test]
     fn asks_again_after_an_early_event() {
         let pace = Pace {
+            first: Duration::from_millis(10),
             settle: Duration::from_millis(10),
             ..NEVER
         };
@@ -521,6 +576,105 @@ mod tests {
         let (_w, rx) = run(vec![absent(), absent(), Some(Ok(reading(5)))], pace);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Absent);
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Ready);
+    }
+
+    /// Перші спроби часті, щоб пристрій з'явився одразу, а разом вони чекають майже стільки, як раніше.
+    #[test]
+    fn first_attempts_come_quickly() {
+        let pauses = |kind| {
+            let pace = Pace::of(kind);
+            let all = (0..=pace.tries).rev().map(|n| pace.pause(n).as_millis());
+            all.collect::<Vec<_>>()
+        };
+        let quick = [250, 500, 1000, 2000, 4000, 4000, 4000];
+        assert_eq!(pauses(DeviceKind::Mouse), quick);
+        assert_eq!(pauses(DeviceKind::Buds), [1000, 2000, 4000, 4000, 4000]);
+    }
+
+    /// Вітається зарядом 7, а повне читання чекає, що скаже тест.
+    struct Slow(
+        Receiver<Result<Reading, ErrorCode>>,
+        Result<u8, ErrorCode>,
+        Arc<Mutex<Vec<&'static str>>>,
+    );
+    impl Device for Slow {
+        fn id(&self) -> DeviceId {
+            DeviceId::DEATHADDER
+        }
+        fn greet(&mut self) -> Result<Option<Reading>, ErrorCode> {
+            self.2.lock().unwrap().push("greet");
+            self.1.map(|percent| Some(reading(percent)))
+        }
+        fn read(&mut self) -> Result<Reading, ErrorCode> {
+            let result = self.0.recv_timeout(LONG).unwrap_or(Err(ErrorCode::Timeout));
+            self.2.lock().unwrap().push("read");
+            result
+        }
+        fn write(&mut self, _: &Change) -> Result<Written, ErrorCode> {
+            self.2.lock().unwrap().push("write");
+            Err(ErrorCode::Refused)
+        }
+    }
+
+    #[test]
+    fn a_new_device_shows_before_the_long_read_ends() {
+        let (go, wait) = channel();
+        let (tx, rx) = channel();
+        let done = Arc::new(Mutex::new(vec![]));
+        let slow = Slow(wait, Ok(7), done.clone());
+        let w = Worker::spawn(Box::new(slow), NEVER, move |s| {
+            let _ = tx.send(s);
+        });
+        let next = || {
+            let s = rx.recv_timeout(LONG).unwrap();
+            (s.link, s.battery[0].percent, s.details.is_some())
+        };
+        assert_eq!(next(), (Link::Ready, 7, false));
+        // Зміна, поставлена до кінця читання, чекає на нього.
+        let (told, heard) = channel();
+        w.change(Change::Polling { hz: 500 }, None, None, move |r| {
+            let _ = told.send(r);
+        });
+        go.send(Ok(reading(8))).unwrap();
+        assert_eq!(next(), (Link::Ready, 8, true));
+        assert_eq!(heard.recv_timeout(LONG), Ok(Err(ErrorCode::Refused)));
+        // Після невдалої зміни пристрій перечитується вже без привітання.
+        go.send(Ok(reading(9))).unwrap();
+        assert_eq!(next(), (Link::Ready, 9, true));
+        assert_eq!(*done.lock().unwrap(), ["greet", "read", "write", "read"]);
+    }
+
+    /// Не привітався - довгого читання немає. Привітався, але не читається - стан не блимає.
+    #[test]
+    fn a_failed_greeting_or_read_is_shown_once() {
+        let pace = Pace {
+            first: Duration::from_millis(5),
+            settle: Duration::from_millis(5),
+            ..NEVER
+        };
+        for (greeting, links) in [
+            (Err(ErrorCode::Asleep), vec![Link::Asleep]),
+            (Ok(7), vec![Link::Ready, Link::Asleep]),
+        ] {
+            let (go, wait) = channel();
+            let (tx, rx) = channel();
+            let done = Arc::new(Mutex::new(vec![]));
+            (0..9).for_each(|_| go.send(Err(ErrorCode::Asleep)).unwrap());
+            let slow = Slow(wait, greeting, done.clone());
+            let w = Worker::spawn(Box::new(slow), pace, move |s| {
+                let _ = tx.send(s.link);
+            });
+            let start = Instant::now();
+            let asked = |what| done.lock().unwrap().iter().filter(|d| **d == what).count();
+            let last = if greeting.is_ok() { "read" } else { "greet" };
+            while asked(last) < 4 && start.elapsed() < LONG {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(w);
+            assert_eq!(asked("greet"), 4);
+            assert_eq!(asked("read"), if greeting.is_ok() { 4 } else { 0 });
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), links);
+        }
     }
 
     /// Кадри не перечитують пристрій, не стають у чергу один за одним і рахують невдачі поспіль.

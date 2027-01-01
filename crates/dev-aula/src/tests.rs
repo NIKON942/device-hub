@@ -1534,6 +1534,32 @@ fn a_reread_does_not_keep_macros_replaced_by_a_foreign_table() {
 }
 
 #[test]
+fn a_planned_check_does_not_stop_the_live_light() {
+    let mut b = bench_at("planned-live", Pace::TIMED);
+    lock(&b.memory).no_macros = true;
+    assert_eq!(b.details().macros, None);
+    lock(&b.memory).no_macros = false;
+    assert_eq!(b.keyboard.live(&crate::live::dark()), Ok(true));
+    assert_eq!(b.details().macros, None);
+    std::thread::sleep(std::time::Duration::from_millis(130));
+    assert!(b.details().macros.is_some());
+}
+
+#[test]
+fn a_replugged_keyboard_is_read_even_right_after_live_light() {
+    let mut b = strict("replug-live");
+    b.keyboard.write(&effect(7, false)).unwrap();
+    b.details();
+    assert_eq!(b.keyboard.live(&crate::live::dark()), Ok(true));
+    b.handle.set(Scenario::Absent);
+    assert!(b.keyboard.read().is_err());
+    let light = Write::Light as u8;
+    lock(&b.memory).flash.get_mut(&light).unwrap()[0] = 9;
+    b.handle.set(Scenario::Ready);
+    assert_eq!(b.details().effect.unwrap().mode, 9);
+}
+
+#[test]
 fn a_refresh_does_not_stop_the_live_light() {
     let mut b = strict("forget-live");
     assert_eq!(b.keyboard.live(&crate::live::dark()), Ok(true));

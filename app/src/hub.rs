@@ -358,7 +358,7 @@ impl Hub {
                 hub.received(state);
             }
         };
-        Some(Worker::spawn(device, Pace::default(), report))
+        Some(Worker::spawn(device, Pace::of(id.kind), report))
     }
 
     /// Чи записується зараз картинка: обривати її не варто.
@@ -461,6 +461,22 @@ impl Hub {
     /// Перечитати всі пристрої: подія Windows, вихід зі сну.
     pub fn refresh(self: &Arc<Self>) {
         self.ask_all(Worker::refresh);
+    }
+
+    /// Щось під'єднали: питаємо лише ті пристрої, яких ще немає на зв'язку. Про навушники скаже
+    /// Bluetooth.
+    pub fn greet(&self) {
+        let away: Vec<DeviceId> = {
+            let inner = self.inner();
+            let states = inner.devices.iter();
+            states
+                .filter(|(id, s)| s.link != Link::Ready && id.kind != DeviceKind::Buds)
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        for worker in away.into_iter().filter_map(|id| self.worker(id)) {
+            worker.refresh();
+        }
     }
 
     /// Власник натиснув "Оновити": пам'ять клавіатури теж читаємо наново.
@@ -1133,6 +1149,12 @@ mod tests {
         s.devices.iter().find(|d| d.device == device).unwrap().link
     }
 
+    /// Прочитано цілком: мишу видно ще до того, як відомі її налаштування.
+    fn known(s: &Snapshot, device: DeviceId) -> bool {
+        let d = s.devices.iter().find(|d| d.device == device).unwrap();
+        d.link == Link::Ready && d.details.is_some()
+    }
+
     #[test]
     fn the_wheel_waits_for_the_owner_and_the_keyboard() {
         const KEYBOARD: DeviceId = DeviceId::S75;
@@ -1358,9 +1380,7 @@ mod tests {
     #[test]
     fn low_battery_is_reported_once_and_can_be_switched_off() {
         let (hub, rx) = hub("low", "mouse:low");
-        wait(&hub, "mouse", |s| {
-            link(s, DeviceId::DEATHADDER) == Link::Ready
-        });
+        wait(&hub, "mouse", |s| known(s, DeviceId::DEATHADDER));
         for _ in 0..3 {
             hub.refresh();
             std::thread::sleep(Duration::from_millis(30));
@@ -1372,9 +1392,7 @@ mod tests {
         hub.patch(json!({"lowBattery": false}).as_object().unwrap().clone())
             .unwrap();
         hub.set_scenario(DeviceId::DEATHADDER, Scenario::Low);
-        wait(&hub, "mouse", |s| {
-            link(s, DeviceId::DEATHADDER) == Link::Ready
-        });
+        wait(&hub, "mouse", |s| known(s, DeviceId::DEATHADDER));
         assert_eq!(
             rx.try_iter().filter(|e| matches!(e, Event::Low(_))).count(),
             0
@@ -1440,7 +1458,7 @@ mod tests {
     #[test]
     fn the_first_write_of_each_kind_needs_a_yes() {
         let (hub, _rx) = hub("consent", "mouse");
-        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        wait(&hub, "mouse", |s| known(s, MOUSE));
         assert_eq!(hub.apply(MOUSE, HZ, false), Err(CONSENT));
         assert_eq!(write_state(&hub.snapshot(), MOUSE), None);
         hub.apply(MOUSE, HZ, true).unwrap();
@@ -1528,10 +1546,21 @@ mod tests {
         assert_eq!(s.settings.consents[&KEYBOARD].main, [WriteKind::KeyboardFn]);
     }
 
+    /// Мишу вже видно, а її налаштувань ще не прочитано: писати нема з чим звіряти.
+    #[test]
+    fn nothing_is_written_before_the_settings_are_read() {
+        let (hub, _rx) = hub("early", "mouse");
+        wait(&hub, "mouse", |s| known(s, MOUSE));
+        hub.inner().devices.get_mut(&MOUSE).unwrap().details = None;
+        let result = hub.apply(MOUSE, HZ, true);
+        assert_eq!(result, Err(ErrorCode::NotFound.code()));
+        assert_eq!(write_state(&hub.snapshot(), MOUSE), None);
+    }
+
     #[test]
     fn a_failed_write_gives_no_consent_and_says_why() {
         let (hub, _rx) = hub("failed", "mouse:refusing");
-        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        wait(&hub, "mouse", |s| known(s, MOUSE));
         hub.apply(MOUSE, HZ, true).unwrap();
         let s = wait(&hub, "failed", |s| {
             write_state(s, MOUSE) == Some(WriteState::Failed)
@@ -1545,7 +1574,7 @@ mod tests {
     #[test]
     fn the_mute_button_is_not_the_first_to_change_and_originals_return() {
         let (hub, _rx) = hub("buttons", "mouse");
-        let before = wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        let before = wait(&hub, "mouse", |s| known(s, MOUSE));
         let off = |button| Change::Button {
             button,
             action: ButtonAction::Click {
@@ -1578,7 +1607,7 @@ mod tests {
     #[test]
     fn a_change_that_wrote_nothing_does_not_unlock_the_mute_button() {
         let (hub, _rx) = hub("same", "mouse");
-        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        wait(&hub, "mouse", |s| known(s, MOUSE));
         let back = Change::Button {
             button: MouseButton::Back,
             action: ButtonAction::Click {
@@ -1602,7 +1631,7 @@ mod tests {
     #[test]
     fn nothing_is_written_when_the_original_cannot_be_kept() {
         let (hub, _rx) = hub("not-saved", "mouse");
-        wait(&hub, "mouse", |s| link(s, MOUSE) == Link::Ready);
+        wait(&hub, "mouse", |s| known(s, MOUSE));
         std::fs::write(hub.store.folder().join(ORIGINAL), "{ oops").unwrap();
         assert_eq!(hub.apply(MOUSE, HZ, true), Err(NOT_SAVED));
         assert_eq!(hub.apply(DeviceId::ENCO, Change::Connect, false), Ok(()));

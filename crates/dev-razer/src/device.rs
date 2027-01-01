@@ -290,6 +290,24 @@ impl Device for Mouse {
         }
     }
 
+    /// Повне читання - понад десяток запитів, тож спершу питаємо лише заряд.
+    fn greet(&mut self) -> Result<Option<Reading>, ErrorCode> {
+        // Після невдачі повного читання не буде, а старі дані не для запису.
+        self.last = None;
+        let charge = self
+            .port
+            .open()
+            .and_then(|mut link| self.ask(link.as_mut(), Query::Battery)?.battery_percent());
+        match charge {
+            Ok(percent) => Ok(Some(over_dongle(percent, None, MouseDetails::default()))),
+            Err(e @ (ErrorCode::NotFound | ErrorCode::Asleep)) => {
+                let nearby = self.port.bluetooth().map(over_bluetooth);
+                nearby.map(Some).ok_or(e)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
         if self.last.is_none() && self.read()?.connection == Connection::Bluetooth {
             return Err(ErrorCode::OverBluetooth);
@@ -310,6 +328,23 @@ const MODEL: &str = "DeathAdder V2 X HyperSpeed";
 
 fn id() -> String {
     format!("{:04X}:{:04X}", crate::VID, crate::PID)
+}
+
+fn over_dongle(percent: Option<u8>, firmware: Option<String>, details: MouseDetails) -> Reading {
+    // Батарейка змінна: "заряджається" миша не повідомляє.
+    let cell = |percent| Cell {
+        part: Part::Single,
+        percent,
+        charging: None,
+    };
+    Reading {
+        connection: Connection::Dongle,
+        model: MODEL.into(),
+        id: id(),
+        firmware,
+        battery: percent.map(cell).into_iter().collect(),
+        details: Details::Mouse(details),
+    }
 }
 
 /// Налаштувань через Bluetooth миша не віддає: немає джерела, де це працювало б із цією моделлю.
@@ -354,22 +389,7 @@ impl Mouse {
             buttons: self.buttons(link)?,
         };
         self.last = Some(details.clone());
-        Ok(Reading {
-            connection: Connection::Dongle,
-            model: MODEL.into(),
-            id: id(),
-            firmware,
-            // Батарейка змінна: "заряджається" миша не повідомляє.
-            battery: percent
-                .map(|percent| Cell {
-                    part: Part::Single,
-                    percent,
-                    charging: None,
-                })
-                .into_iter()
-                .collect(),
-            details: Details::Mouse(details),
-        })
+        Ok(over_dongle(percent, firmware, details))
     }
 }
 
@@ -392,7 +412,9 @@ mod tests {
         let journal = Journal::default();
         let handle = SimHandle::new(Scenario::Bluetooth);
         let mut mouse = crate::mouse(journal.clone(), Some(handle));
+        let first = mouse.greet().unwrap().unwrap();
         let r = mouse.read().unwrap();
+        assert_eq!(first, r);
         assert_eq!(
             (r.connection, r.battery[0].percent),
             (Connection::Bluetooth, 64)
@@ -425,6 +447,23 @@ mod tests {
         // Верхню кнопку з кодом 60 ця миша не має.
         assert_eq!(mouse.buttons.len(), 7);
         assert_eq!(journal.counts(), (16, 0));
+    }
+
+    #[test]
+    fn greets_with_one_request_and_forgets_old_data() {
+        let journal = Journal::default();
+        let handle = SimHandle::new(Scenario::Ready);
+        let mut mouse = Mouse::new(
+            Box::new(crate::sim::SimPort::new(handle)),
+            journal.clone(),
+            Duration::ZERO,
+        );
+        mouse.read().unwrap();
+        let before = journal.counts().0;
+        let first = mouse.greet().unwrap().unwrap();
+        assert_eq!((first.battery[0].percent, first.firmware), (64, None));
+        assert_eq!(journal.counts(), (before + 1, 0));
+        assert!(mouse.last.is_none());
     }
 
     #[test]

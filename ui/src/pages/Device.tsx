@@ -64,6 +64,7 @@ function Content({ device, tab, snapshot, set, pick }: { device: Device; tab: Ta
   if (tab === "wheel") return <WheelTab snapshot={snapshot} set={set} />;
   // Через Bluetooth миша не віддає жодного налаштування.
   if (d?.type === "mouse" && device.connection === "bluetooth") return <Note>{t("error.overBluetooth")}</Note>;
+  if (device.kind === "mouse" && device.link === "ready" && !d) return <Note>{t("read.settings")}</Note>;
   if (device.kind === "buds" && !d) return <ConnectRow device={device} snapshot={snapshot} first />;
   return (
     // Старі дані сонного пристрою видно, але змінити їх не можна.

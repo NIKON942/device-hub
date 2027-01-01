@@ -1119,6 +1119,10 @@ impl Keyboard {
             self.shown = colors;
             seen = true;
         }
+        // Планова перевірка кадрів не спиняє. Після під'єднання пам'ять потрібна однаково.
+        if lit && self.fresh {
+            return;
+        }
         if self.fresh && self.copy.now.options_raw.is_none() && self.option_tries > 0 {
             self.option_tries -= 1;
             if let Ok(now) = self.recall(&[WriteKind::KeyboardOptions]) {

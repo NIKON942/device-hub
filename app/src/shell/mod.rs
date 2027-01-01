@@ -58,6 +58,9 @@ const LOST: u32 = WM_APP + 5;
 const REFRESH: usize = 1;
 /// Повноекранна програма ще міняє розмір, коли приходить подія.
 const SETTLE: usize = 2;
+/// Пристроїв, яких ще немає, довго не чекаємо: раптом під'єднали саме їх. Решту перечитує `REFRESH`.
+const ARRIVAL: usize = 3;
+const ARRIVAL_PAUSE: u32 = 300;
 const DEVICE_PAUSE: u32 = 2000;
 /// Після сну USB і Bluetooth оживають не одразу.
 const WAKE_PAUSE: u32 = 5000;
@@ -832,14 +835,19 @@ impl Shell {
             WM_TIMER => {
                 // SAFETY: таймер наш і разовий.
                 let _ = unsafe { KillTimer(Some(self.block), wp.0) };
-                if wp.0 == REFRESH {
-                    self.hub.refresh()
-                } else {
-                    self.arm_wheel();
-                    self.dock()
+                match wp.0 {
+                    REFRESH => self.hub.refresh(),
+                    ARRIVAL => self.hub.greet(),
+                    _ => {
+                        self.arm_wheel();
+                        self.dock()
+                    }
                 }
             }
-            WM_DEVICECHANGE if wp.0 == DBT_DEVNODES_CHANGED => self.after(REFRESH, DEVICE_PAUSE),
+            WM_DEVICECHANGE if wp.0 == DBT_DEVNODES_CHANGED => {
+                self.after(ARRIVAL, ARRIVAL_PAUSE);
+                self.after(REFRESH, DEVICE_PAUSE)
+            }
             WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC as usize => {
                 // Windows мовчки знімає перехоплення, яке колись не встигло відповісти.
                 self.wheel.take();
