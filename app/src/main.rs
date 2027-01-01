@@ -27,7 +27,7 @@ fn snapshot(hub: Hubs) -> Snapshot {
 
 #[tauri::command]
 fn refresh(hub: Hubs) {
-    hub.refresh();
+    hub.reread();
 }
 
 /// Помилки - коди з ключами `error.<код>`.

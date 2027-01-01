@@ -7,7 +7,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -25,6 +25,8 @@ pub trait Device: Send {
     fn live(&mut self, _frame: &Frame) -> Result<bool, ErrorCode> {
         Err(ErrorCode::NotSupported)
     }
+    /// Наступне читання має піти до самого пристрою, навіть якщо щось уже відомо.
+    fn forget(&mut self) {}
     /// Кольори, якими клавіші світять цієї миті. Лише читання.
     fn glance(&mut self) -> Result<Vec<KeyColor>, ErrorCode> {
         Err(ErrorCode::NotSupported)
@@ -110,6 +112,8 @@ struct Live {
 
 pub struct Worker {
     live: Arc<Live>,
+    /// Власник просить прочитати все наново.
+    anew: Arc<AtomicBool>,
     commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
 }
@@ -124,11 +128,16 @@ impl Worker {
         let (commands, inbox) = channel();
         let live = Arc::new(Live::default());
         let shown = live.clone();
+        let anew = Arc::new(AtomicBool::new(false));
+        let asked = anew.clone();
         let body = move || {
             let mut state = DeviceState::new(device.id());
             let mut again = AGAIN;
             let mut queue = VecDeque::new();
             loop {
+                if asked.swap(false, Ordering::Relaxed) {
+                    device.forget();
+                }
                 let result = read(device.as_mut());
                 let checked = Instant::now();
                 let before = state.clone();
@@ -205,6 +214,7 @@ impl Worker {
         let thread = std::thread::spawn(body);
         Self {
             live,
+            anew,
             commands,
             thread: Some(thread),
         }
@@ -213,6 +223,12 @@ impl Worker {
     /// Перечитати зараз. Кілька прохань підряд дають одне читання.
     pub fn refresh(&self) {
         let _ = self.commands.send(Command::Refresh);
+    }
+
+    /// Те саме, але пристрій віддає все, а не лише те, що могло змінитися саме.
+    pub fn reread(&self) {
+        self.anew.store(true, Ordering::Relaxed);
+        self.refresh();
     }
 
     /// Нова спроба: старі невдачі вже не рахуються.
@@ -407,6 +423,39 @@ mod tests {
         assert_eq!(rx.recv_timeout(LONG).unwrap().link, Link::Absent);
         w.refresh();
         assert_eq!(rx.recv_timeout(LONG).unwrap().battery[0].percent, 60);
+    }
+
+    /// Рахує прохання забути відоме.
+    struct Counter(Arc<AtomicU32>, u8);
+
+    impl Device for Counter {
+        fn id(&self) -> DeviceId {
+            DeviceId::S75
+        }
+        fn read(&mut self) -> Result<Reading, ErrorCode> {
+            // Однаковий стан двічі не повідомляють.
+            self.1 += 1;
+            Ok(reading(self.1))
+        }
+        fn forget(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn only_the_owner_makes_a_device_forget() {
+        let (tx, rx) = channel();
+        let times = Arc::new(AtomicU32::new(0));
+        let w = Worker::spawn(Box::new(Counter(times.clone(), 0)), NEVER, move |s| {
+            let _ = tx.send(s);
+        });
+        rx.recv_timeout(LONG).unwrap();
+        w.refresh();
+        rx.recv_timeout(LONG).unwrap();
+        assert_eq!(times.load(Ordering::Relaxed), 0);
+        w.reread();
+        rx.recv_timeout(LONG).unwrap();
+        assert_eq!(times.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Device, Snapshot } from "../api";
 import { useChanges } from "../changes";
-import { Battery, DeviceState, Note, Tabs, Value } from "../components/controls";
+import { Battery, DeviceState, Note, Refresh, Tabs, Value } from "../components/controls";
 import { HUNTSMAN, KeyboardPicture } from "../components/KeyboardPicture";
 import { errorKey, type Key, useText } from "../i18n";
 import { BudsLink, BudsSound, ConnectRow, type Setter } from "./Buds";
@@ -96,6 +96,7 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
         <span className="right">
           <Battery device={device} low={low} />
         </span>
+        <Refresh devices={[device]} refresh={refresh} />
       </div>
       {tabs.length > 1 && <Tabs value={tab} options={tabs.map((value) => ({ value, label: t(`tab.${value}`) }))} onChange={(v) => setTab(v)} />}
       {!isTested(device.device) && <Note>{t("untested.text")}</Note>}
@@ -132,9 +133,6 @@ export function DevicePage(p: { device: Device; snapshot: Snapshot; refresh(): v
             {t(snapshot.ringing ? "buds.stopFind" : "buds.find")}
           </button>
         )}
-        <button className="key" onClick={refresh}>
-          {t("action.refresh")}
-        </button>
       </div>
     </>
   );

@@ -138,12 +138,14 @@ pub struct Keyboard {
     seen: bool,
     copy: Copy,
     pace: Pace,
-    /// Кольори, прочитані після під'єднання кабелю.
+    /// Кольори, прочитані після під'єднання кабелю або на прохання власника.
     shown: Vec<KeyColor>,
     /// Тоді ж підсвітка була не такою, як записано.
     elsewhere: bool,
     /// Пам'ять прочитано після під'єднання кабелю.
     fresh: bool,
+    /// Власник просить прочитати наново те, що вже відомо.
+    again: bool,
     /// Скільки разів після під'єднання ще спробувати прочитати макроси.
     macro_tries: u8,
     /// Те саме для параметрів.
@@ -193,6 +195,7 @@ impl Keyboard {
             shown: vec![],
             elsewhere: false,
             fresh: false,
+            again: false,
             macro_tries: 0,
             option_tries: 0,
             quiet: false,
@@ -224,6 +227,7 @@ impl Keyboard {
         self.shown.clear();
         self.elsewhere = false;
         self.fresh = false;
+        self.again = false;
     }
 
     /// Для діагностики: Device Hub може працювати поруч, а черга команд діє лише всередині однієї
@@ -688,6 +692,7 @@ impl Keyboard {
             _ => {}
         }
         self.fresh &= read.is_some();
+        self.again |= read.is_none();
         // Разом зі збереженим ефектом клавіші тепер показують саме його.
         self.elsewhere &= back.is_none();
         self.copy.learn(now);
@@ -1011,7 +1016,7 @@ impl Keyboard {
         // Копія могла застаріти, а зупинитися посередині гірше, ніж не починати. Тому все, що
         // зникне, перечитуємо до першого запису.
         let before = self.copy.now.clone();
-        let now = self.recall_all()?;
+        let now = self.recall_all(false)?;
         let stale = Change::ResetKeyboard
             .is_stale(&Details::Keyboard(before), &Details::Keyboard(now.clone()));
         self.copy.learn(now.clone());
@@ -1050,7 +1055,9 @@ impl Keyboard {
         Ok(same)
     }
 
-    fn recall_all(&self) -> Result<KeyboardDetails, ErrorCode> {
+    /// `keep` - те, чого клавіатура цього разу не віддала, лишити як було. Прочитане, але не
+    /// розібране, не лишаємо: там уже щось інше.
+    fn recall_all(&self, keep: bool) -> Result<KeyboardDetails, ErrorCode> {
         let mut now = self.recall(&[
             WriteKind::KeyboardPaint,
             WriteKind::KeyboardBase,
@@ -1058,13 +1065,16 @@ impl Keyboard {
         ])?;
         now.recalled = true;
         // Без макросів решта так само корисна: не прочиталися - лише їх і не можна записати.
-        now.macros = self
-            .recall(&[WriteKind::KeyboardMacros])
-            .ok()
-            .and_then(|with| with.macros);
-        let options = self.recall(&[WriteKind::KeyboardOptions]).ok();
+        let part = |kind| match self.recall(&[kind]) {
+            Err(_) if keep => self
+                .recall(&[kind])
+                .ok()
+                .or_else(|| Some(self.copy.now.clone())),
+            other => other.ok(),
+        };
+        now.macros = part(WriteKind::KeyboardMacros).and_then(|with| with.macros);
         (now.options, now.options_raw) =
-            options.map_or((None, None), |o| (o.options, o.options_raw));
+            part(WriteKind::KeyboardOptions).map_or((None, None), |o| (o.options, o.options_raw));
         Ok(now)
     }
 
@@ -1079,8 +1089,13 @@ impl Keyboard {
         // Одразу після живого кадру там він, а не збережене.
         let lit = self.lit.is_some_and(|at| at.elapsed() < self.pace.lit);
         // Доки не вдасться, а потім уже ні: це вигляд до запису, а не живий.
-        if self.shown.is_empty() && !lit {
-            self.shown = self.read_colors().unwrap_or_default();
+        let mut seen = false;
+        if (self.shown.is_empty() || self.again)
+            && !lit
+            && let Ok(colors) = self.read_colors()
+        {
+            self.shown = colors;
+            seen = true;
         }
         if self.fresh && self.copy.now.options_raw.is_none() && self.option_tries > 0 {
             self.option_tries -= 1;
@@ -1098,12 +1113,15 @@ impl Keyboard {
         }
         if !self.fresh {
             // Перше відкриття каналу інколи не вдається, хоча друге працює.
-            let read = match self.recall_all() {
-                Err(ErrorCode::Io) => self.recall_all(),
+            let read = match self.recall_all(self.again) {
+                Err(ErrorCode::Io) => self.recall_all(self.again),
                 other => other,
             };
             if let Ok(now) = read {
-                self.elsewhere = is_elsewhere(&self.shown, &now);
+                if seen || !self.again {
+                    self.elsewhere = is_elsewhere(&self.shown, &now);
+                }
+                self.again = false;
                 self.copy.learn(now);
                 self.fresh = true;
                 // Перша спроба вже була.
@@ -1119,7 +1137,8 @@ impl Keyboard {
         sleep(self.pace.settle);
         let read = (0..TRIES).find_map(|_| self.recall(&[kind]).ok());
         let Some(mut now) = read else {
-            self.fresh = false;
+            // Кольори зняті ще до запису: з новою пам'яттю їх не порівнюємо.
+            (self.fresh, self.again) = (false, true);
             self.copy.learn(wanted.clone());
             return Err(ErrorCode::Unconfirmed);
         };
@@ -1400,6 +1419,16 @@ impl Device for Keyboard {
         self.show_frame(frame, false)
     }
 
+    /// Підсвітку могли змінити на самій клавіатурі, а пам'ять - інша програма.
+    /// Під час живої підсвітки ні: читання на кілька секунд спинило б її кадри.
+    fn forget(&mut self) {
+        let lit = self.lit.is_some_and(|at| at.elapsed() < self.pace.lit);
+        if self.fresh && !lit {
+            self.fresh = false;
+            self.again = true;
+        }
+    }
+
     fn glance(&mut self) -> Result<Vec<KeyColor>, ErrorCode> {
         self.glance_at()
     }
@@ -1526,7 +1555,7 @@ impl Keyboard {
                     _ => self.recall(&[kind])?,
                 }
             } else {
-                self.recall_all()?
+                self.recall_all(false)?
             };
             let stale = change.is_stale(
                 &Details::Keyboard(before.clone()),

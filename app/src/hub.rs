@@ -458,13 +458,22 @@ impl Hub {
         self.inner().settings.clone()
     }
 
-    /// Перечитати всі пристрої: подія Windows, прохання власника, вихід зі сну.
+    /// Перечитати всі пристрої: подія Windows, вихід зі сну.
     pub fn refresh(self: &Arc<Self>) {
+        self.ask_all(Worker::refresh);
+    }
+
+    /// Власник натиснув "Оновити": пам'ять клавіатури теж читаємо наново.
+    pub fn reread(self: &Arc<Self>) {
+        self.ask_all(Worker::reread);
+    }
+
+    fn ask_all(self: &Arc<Self>, ask: fn(&Worker)) {
         self.check_conflicts();
         // Спершу копія: потік пристрою може саме чекати на цей замок.
         let workers: Vec<_> = self.workers().values().cloned().collect();
         for worker in workers {
-            worker.refresh();
+            ask(&worker);
         }
         self.scan();
     }

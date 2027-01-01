@@ -764,7 +764,7 @@ impl Shell {
         }
         self.close_popup();
         match action {
-            Action::Refresh => self.hub.refresh(),
+            Action::Refresh => self.hub.reread(),
             Action::Quit => {
                 // Процес може скінчитися одразу, а натиснуті макросом клавіші треба відпустити.
                 self.leaving.set(true);

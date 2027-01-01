@@ -1,6 +1,6 @@
 import type { ChromaDetails, Device, DeviceId, KeyboardDetails, Snapshot } from "../api";
 import { ChangesOf, type Send } from "../changes";
-import { Battery, DeviceState, Value } from "../components/controls";
+import { Battery, DeviceState, Refresh, Value } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { EFFECTS } from "../effects";
 import { errorKey, type Key, useText } from "../i18n";
@@ -40,10 +40,10 @@ function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
   );
 }
 
-export function Devices({ snapshot, open, send }: { snapshot: Snapshot; open(page: DeviceId): void; send: Send }) {
+export function Devices({ snapshot, open, send, refresh }: { snapshot: Snapshot; open(page: DeviceId): void; send: Send; refresh(): void }) {
   const { t } = useText();
   const low = snapshot.settings.lowThresholds[0] ?? 0;
-  return snapshot.devices.map((d) => {
+  const groups = snapshot.devices.map((d) => {
     const name = d.model ?? modelOf(d.device)?.name ?? t(`device.${d.kind}`);
     const about = d.connection ? `${t(`device.${d.kind}`)}, ${t(`connection.${d.connection}`)}` : t(`device.${d.kind}`);
     return (
@@ -67,4 +67,14 @@ export function Devices({ snapshot, open, send }: { snapshot: Snapshot; open(pag
       </section>
     );
   });
+  return (
+    <>
+      <div className="head">
+        <h1>{t("nav.devices")}</h1>
+        <span className="right" />
+        <Refresh devices={snapshot.devices} refresh={refresh} />
+      </div>
+      {groups}
+    </>
+  );
 }

@@ -1492,6 +1492,63 @@ fn a_refused_side_light_changes_nothing() {
 }
 
 #[test]
+fn a_refresh_by_the_owner_reads_the_memory_again() {
+    let mut b = bench("forget");
+    b.keyboard.write(&effect(7, false)).unwrap();
+    b.details();
+    // Ефект замінила інша програма, кабелю не від'єднували.
+    let mut light = lock(&b.memory).flash[&0x13].clone();
+    light[0] = 9;
+    lock(&b.memory).flash.insert(0x13, light);
+    assert_eq!(b.details().effect.unwrap().mode, 7);
+    let writes = b.flash_writes();
+    b.keyboard.forget();
+    assert_eq!(b.details().effect.unwrap().mode, 9);
+    assert_eq!(b.flash_writes(), writes);
+}
+
+#[test]
+fn a_partly_failed_reread_keeps_what_was_known() {
+    let mut b = bench("forget-partly");
+    let known = b.details();
+    assert!(known.macros.is_some());
+    lock(&b.memory).no_macros = true;
+    b.keyboard.forget();
+    let now = b.details();
+    assert_eq!(now.macros, known.macros);
+    assert_eq!(now.options_raw, known.options_raw);
+}
+
+#[test]
+fn a_reread_does_not_keep_macros_replaced_by_a_foreign_table() {
+    let mut b = bench("forget-foreign");
+    b.keyboard.write(&macros(&[makro("", tap(6), 1)])).unwrap();
+    assert!(b.details().macros.is_some());
+    let mut memory = lock(&b.memory);
+    let table = memory.flash.get_mut(&(Write::Macros as u8)).unwrap();
+    table.fill(0x5A);
+    drop(memory);
+    b.keyboard.forget();
+    assert_eq!(b.details().macros, None);
+}
+
+#[test]
+fn a_refresh_does_not_stop_the_live_light() {
+    let mut b = strict("forget-live");
+    assert_eq!(b.keyboard.live(&crate::live::dark()), Ok(true));
+    let light = Write::Light as u8;
+    b.keyboard.write(&effect(7, false)).unwrap();
+    b.details();
+    lock(&b.memory).flash.get_mut(&light).unwrap()[0] = 9;
+    assert_eq!(b.keyboard.live(&crate::live::dark()), Ok(true));
+    b.keyboard.forget();
+    assert_eq!(b.details().effect.unwrap().mode, 7);
+    std::thread::sleep(std::time::Duration::from_millis(130));
+    b.keyboard.forget();
+    assert_eq!(b.details().effect.unwrap().mode, 9);
+}
+
+#[test]
 fn a_glance_only_reads_and_never_asks_between_live_frames() {
     let mut b = bench("glance");
     assert_eq!(b.keyboard.glance(), Err(ErrorCode::OnlyCable));

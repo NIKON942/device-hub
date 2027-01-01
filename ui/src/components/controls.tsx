@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import type { Cell, Device, Link, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
 import { css, fromCss, type Rgb } from "../effects";
@@ -221,6 +221,37 @@ export function LinkState({ link }: { link: Link }) {
       {icon && <Icon name={icon} size={14} />}
       {t(`link.${link}`)}
     </span>
+  );
+}
+
+/** Якщо відповіді так і не буде, клавіша не має лишитися вимкненою. */
+const PATIENCE = 10_000;
+
+/** Просить прочитати пристрої наново й каже, доки відповіді ще немає. */
+export function Refresh({ devices, refresh }: { devices: Device[]; refresh(): void }) {
+  const { t, time } = useText();
+  const read = Math.max(0, ...devices.map((d) => d.readAt ?? 0));
+  const [asked, setAsked] = useState<number>();
+  // Чекаємо кожного: пам'ять клавіатури читається довше, ніж відповідає миша.
+  const busy = asked !== undefined && devices.some((d) => d.link === "ready" && (d.readAt ?? 0) < asked);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => setAsked(undefined), PATIENCE);
+    return () => clearTimeout(timer);
+  }, [busy]);
+  return (
+    <button
+      className="key"
+      disabled={busy}
+      title={read ? t("read.at", { time: time(read) }) : undefined}
+      onClick={() => {
+        // Час читання - у цілих секундах.
+        setAsked(Math.floor(Date.now() / 1000));
+        refresh();
+      }}
+    >
+      {t(busy ? "action.refreshing" : "action.refresh")}
+    </button>
   );
 }
 

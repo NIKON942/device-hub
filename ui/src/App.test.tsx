@@ -66,6 +66,30 @@ test("п'ять пристроїв: клавіатури звуться моде
   }
 });
 
+test("оновити стан можна з кожної сторінки й вкладки", async () => {
+  const api = demo();
+  const refresh = vi.spyOn(api, "refresh");
+  await start(api);
+  // Останнє читання було давно.
+  const later = Date.now() + 60_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+  const press = () => {
+    const before = refresh.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: uk["action.refresh"] }));
+    expect(refresh).toHaveBeenCalledTimes(before + 1);
+    expect(screen.getByRole("button", { name: uk["action.refreshing"] }).matches(":disabled")).toBe(true);
+  };
+  press();
+  go(uk["device.keyboard"]);
+  press();
+  await screen.findByRole("button", { name: uk["action.refresh"] }, { timeout: 4000 });
+  for (const name of ["tab.paint", "tab.screen", "tab.wheel", "tab.about"] as const) {
+    tab(uk[name]);
+    expect(screen.getAllByRole("button", { name: uk["action.refresh"] })).toHaveLength(1);
+  }
+  clock.mockRestore();
+});
+
 test("K235: лише читання, без заряду так і сказано", async () => {
   const api = demo({ sim: scenarios(FIVE) });
   const { devices, ...rest } = await api.snapshot();
@@ -345,10 +369,10 @@ test("стара відповідь не затирає новішу", async () 
   );
   changed();
   waiting[1]!({ ...first, settings: { ...first.settings, language: "en" } });
-  await screen.findByText(en["nav.devices"]);
+  await screen.findByRole("heading", { name: en["nav.devices"] });
   waiting[0]!(first);
   await Promise.resolve();
-  expect(screen.getByText(en["nav.devices"])).toBeTruthy();
+  expect(screen.getByRole("heading", { name: en["nav.devices"] })).toBeTruthy();
 });
 
 const tab = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));

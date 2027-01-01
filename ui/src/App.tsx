@@ -142,7 +142,7 @@ export function App({ api }: { api: Api }) {
             )}
             {/* Поки питання відкрите, змінити те, про що питають, не можна. */}
             <div className="contents" inert={asked !== undefined}>
-            {page === "devices" && <Devices snapshot={snapshot} open={show} send={send} />}
+            {page === "devices" && <Devices snapshot={snapshot} open={show} send={send} refresh={() => void run(api.refresh())} />}
             {page === "settings" && <SettingsPage snapshot={snapshot} api={api} run={run} preview={setDraft} />}
             {device && (
                 <ChangesOf device={device} settings={snapshot.settings} send={send} api={api}>
