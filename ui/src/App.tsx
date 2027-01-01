@@ -6,8 +6,9 @@ import { Ask } from "./components/Ask";
 import { Note } from "./components/controls";
 import { SideEdge } from "./components/SideEdge";
 import { Icon, type IconName } from "./components/Icon";
-import { type Key, LangContext, errorKey, translate } from "./i18n";
+import { LangContext, errorKey, translate } from "./i18n";
 import { useKeys } from "./keys";
+import { nameOf } from "./models";
 import { DevicePage } from "./pages/Device";
 import { Devices } from "./pages/Devices";
 import { SettingsPage } from "./pages/Settings";
@@ -104,11 +105,11 @@ export function App({ api }: { api: Api }) {
 
   const set = (patch: Parameters<Api["changeSettings"]>[0]) => run(api.changeSettings(patch));
 
-  const link = (p: Page, icon: IconName, name: Key, level: number | null = null) => {
+  const link = (p: Page, icon: IconName, name: string, level: number | null = null) => {
     return (
       <button key={p} tabIndex={p === page ? 0 : -1} aria-keyshortcuts={`Control+${pages.indexOf(p) + 1}`} aria-current={p === page ? "page" : undefined} onClick={() => show(p)}>
         <Icon name={icon} />
-        <span>{translate(lang, name)}</span>
+        <span>{name}</span>
         <small>{level !== null && translate(lang, "battery.percent", { percent: level })}</small>
       </button>
     );
@@ -119,10 +120,10 @@ export function App({ api }: { api: Api }) {
     <LangContext value={lang}>
         <div className="app" style={{ gridTemplateColumns: `${width ?? saved}px 1fr` }}>
           <nav ref={side} className="side" aria-label={translate(lang, "nav.label")}>
-            {link("devices", "home", "nav.devices")}
-            {snapshot.devices.map((d) => link(d.device, d.kind, `device.${d.kind}`, lowest(d)))}
+            {link("devices", "home", translate(lang, "nav.devices"))}
+            {snapshot.devices.map((d) => link(d.device, d.kind, nameOf((key) => translate(lang, key), d.device, snapshot.devices.map((x) => x.device)), lowest(d)))}
             <span className="flex-1" />
-            {link("settings", "gear", "nav.settings")}
+            {link("settings", "gear", translate(lang, "nav.settings"))}
           </nav>
           <SideEdge
             width={width ?? snapshot.settings.sideWidth}

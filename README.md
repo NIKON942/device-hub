@@ -2,7 +2,7 @@
 
 English | [Українська](README.uk.md)
 
-One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and an AULA keyboard in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program goes online only when you press "Check for updates".
+One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbuds and AULA, Razer and Logitech keyboards in a single window, with a shared look and battery levels right on the taskbar. No accounts, ads or telemetry: the program goes online only when you press "Check for updates".
 
 ![Home page](docs/images/en/devices.png)
 
@@ -15,8 +15,12 @@ One Windows 11 program instead of several vendor ones: a Razer mouse, OPPO earbu
 | Razer DeathAdder V2 X HyperSpeed mouse | 2.4 GHz dongle; battery level only over Bluetooth | over the dongle: settings, buttons, launching a program |
 | OPPO Enco Air2 Pro earbuds | Bluetooth | settings, find sound |
 | AULA S75 Pro keyboard | cable or 2.4 GHz dongle; battery level only over Bluetooth | over the cable: effects, key colours, both key layers, macros, sleep time, clock; over the dongle the keyboard accepts the same writes; screen pictures and reset not yet |
+| Razer Huntsman Mini keyboard (`1532:0257`, Japanese `1532:0269`) | cable | **Not tested on a real device** |
+| Logitech K235 keyboard, read only | its Nano or Unifying receiver | **Not tested on a real device** |
 
-Other models are not supported, even similar ones.
+The last two are written from open sources, and nobody has tried them with this program yet. If you have one, please write in [Issues](https://github.com/NIKON942/device-hub/issues) what works and what does not. They appear in the window only while connected.
+
+Other models are not supported, even similar ones, such as the Huntsman Mini Analog. If you have another Logitech keyboard, `hub-cli probe` prints its name and ID without the serial number: add them to your Issue.
 
 ## Features
 
@@ -38,7 +42,7 @@ Other models are not supported, even similar ones.
 
 ![Earbuds](docs/images/en/buds.png)
 
-**Keyboard**
+**AULA S75 Pro keyboard**
 - 19 lighting effects with an animated preview, brightness, speed, colour, direction
 - a separate colour for every key
 - key assignments in the base layer and with Fn: keys, media, mouse clicks
@@ -51,16 +55,26 @@ Other models are not supported, even similar ones.
 - wheel actions: volume, screenshot, tracks, virtual desktops, arrow keys, horizontal scrolling; off by default
 - lighting and assignments are only a preview until you press "Apply", to spare the keyboard's memory
 
+**Razer Huntsman Mini keyboard** (not tested on a real device)
+- firmware version, brightness, game mode
+- seven lighting modes: static, breathing, spectrum, wave, reactive, starlight, off
+- a separate colour for every key, until the keyboard is unplugged
+- the keyboard does not report its lighting, so the program shows the last thing it wrote; keys cannot be reassigned in the keyboard's memory
+
+**Logitech K235 keyboard** (not tested on a real device)
+- name, firmware and battery level, if the keyboard reports it; the program changes nothing in it or in the receiver
+
 ![Keyboard lighting](docs/images/en/keyboard.png)
 
 ![Key assignments](docs/images/en/keys.png)
 
 **Program**
-- a taskbar block with the battery of each earbud, the mouse and the keyboard (over the cable only its icon, since the keyboard does not report the level then), a tray icon, low battery notifications
+- several devices of one kind at the same time, for example two keyboards: each has its own page, consents and saved data
+- a taskbar block with the battery of each earbud, the mouse and the keyboards (over the cable only its icon, since the keyboard does not report the level then), a tray icon, low battery notifications
 - a popup where you choose the devices, their order, data and buttons; only battery levels by default
 - three light and three dark themes, chosen separately for light and dark Windows, plus your own themes with a live preview and a warning about poor contrast
 - Ukrainian and English, switched without a restart
-- keyboard control: Tab, arrows, Ctrl + 1-5 for pages, Ctrl + Tab for tabs, Ctrl + ↓ and ↑ for settings
+- keyboard control: Tab, arrows, Ctrl + 1-9 for pages, Ctrl + Tab for tabs, Ctrl + ↓ and ↑ for settings
 - the side panel width can be changed and is remembered
 
 ![Popup](docs/images/en/popup.png)
@@ -116,7 +130,7 @@ $env:HUB_SIM = 'mouse,keyboard,buds'
 ./target/release/device-hub.exe
 ```
 
-The state of each device can be changed at the bottom of the Settings page. It can also be set at once, for example `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`, `bluetooth`. To return to real devices:
+Add `huntsman` and `k235` to the list to see those keyboards too. The state of each device can be changed at the bottom of the Settings page. It can also be set at once, for example `mouse:asleep,buds:low`: `ready`, `low`, `asleep`, `absent`, `busy`, `refusing`, `bluetooth`. To return to real devices:
 
 ```powershell
 Remove-Item Env:HUB_SIM
@@ -182,12 +196,12 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 | `crates` | shared core, mouse, earbuds and keyboard protocols, diagnostics |
 | `app` | window, tray, taskbar block |
 | `ui` | interface |
-| `themes`, `layouts`, `locales` | themes, button layouts, texts: data only |
+| `models`, `themes`, `layouts`, `locales` | device models, themes, button layouts, texts: data only |
 | `vendor` | borrowed code and sources used for reference |
 
 ## Limitations
 
-- Windows 11 x64 only, and only the three devices in the table.
+- Windows 11 x64 only, and only the devices in the table.
 - The block works on the main monitor with a horizontal taskbar.
 - Assignments, colours and the effect are read from the keyboard over the cable only. If the lighting is switched on the keyboard itself, the program cannot tell which mode it is, only that it differs, when it can notice that. A key with a macro in a mode the program does not enable is shown as "Other action" and stays as it was.
 - Windows does not tell which keyboard a volume key came from, so wheel actions apply to other keyboards too while the S75 Pro is connected. F10 acts like a wheel press.
@@ -206,11 +220,13 @@ The log may contain the mouse's serial number. Remove it before showing the log 
 Protocols and parts of the code come from open projects:
 - [OpenRazer](https://github.com/openrazer/openrazer), [open-rzr](https://github.com/aspidovss/open-rzr), [freenapse](https://github.com/MatthewSaintBull/freenapse), [openrazer-win](https://github.com/Ar4ikov/openrazer-win) - mouse
 - [QuickBuds](https://github.com/spizganed/QuickBuds), [EncoDeck](https://github.com/TIANLI0/EncoDeck) - earbuds
-- [AULA Toolkit](https://github.com/livvaa/AulaToolkit), [aula-s75-pro-web-driver](https://github.com/tahmidxp96/aula-s75-pro-web-driver), [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) - keyboard
+- [AULA Toolkit](https://github.com/livvaa/AulaToolkit), [aula-s75-pro-web-driver](https://github.com/tahmidxp96/aula-s75-pro-web-driver), [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) - AULA keyboard
+- [OpenRazer](https://github.com/openrazer/openrazer), [openrazer-win](https://github.com/Ar4ikov/openrazer-win) - Huntsman Mini
+- [Solaar](https://github.com/pwr-Solaar/Solaar) - Logitech
 - the [Onest](https://github.com/googlefonts/onest) typeface
 
 What exactly and under which licence: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Licence
 
-[GPL-3.0](LICENSE). This is an unofficial project, not affiliated with or endorsed by Razer, OPPO or AULA. The names belong to their owners and are used only to describe compatibility. The program comes with no warranty.
+[GPL-3.0](LICENSE). This is an unofficial project, not affiliated with or endorsed by Razer, OPPO, AULA or Logitech. The names belong to their owners and are used only to describe compatibility. The program comes with no warranty.

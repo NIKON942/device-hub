@@ -4,7 +4,7 @@ use super::canvas::{BLOCK, BODY, Canvas, Icon, SMALL, TITLE, text_width};
 use super::palette::Palette;
 use crate::hub::{Snapshot, WriteState};
 use crate::system::local_time;
-use hub_core::i18n::{t, tf};
+use hub_core::i18n::{device_name, t, tf};
 use hub_core::settings::{Lang, PopupButtons, PopupData, PopupDevice};
 use hub_core::{
     Cell, Change, Connection, Details, DeviceId, DeviceKind, DeviceState, Glow, Link, NoiseMode,
@@ -38,6 +38,10 @@ fn is_low(cell: &Cell, snapshot: &Snapshot) -> bool {
         .low_thresholds
         .first()
         .is_some_and(|t| cell.percent <= *t)
+}
+
+fn ids(snapshot: &Snapshot) -> Vec<DeviceId> {
+    snapshot.devices.iter().map(|d| d.device).collect()
 }
 
 fn device(snapshot: &Snapshot, device: DeviceId) -> Option<&DeviceState> {
@@ -134,16 +138,18 @@ fn gap(before: Option<&(Piece, Color)>, piece: &Piece) -> f32 {
     }
 }
 
-/// Блок: навушники, миша, клавіатура. Бездротовий пристрій без відомого заряду не показуємо.
+/// Блок: навушники, миші, клавіатури. Бездротовий пристрій без відомого заряду не показуємо.
 pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) -> Canvas {
     const PADDING: f32 = 10.0;
     /// Від пристрою до розділювача з кожного боку.
     const APART: f32 = 10.0;
     const DIVIDER: (f32, f32) = (1.0, 16.0);
     let lang = snapshot.settings.language;
-    let items: Vec<Vec<(Piece, Color)>> = [DeviceId::ENCO, DeviceId::DEATHADDER, DeviceId::S75]
+    let order = [DeviceKind::Buds, DeviceKind::Mouse, DeviceKind::Keyboard];
+    let items: Vec<Vec<(Piece, Color)>> = order
         .into_iter()
-        .filter_map(|id| Some(pieces(device(snapshot, id)?, snapshot, palette)))
+        .flat_map(|kind| snapshot.devices.iter().filter(move |d| d.kind == kind))
+        .map(|d| pieces(d, snapshot, palette))
         .filter(|item| !item.is_empty())
         .collect();
     let empty = t(lang, "block.empty");
@@ -198,11 +204,12 @@ pub fn block(snapshot: &Snapshot, scale: f32, palette: &Palette, hover: bool) ->
 /// Те саме словами: підказка в треї та назва вікна блока для екранних читачів.
 pub fn summary(snapshot: &Snapshot) -> String {
     let lang = snapshot.settings.language;
+    let all = ids(snapshot);
     let parts: Vec<String> = snapshot
         .devices
         .iter()
         .filter_map(|d| {
-            let name = t(lang, &format!("device.{}", d.kind.id()));
+            let name = device_name(lang, d.device, &all);
             if on_cable(d) {
                 return Some(tf(lang, "tray.cable", &[("device", &name)]));
             }
@@ -664,6 +671,11 @@ fn detail(state: &DeviceState, chosen: &PopupDevice, lang: Lang) -> Option<Strin
         (PopupData::Equalizer, Some(Details::Buds(b))) => b
             .equalizer
             .map(|e| t(lang, &format!("equalizer.{}", e.id()))),
+        (PopupData::Lighting, Some(Details::Chroma(c))) => match (c.glow, &c.effect) {
+            (Some(Glow::Paint), _) => Some(t(lang, "light.own")),
+            (Some(Glow::Effect), Some(e)) => Some(t(lang, &format!("chroma.{}", e.mode.id()))),
+            _ => None,
+        },
         (PopupData::Lighting, Some(Details::Keyboard(k))) => match (k.glow, &k.effect) {
             (Some(Glow::Paint), _) => Some(t(lang, "light.own")),
             (Some(Glow::Effect), Some(e)) => Some(t(lang, &format!("effect.{}", e.mode))),
@@ -691,35 +703,33 @@ mod tests {
     use super::*;
     use hub_core::settings::Settings;
     use hub_core::sim::Mode;
-    use hub_core::worker::Device;
 
     fn snapshot(sim: &str, language: Lang) -> Snapshot {
         let mode = Mode::parse(sim).unwrap();
-        let journal = hub_core::journal::Journal::default();
-        let mut all: Vec<Box<dyn Device>> = vec![
-            Box::new(dev_razer::mouse(
-                journal.clone(),
-                mode.sim(DeviceKind::Mouse),
-            )),
-            Box::new(dev_oppo::buds(journal.clone(), mode.sim(DeviceKind::Buds))),
-            Box::new(dev_aula::keyboard(
-                journal,
-                false,
-                None,
-                mode.sim(DeviceKind::Keyboard),
-            )),
-        ];
-        let devices = all.iter_mut().map(|d| {
-            let mut state = DeviceState::new(d.id());
-            state.apply(d.read(), 1_800_000_000);
-            state
-        });
-        let settings = Settings {
+        let devices = hub_devices::find(&mode, &[], &Default::default())
+            .into_iter()
+            .map(|id| {
+                let context = hub_devices::Context {
+                    journal: Default::default(),
+                    mode: mode.clone(),
+                    folder: None,
+                    seen: false,
+                    progress: None,
+                    quiet: false,
+                };
+                let mut state = DeviceState::new(id);
+                let reading = hub_devices::open(id, context).unwrap().read();
+                state.apply(reading, 1_800_000_000);
+                state
+            });
+        let mut settings = Settings {
             language,
             ..Settings::default()
         };
+        let devices: Vec<_> = devices.collect();
+        devices.iter().for_each(|d| settings.include(d.device));
         Snapshot {
-            devices: devices.collect(),
+            devices,
             settings,
             autostart: false,
             conflicts: vec![],
@@ -821,6 +831,25 @@ mod tests {
     }
 
     #[test]
+    fn five_devices_are_all_shown() {
+        let five = "mouse,buds,keyboard,huntsman,k235";
+        let s = snapshot(five, Lang::Uk);
+        let text = "Device Hub: Миша 64%, Навушники Л 80% П 75%, S75 Pro через кабель, \
+                    Huntsman Mini через кабель, K235 70%";
+        assert_eq!(summary(&s), text);
+        let rows = panel(Popup::Card, &s).items.len();
+        assert_eq!((s.devices.len(), rows), (5, 5));
+        let light = palette("light");
+        let width = |sim| {
+            block(&snapshot(sim, Lang::Uk), 1.0, &light, false)
+                .pixels
+                .width()
+        };
+        let widths = ["mouse,buds,keyboard", "mouse,buds,keyboard,huntsman", five].map(width);
+        assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+    }
+
+    #[test]
     fn words_for_the_tray() {
         let uk = summary(&snapshot("mouse,buds", Lang::Uk));
         assert_eq!(uk, "Device Hub: Миша 64%, Навушники Л 80% П 75%");
@@ -832,7 +861,7 @@ mod tests {
     /// Усе, що взагалі можна ввімкнути.
     fn full(mut s: Snapshot) -> Snapshot {
         for d in &mut s.settings.popup {
-            let (data, buttons) = PopupDevice::choices(d.device.kind);
+            let (data, buttons) = PopupDevice::choices(d.device);
             (d.data, d.buttons) = (data.to_vec(), buttons.to_vec());
         }
         s
@@ -897,7 +926,10 @@ mod tests {
     fn card_texts_fit() {
         let room = CARD_WIDTH - 32.0;
         for lang in [Lang::Uk, Lang::En] {
-            let mut s = full(snapshot("mouse,buds,keyboard", lang));
+            let mut s = full(snapshot(
+                "mouse,buds,keyboard,huntsman,huntsman-jp,k235",
+                lang,
+            ));
             for state in &mut s.devices {
                 state.battery.iter_mut().for_each(|c| c.percent = 100);
                 match &mut state.details {
@@ -907,7 +939,8 @@ mod tests {
                     }
                     Some(Details::Buds(b)) => b.noise = Some(NoiseMode::TransparencyVoice),
                     Some(Details::Keyboard(k)) => k.glow = Some(Glow::Paint),
-                    None => {}
+                    Some(Details::Chroma(c)) => c.glow = Some(Glow::Paint),
+                    Some(Details::Basic) | None => {}
                 }
             }
             for link in [
@@ -1030,6 +1063,12 @@ mod tests {
             save(
                 "card-full",
                 popup(Popup::Card, &full(s.clone()), 2.0, colors, Some(1)),
+            );
+            let five = snapshot("mouse,buds,keyboard,huntsman,k235", Lang::Uk);
+            save("block-five", block(&five, 2.0, colors, false));
+            save(
+                "card-five",
+                popup(Popup::Card, &full(five), 2.0, colors, None),
             );
             save("menu", popup(Popup::Menu, &s, 2.0, colors, Some(0)));
             save("tray", tray_icon(32, colors));

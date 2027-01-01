@@ -580,7 +580,12 @@ impl KeyboardDetails {
 pub enum Details {
     Mouse(MouseDetails),
     Buds(BudsDetails),
+    /// AULA.
     Keyboard(KeyboardDetails),
+    /// Клавіатури Razer.
+    Chroma(crate::ChromaDetails),
+    /// Крім назви, прошивки й заряду, пристрій нічого не каже.
+    Basic,
 }
 
 impl Details {
@@ -621,6 +626,10 @@ impl Details {
                         to.gestures.push(g.clone());
                     }
                 }
+            }
+            (Details::Chroma(to), Details::Chroma(from)) => {
+                put(&mut to.brightness, &from.brightness);
+                put(&mut to.game_mode, &from.game_mode);
             }
             (Details::Keyboard(to), Details::Keyboard(from)) => {
                 if to.shown.is_empty() {

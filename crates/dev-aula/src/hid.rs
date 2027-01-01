@@ -5,7 +5,7 @@ use crate::protocol::{Frame, Packet, is_chunk_saved, is_echo};
 use crate::{BLUETOOTH_NAMES, CABLE, DONGLES};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use hub_core::bluetooth::{self, Nearby};
-use hub_core::{DeviceKind, ErrorCode, conflicts};
+use hub_core::{ErrorCode, catalog::Family, conflicts};
 use std::time::{Duration, Instant};
 
 /// Інтерфейси, на яких клавіатура й донгл приймають команди. На прошивці 1.10 у Windows кабелем
@@ -43,7 +43,7 @@ impl Port for HidPort {
     fn is_taken(&self) -> bool {
         conflicts::running()
             .iter()
-            .any(|c| c.kind == DeviceKind::Keyboard)
+            .any(|c| c.family == Family::Aula)
     }
 
     fn cable(&self) -> Result<Box<dyn Cable + Send>, ErrorCode> {

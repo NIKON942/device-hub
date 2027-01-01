@@ -1,42 +1,47 @@
 //! Програми, що говорять із тими самими пристроями. Лише попереджаємо, ніколи не закриваємо.
 
-use crate::DeviceKind;
+use crate::catalog::Family;
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Conflict {
-    pub kind: DeviceKind,
+    /// Родина пристроїв, до яких звертається програма.
+    pub family: Family,
     pub name: &'static str,
 }
 
-/// Початок назви процесу малими літерами, назва для людини, пристрій.
+/// Початок назви процесу малими літерами, назва для людини, родина.
 /// Вебсторінки (web-driver, open-aula) за процесом не впізнати: про них каже довідка.
-const KNOWN: [(&str, &str, DeviceKind); 12] = [
-    ("razer synapse", "Razer Synapse", DeviceKind::Mouse),
-    ("razerappengine", "Razer Synapse", DeviceKind::Mouse),
-    ("open-rzr", "open-rzr", DeviceKind::Mouse),
-    ("aula toolkit", "AULA Toolkit", DeviceKind::Keyboard),
-    ("aula hub", "Aula Hub", DeviceKind::Keyboard),
-    ("auladriver", "AULA Driver", DeviceKind::Keyboard),
-    ("aula driver", "AULA Driver", DeviceKind::Keyboard),
-    ("devicedriver", "AULA Driver", DeviceKind::Keyboard),
-    ("oemdrv", "AULA Driver", DeviceKind::Keyboard),
-    ("keyboarddriver", "AULA Driver", DeviceKind::Keyboard),
-    ("enco-widget", "Enco Widget", DeviceKind::Buds),
-    ("quickbuds", "QuickBuds", DeviceKind::Buds),
+const KNOWN: [(&str, &str, Family); 16] = [
+    ("razer synapse", "Razer Synapse", Family::Razer),
+    ("razerappengine", "Razer Synapse", Family::Razer),
+    ("open-rzr", "open-rzr", Family::Razer),
+    ("aula toolkit", "AULA Toolkit", Family::Aula),
+    ("aula hub", "Aula Hub", Family::Aula),
+    ("auladriver", "AULA Driver", Family::Aula),
+    ("aula driver", "AULA Driver", Family::Aula),
+    ("devicedriver", "AULA Driver", Family::Aula),
+    ("oemdrv", "AULA Driver", Family::Aula),
+    ("keyboarddriver", "AULA Driver", Family::Aula),
+    ("enco-widget", "Enco Widget", Family::Oppo),
+    ("logioptionsplus", "Logi Options+", Family::Logitech),
+    ("lghub", "Logitech G HUB", Family::Logitech),
+    ("setpoint", "Logitech SetPoint", Family::Logitech),
+    ("solaar", "Solaar", Family::Logitech),
+    ("quickbuds", "QuickBuds", Family::Oppo),
 ];
 
 pub fn find<'a>(processes: impl IntoIterator<Item = &'a str>) -> Vec<Conflict> {
     let mut found: Vec<Conflict> = Vec::new();
     for process in processes {
         let process = process.to_lowercase();
-        for (start, name, kind) in KNOWN {
+        for (start, name, family) in KNOWN {
             if process.starts_with(start) && !found.iter().any(|c| c.name == name) {
-                found.push(Conflict { kind, name });
+                found.push(Conflict { family, name });
             }
         }
     }
-    found.sort_by_key(|c| (c.kind, c.name));
+    found.sort_by_key(|c| (c.family, c.name));
     found
 }
 
@@ -100,6 +105,8 @@ mod tests {
         ];
         let names: Vec<_> = find(list).into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Razer Synapse", "AULA Toolkit"]);
+        let logi = find(["lghub_agent.exe", "logioptionsplus_agent.exe"]);
+        assert!(logi.len() == 2 && logi.iter().all(|c| c.family == Family::Logitech));
         assert!(find(["device-hub.exe", "Discord.exe", "AutoHotkey64.exe"]).is_empty());
         assert!(is_autohotkey("AutoHotkey64.exe") && !is_autohotkey("Discord.exe"));
     }

@@ -1,10 +1,11 @@
 //! Імітація: `HUB_SIM=mouse,keyboard,buds`, за потреби зі сценарієм: `HUB_SIM=mouse:asleep,buds:low`.
+//! Назви пристроїв - поле `sim` у `models/models.json`.
 //!
 //! Коли `HUB_SIM` задано, справжні пристрої недосяжні: ті, яких немає в списку, вважаються
-//! відсутніми, а помилка у списку зупиняє програму, а не вмикає справжні. `HUB_SIM=none` - усі три
+//! відсутніми, а помилка у списку зупиняє програму, а не вмикає справжні. `HUB_SIM=none` - усі
 //! відсутні (порожнє значення не годиться: Windows із ним просто видаляє змінну).
 
-use crate::DeviceKind;
+use crate::{DeviceId, catalog};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -77,8 +78,8 @@ impl SimHandle {
 pub enum Mode {
     /// Справжні пристрої.
     Real,
-    /// Імітація всіх трьох; не названі у списку відсутні.
-    Sim(BTreeMap<DeviceKind, SimHandle>),
+    /// Не названі у списку відсутні. Ті, що видно не завжди, сюди потрапляють, лише якщо їх назвали.
+    Sim(BTreeMap<DeviceId, SimHandle>),
 }
 
 impl Mode {
@@ -90,8 +91,7 @@ impl Mode {
     }
 
     pub fn parse(list: &str) -> Result<Mode, String> {
-        let mut found: BTreeMap<_, _> = DeviceKind::ALL
-            .into_iter()
+        let mut found: BTreeMap<_, _> = catalog::always()
             .map(|k| (k, SimHandle::new(Scenario::Absent)))
             .collect();
         for item in list
@@ -100,25 +100,34 @@ impl Mode {
             .filter(|s| !["", "none"].contains(s))
         {
             let (name, scenario) = item.split_once(':').unwrap_or((item, "ready"));
-            let kind = DeviceKind::from_id(name).ok_or_else(|| item.to_string())?;
+            let spec = catalog::all().iter().find(|s| s.sim == name);
+            let device = spec.ok_or_else(|| item.to_string())?.device;
             let scenario = Scenario::ALL
                 .into_iter()
                 .find(|s| s.id() == scenario)
                 .ok_or_else(|| item.to_string())?;
-            found.insert(kind, SimHandle::new(scenario));
+            found.insert(device, SimHandle::new(scenario));
         }
         Ok(Mode::Sim(found))
     }
 
     /// `None`: пристрій справжній.
-    pub fn sim(&self, kind: DeviceKind) -> Option<SimHandle> {
+    pub fn sim(&self, device: DeviceId) -> Option<SimHandle> {
         match self {
             Mode::Real => None,
             Mode::Sim(all) => Some(
-                all.get(&kind)
+                all.get(&device)
                     .cloned()
                     .unwrap_or(SimHandle::new(Scenario::Absent)),
             ),
+        }
+    }
+
+    /// Усі пристрої імітації та їхні сценарії.
+    pub fn scenarios(&self) -> Option<BTreeMap<DeviceId, Scenario>> {
+        match self {
+            Mode::Real => None,
+            Mode::Sim(all) => Some(all.iter().map(|(id, h)| (*id, h.get())).collect()),
         }
     }
 
@@ -133,8 +142,7 @@ mod tests {
 
     fn scenarios(list: &str) -> Vec<Scenario> {
         let mode = Mode::parse(list).unwrap();
-        DeviceKind::ALL
-            .into_iter()
+        catalog::always()
             .map(|k| mode.sim(k).unwrap().get())
             .collect()
     }
@@ -166,7 +174,10 @@ mod tests {
     #[test]
     fn a_handle_changes_every_copy() {
         let mode = Mode::parse("mouse").unwrap();
-        mode.sim(DeviceKind::Mouse).unwrap().set(Scenario::Busy);
-        assert_eq!(mode.sim(DeviceKind::Mouse).unwrap().get(), Scenario::Busy);
+        mode.sim(DeviceId::DEATHADDER).unwrap().set(Scenario::Busy);
+        assert_eq!(
+            mode.sim(DeviceId::DEATHADDER).unwrap().get(),
+            Scenario::Busy
+        );
     }
 }

@@ -52,6 +52,63 @@ test("три пристрої на головній сторінці", async () 
   expect(screen.getByText(uk["battery.cable"])).toBeTruthy();
 });
 
+const FIVE = { huntsman: "ready", k235: "ready" } as const;
+
+test("п'ять пристроїв: клавіатури звуться моделями, неперевірені позначено", async () => {
+  await start(demo({ sim: scenarios(FIVE) }));
+  const nav = within(screen.getByRole("navigation"));
+  for (const name of [uk["device.mouse"], uk["device.buds"], "S75 Pro", "Huntsman Mini", "K235"]) expect(nav.getByText(name)).toBeTruthy();
+  expect(nav.queryByText(uk["device.keyboard"])).toBeNull();
+  expect(screen.getAllByText(uk["untested.short"])).toHaveLength(2);
+  for (const [name, count] of [["S75 Pro", 0], ["Huntsman Mini", 1], ["K235", 1]] as const) {
+    go(name);
+    expect(screen.queryAllByText(uk["untested.text"])).toHaveLength(count);
+  }
+});
+
+test("K235: лише читання, без заряду так і сказано", async () => {
+  const api = demo({ sim: scenarios(FIVE) });
+  const { devices, ...rest } = await api.snapshot();
+  const bare = devices.map((d) => (d.device === IDS.k235 ? { ...d, battery: [] } : d));
+  await start({ ...api, snapshot: async () => ({ ...rest, devices: bare }) });
+  go("K235");
+  expect(screen.getByText(uk["device.noBattery"])).toBeTruthy();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.queryByRole("button", { name: uk["action.apply"] })).toBeNull();
+});
+
+test("Huntsman Mini: ефект пише лише \"Застосувати\" і лише після згоди", async () => {
+  const api = demo({ sim: scenarios(FIVE) });
+  const apply = vi.spyOn(api, "apply");
+  await start(api);
+  go("Huntsman Mini");
+  // Заміни клавіш у пам'яті цієї клавіатури немає.
+  expect(screen.getAllByRole("tab").map((x) => x.textContent)).toEqual([uk["tab.light"], uk["tab.paint"], uk["tab.options"], uk["tab.about"]]);
+  fireEvent.click(screen.getByRole("button", { name: uk["chroma.starlight"] }));
+  fireEvent.click(screen.getByRole("button", { name: uk["chroma.two"] }));
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: uk["action.apply"] }));
+  const ask = await screen.findByRole("alertdialog");
+  expect(ask.textContent).toContain("ніхто не перевіряв");
+  fireEvent.click(within(ask).getByRole("button", { name: uk["consent.write"] }));
+  await screen.findByText(uk["write.applied.keyboard"]);
+  const effect = { mode: "starlight", colors: [[0, 255, 0], [0, 0, 255]], speed: 1, direction: 0 };
+  expect(apply).toHaveBeenLastCalledWith(IDS.huntsman, { type: "chromaEffect", effect, again: false }, true, "cable");
+  expect(screen.getByText(uk["chroma.stored"])).toBeTruthy();
+});
+
+test("Huntsman Mini: повзунок яскравості сам нічого не пише", async () => {
+  const api = demo({ sim: scenarios(FIVE) });
+  const apply = vi.spyOn(api, "apply");
+  await start(api);
+  go("Huntsman Mini");
+  fireEvent.click(screen.getByRole("tab", { name: uk["tab.options"] }));
+  fireEvent.change(screen.getByRole("slider"), { target: { value: "20" } });
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`${uk["action.apply"]}: ${uk["light.brightness"]}`) }));
+  expect(apply).toHaveBeenCalledWith(IDS.huntsman, { type: "chromaBrightness", level: 51 }, false, "cable");
+});
+
 test("у меню найменший заряд без кейса", async () => {
   const snapshot = await demo().snapshot();
   expect(snapshot.devices.map(lowest)).toEqual([64, 75, null]);
@@ -208,7 +265,7 @@ test("сонний пристрій лишає останні дані й час
 });
 
 test("попередження про конфліктну програму лише на її пристрої", async () => {
-  await start(demo({ conflicts: [{ kind: "mouse", name: "Razer Synapse" }] }));
+  await start(demo({ conflicts: [{ family: "razer", name: "Razer Synapse" }] }));
   go(uk["device.mouse"]);
   expect(screen.getByText(/Запущено Razer Synapse/)).toBeTruthy();
   go(uk["device.buds"]);

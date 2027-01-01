@@ -2,19 +2,12 @@
 
 use crate::macros::{MACRO_MEMORY, MAX_MACROS, MAX_REPEAT, macro_bytes};
 use crate::{
-    ButtonAction, ButtonState, Click, Details, DeviceKind, Dpi, Equalizer, ErrorCode, KeyAction,
-    KeyBind, KeyboardOptions, Layer, Lighting, Macro, MouseButton, NoiseMode, Paint, Picture, Side,
-    Tap, TapAction,
+    ButtonAction, ButtonState, ChromaEffect, Click, Details, DeviceId, DeviceKind, Dpi, Equalizer,
+    ErrorCode, KeyAction, KeyBind, KeyColor, KeyboardOptions, Layer, Lighting, Macro, MouseButton,
+    NoiseMode, Paint, Picture, Side, Tap, TapAction, catalog,
 };
 use serde::{Deserialize, Serialize};
 
-pub const DPI_RANGE: std::ops::RangeInclusive<u16> = 100..=14000;
-pub const MAX_STAGES: usize = 5;
-pub const POLLING: [u16; 3] = [125, 500, 1000];
-/// Секунди.
-pub const IDLE_RANGE: std::ops::RangeInclusive<u16> = 60..=900;
-/// Відсотки.
-pub const THRESHOLD_RANGE: std::ops::RangeInclusive<u8> = 5..=25;
 /// Останній номер ефекту клавіатури.
 pub const LAST_EFFECT: u8 = 19;
 /// Найбільша яскравість і швидкість підсвітки.
@@ -117,6 +110,26 @@ pub enum Change {
     /// Заводські клавіші, макроси, параметри та ефект: звичайні записи один за одним. Програма
     /// питає про нього щоразу.
     ResetKeyboard,
+    /// Клавіатури Razer. Яскравість від 0 до 255, як у самій клавіатурі.
+    ChromaBrightness {
+        level: u8,
+    },
+    /// Режим гри самої клавіатури.
+    ChromaGame {
+        on: bool,
+    },
+    /// Прочитати ефект не можна. `again` - записати, навіть якщо програма вже писала саме його.
+    ChromaEffect {
+        effect: ChromaEffect,
+        #[serde(default)]
+        again: bool,
+    },
+    /// Кольори клавіш до відключення від живлення: у пам'ять клавіатури вони не йдуть.
+    ChromaPaint {
+        colors: Vec<KeyColor>,
+        #[serde(default)]
+        again: bool,
+    },
     /// Далі дії Windows: команд навушникам вони не надсилають.
     Connect,
     Disconnect,
@@ -149,10 +162,14 @@ pub enum WriteKind {
     KeyboardReset,
     KeyboardScreen,
     KeyboardLive,
+    ChromaBrightness,
+    ChromaGame,
+    ChromaEffect,
+    ChromaPaint,
 }
 
 impl WriteKind {
-    pub const ALL: [WriteKind; 22] = [
+    pub const ALL: [WriteKind; 26] = [
         WriteKind::MouseStages,
         WriteKind::MousePolling,
         WriteKind::MouseIdle,
@@ -175,7 +192,23 @@ impl WriteKind {
         WriteKind::KeyboardReset,
         WriteKind::KeyboardScreen,
         WriteKind::KeyboardLive,
+        WriteKind::ChromaBrightness,
+        WriteKind::ChromaGame,
+        WriteKind::ChromaEffect,
+        WriteKind::ChromaPaint,
     ];
+
+    /// Якому виду пристроїв належить команда. Чи вміє її саме ця модель, каже `catalog`.
+    pub fn kind(self) -> DeviceKind {
+        let id = self.id();
+        if id.starts_with("mouse") {
+            DeviceKind::Mouse
+        } else if id.starts_with("buds") {
+            DeviceKind::Buds
+        } else {
+            DeviceKind::Keyboard
+        }
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -201,6 +234,10 @@ impl WriteKind {
             WriteKind::KeyboardReset => "keyboardReset",
             WriteKind::KeyboardScreen => "keyboardScreen",
             WriteKind::KeyboardLive => "keyboardLive",
+            WriteKind::ChromaBrightness => "chromaBrightness",
+            WriteKind::ChromaGame => "chromaGame",
+            WriteKind::ChromaEffect => "chromaEffect",
+            WriteKind::ChromaPaint => "chromaPaint",
         }
     }
 }
@@ -233,49 +270,40 @@ impl Change {
             Change::ResetKeyboard => WriteKind::KeyboardReset,
             Change::Screen { .. } => WriteKind::KeyboardScreen,
             Change::LiveTry => WriteKind::KeyboardLive,
+            Change::ChromaBrightness { .. } => WriteKind::ChromaBrightness,
+            Change::ChromaGame { .. } => WriteKind::ChromaGame,
+            Change::ChromaEffect { .. } => WriteKind::ChromaEffect,
+            Change::ChromaPaint { .. } => WriteKind::ChromaPaint,
             Change::Connect | Change::Disconnect | Change::TakeSound => return None,
         })
     }
 
-    /// Якій родині пристроїв призначено зміну. Якому саме пристрою, каже адреса поруч із нею.
+    /// Якому виду пристроїв призначено зміну. Якому саме пристрою, каже адреса поруч із нею.
     pub fn family(&self) -> DeviceKind {
-        match self.write_kind() {
-            Some(
-                WriteKind::MouseStages
-                | WriteKind::MousePolling
-                | WriteKind::MouseIdle
-                | WriteKind::MouseThreshold
-                | WriteKind::MouseButton,
-            ) => DeviceKind::Mouse,
-            Some(
-                WriteKind::KeyboardLight
-                | WriteKind::KeyboardPaint
-                | WriteKind::KeyboardBase
-                | WriteKind::KeyboardFn
-                | WriteKind::KeyboardMacros
-                | WriteKind::KeyboardOptions
-                | WriteKind::KeyboardClock
-                | WriteKind::KeyboardReset
-                | WriteKind::KeyboardScreen
-                | WriteKind::KeyboardLive,
-            ) => DeviceKind::Keyboard,
-            _ => DeviceKind::Buds,
-        }
+        // Дії Windows стосуються лише навушників.
+        self.write_kind().map_or(DeviceKind::Buds, WriteKind::kind)
     }
 
-    /// Чи припустимі самі значення. Перевіряється до черги пристрою і ще раз перед кодуванням.
-    pub fn check(&self) -> Result<(), ErrorCode> {
+    /// Чи приймає зміну саме ця модель і чи припустимі самі значення. Перевіряється до черги пристрою
+    /// і ще раз перед кодуванням.
+    pub fn check(&self, device: DeviceId) -> Result<(), ErrorCode> {
+        let spec = catalog::of(device).ok_or(ErrorCode::Invalid)?;
+        let allowed = self.write_kind().is_none_or(|w| spec.writes.contains(&w));
+        if self.family() != device.kind || !allowed {
+            return Err(ErrorCode::Invalid);
+        }
+        let fits = |good: fn(&catalog::MouseLimits, &Change) -> bool| {
+            spec.mouse.as_ref().is_some_and(|m| good(m, self))
+        };
         let good = match self {
-            Change::Stages { stages, active } => {
-                (1..=MAX_STAGES).contains(&stages.len())
-                    && *active < stages.len()
-                    && stages
-                        .iter()
-                        .all(|s| DPI_RANGE.contains(&s.x) && DPI_RANGE.contains(&s.y))
+            Change::Stages { .. }
+            | Change::Polling { .. }
+            | Change::Idle { .. }
+            | Change::LowThreshold { .. } => fits(fits_mouse),
+            Change::ChromaEffect { effect, .. } => effect.is_good(),
+            Change::ChromaPaint { colors, .. } => {
+                !colors.is_empty() && no_repeats(colors.iter().map(|c| c.key))
             }
-            Change::Polling { hz } => POLLING.contains(hz),
-            Change::Idle { seconds } => IDLE_RANGE.contains(seconds),
-            Change::LowThreshold { percent } => THRESHOLD_RANGE.contains(percent),
             Change::Button { action, .. } => *action != ButtonAction::Other,
             Change::HoldCycle { modes } => !modes.is_empty(),
             Change::Gesture { action, .. } => *action != TapAction::Other,
@@ -400,8 +428,26 @@ impl Change {
             // Звук пошуку, час і жива підсвітка нічого не затирають.
             (Change::KeyboardClock | Change::LiveTry, Details::Keyboard(_)) => true,
             (Change::Find { .. }, Details::Buds(_)) => true,
+            (Change::ChromaBrightness { .. }, Details::Chroma(c)) => c.brightness.is_some(),
+            (Change::ChromaGame { .. }, Details::Chroma(c)) => c.game_mode.is_some(),
+            // Попередньої підсвітки клавіатура не віддає: про це каже запитання перед записом.
+            (Change::ChromaEffect { .. } | Change::ChromaPaint { .. }, Details::Chroma(_)) => true,
             _ => false,
         }
+    }
+}
+
+fn fits_mouse(m: &catalog::MouseLimits, change: &Change) -> bool {
+    match change {
+        Change::Stages { stages, active } => {
+            (1..=m.stages).contains(&stages.len())
+                && *active < stages.len()
+                && stages.iter().all(|s| m.fits_dpi(s))
+        }
+        Change::Polling { hz } => m.polling.contains(hz),
+        Change::Idle { seconds } => m.fits_idle(*seconds),
+        Change::LowThreshold { percent } => m.fits_threshold(*percent),
+        _ => false,
     }
 }
 
@@ -436,6 +482,31 @@ mod tests {
 
     fn parse(value: serde_json::Value) -> Change {
         serde_json::from_value(value).unwrap()
+    }
+
+    const S75: DeviceId = DeviceId::S75;
+
+    /// Модель, яка приймає саме такі зміни: відмова має бути через значення, а не адресу.
+    fn owner(change: &Change) -> DeviceId {
+        let fits = |s: &&catalog::Spec| change.write_kind().is_some_and(|w| s.writes.contains(&w));
+        catalog::all().iter().find(fits).unwrap().device
+    }
+
+    #[test]
+    fn a_model_takes_only_its_own_changes() {
+        let brightness = Change::ChromaBrightness { level: 255 };
+        assert!(brightness.check(DeviceId::HUNTSMAN).is_ok());
+        let clock = Change::KeyboardClock;
+        for (change, device) in [
+            (&brightness, S75),
+            (&brightness, DeviceId::K235),
+            (&clock, DeviceId::HUNTSMAN),
+            (&clock, DeviceId::K235),
+            (&Change::Connect, DeviceId::K235),
+        ] {
+            assert_eq!(change.check(device), Err(ErrorCode::Invalid), "{change:?}");
+        }
+        assert!(Change::Connect.check(DeviceId::ENCO).is_ok());
     }
 
     #[test]
@@ -486,9 +557,9 @@ mod tests {
                 .collect(),
             again: false,
         };
-        assert!(light(19, 5).check().is_ok());
-        assert!(keymap(&[(4, 5), (5, 4)]).check().is_ok());
-        assert!(stages(&[100, 14000], 1).check().is_ok());
+        assert!(light(19, 5).check(S75).is_ok());
+        assert!(keymap(&[(4, 5), (5, 4)]).check(S75).is_ok());
+        assert!(stages(&[100, 14000], 1).check(DeviceId::DEATHADDER).is_ok());
         for bad in [
             stages(&[], 0),
             stages(&[99], 0),
@@ -510,7 +581,7 @@ mod tests {
             keymap(&[(4, 5), (4, 6)]),
             keymap(&[(4, 0)]),
         ] {
-            assert_eq!(bad.check(), Err(ErrorCode::Invalid), "{bad:?}");
+            assert_eq!(bad.check(owner(&bad)), Err(ErrorCode::Invalid), "{bad:?}");
         }
     }
 
@@ -526,9 +597,9 @@ mod tests {
             ask(3, Some(true)).write_kind(),
             Some(WriteKind::KeyboardOptions)
         );
-        assert!(ask(3, Some(true)).check().is_ok());
+        assert!(ask(3, Some(true)).check(S75).is_ok());
         for bad in [ask(4, Some(true)), ask(255, Some(true)), ask(0, None)] {
-            assert_eq!(bad.check(), Err(ErrorCode::Invalid));
+            assert_eq!(bad.check(owner(&bad)), Err(ErrorCode::Invalid));
         }
         let reset = parse(json!({"type": "resetKeyboard"}));
         assert_eq!(reset.write_kind(), Some(WriteKind::KeyboardReset));

@@ -18,7 +18,7 @@ use hub_actions::Hook;
 use hub_actions::play::{self, Player};
 use hub_core::DeviceId;
 use hub_core::battery::LowBattery;
-use hub_core::i18n::{t, tf};
+use hub_core::i18n::{device_name, t, tf};
 use hub_core::settings::{Helper, HelperAction, Hotkeys, Settings, Wheel};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -659,7 +659,14 @@ impl Shell {
         );
         let lang = self.hub.settings().language;
         for low in news {
-            let device = t(lang, &format!("device.{}", low.device.kind.id()));
+            let all: Vec<_> = self
+                .hub
+                .snapshot()
+                .devices
+                .iter()
+                .map(|d| d.device)
+                .collect();
+            let device = device_name(lang, low.device, &all);
             let args = [
                 ("device", device.as_str()),
                 ("percent", &*low.percent.to_string()),

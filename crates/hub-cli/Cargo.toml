@@ -6,10 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-dev-aula = { path = "../dev-aula" }
-dev-oppo = { path = "../dev-oppo" }
-dev-razer = { path = "../dev-razer" }
+dev-logi = { path = "../dev-logi" }
 hub-core = { path = "../hub-core" }
+hub-devices = { path = "../hub-devices" }
 
 [lints]
 workspace = true

@@ -1291,7 +1291,7 @@ impl Device for Keyboard {
     }
 
     fn write(&mut self, change: &Change) -> Result<Written, ErrorCode> {
-        change.check()?;
+        change.check(DeviceId::S75)?;
         self.stream = None;
         self.looked = None;
         if *change == Change::LiveTry {

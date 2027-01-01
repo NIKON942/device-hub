@@ -2,8 +2,8 @@
 //! `vendor/openrazer/driver/razermouse_driver.c` для `USB_DEVICE_ID_RAZER_DEATHADDER_V2_X_HYPERSPEED`,
 //! крім номера для порогу заряду: там миша не відповідає на `0xFF`.
 
-use hub_core::change::{DPI_RANGE, IDLE_RANGE, MAX_STAGES, THRESHOLD_RANGE};
-use hub_core::{ButtonAction, ButtonState, Click, Dpi, ErrorCode, MouseButton};
+use hub_core::catalog::{self, MouseLimits};
+use hub_core::{ButtonAction, ButtonState, Click, DeviceId, Dpi, ErrorCode, MouseButton};
 use std::time::Duration;
 
 pub const REPORT_LEN: usize = 90;
@@ -80,8 +80,17 @@ impl Query {
 }
 
 fn report(class: u8, id: u8, size: u8, arguments: &[u8]) -> Report {
+    report_as(TRANSACTION, (class, id, size), arguments)
+}
+
+/// Номер транзакції в кожної моделі свій.
+pub(crate) fn report_as(
+    transaction: u8,
+    (class, id, size): (u8, u8, u8),
+    arguments: &[u8],
+) -> Report {
     let mut r = [0; REPORT_LEN];
-    r[1] = TRANSACTION;
+    r[1] = transaction;
     r[5] = size;
     r[6] = class;
     r[7] = id;
@@ -119,13 +128,14 @@ const WRITES: [(u8, u8, u8); 6] = [
 impl Write {
     /// `Invalid`, якщо значення поза межами: обрізати його мовчки означало б записати не те.
     pub fn encode(&self) -> Result<Report, ErrorCode> {
-        let good = |d: &Dpi| DPI_RANGE.contains(&d.x) && DPI_RANGE.contains(&d.y);
+        let limits = limits().ok_or(ErrorCode::Invalid)?;
+        let good = |d: &Dpi| limits.fits_dpi(d);
         let ((class, id, size), arguments) = match self {
             Write::Dpi(dpi) if good(dpi) => {
                 (WRITES[0], [&[VARSTORE][..], &dpi_bytes(dpi)].concat())
             }
             Write::Stages(stages, active)
-                if (1..=MAX_STAGES).contains(&stages.len())
+                if (1..=limits.stages).contains(&stages.len())
                     && *active < stages.len()
                     && stages.iter().all(good) =>
             {
@@ -147,10 +157,10 @@ impl Write {
                 };
                 (WRITES[2], vec![code])
             }
-            Write::Idle(seconds) if IDLE_RANGE.contains(seconds) => {
+            Write::Idle(seconds) if limits.fits_idle(*seconds) => {
                 (WRITES[3], seconds.to_be_bytes().to_vec())
             }
-            Write::LowThreshold(percent) if THRESHOLD_RANGE.contains(percent) => {
+            Write::LowThreshold(percent) if limits.fits_threshold(*percent) => {
                 (WRITES[4], vec![(u16::from(*percent) * 255 / 100) as u8])
             }
             Write::Button(button, function) => {
@@ -161,6 +171,11 @@ impl Write {
         };
         Ok(report(class, id, size, &arguments))
     }
+}
+
+/// Межі цієї моделі з `models/models.json`.
+fn limits() -> Option<&'static MouseLimits> {
+    catalog::of(DeviceId::DEATHADDER)?.mouse.as_ref()
 }
 
 /// X, Y та два запасні байти.
@@ -291,7 +306,7 @@ pub fn decode(request: &Report, r: &Report) -> Answer {
 }
 
 impl Arguments {
-    fn byte(&self, at: usize) -> Result<u8, ErrorCode> {
+    pub(crate) fn byte(&self, at: usize) -> Result<u8, ErrorCode> {
         self.0.get(at).copied().ok_or(ErrorCode::BadReply)
     }
 
@@ -330,7 +345,7 @@ impl Arguments {
     /// їх від 0.
     pub fn stages(&self) -> Result<(Vec<Dpi>, Option<usize>), ErrorCode> {
         let (active, count) = (self.byte(1)?, self.byte(2)? as usize);
-        if count > MAX_STAGES {
+        if limits().is_none_or(|m| count > m.stages) {
             return Err(ErrorCode::BadReply);
         }
         let stages = (0..count)

@@ -1,15 +1,17 @@
-import type { Device, DeviceId, KeyboardDetails, Snapshot } from "../api";
+import type { ChromaDetails, Device, DeviceId, KeyboardDetails, Snapshot } from "../api";
 import { ChangesOf, type Send } from "../changes";
 import { Battery, DeviceState, Value } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { EFFECTS } from "../effects";
 import { errorKey, type Key, useText } from "../i18n";
+import { isTested, modelOf } from "../models";
 import { ConnectRow, NoiseRow } from "./Buds";
 import { WriteNote } from "./Device";
 import { DpiRow, PollingRow } from "./Mouse";
 
-function lightName(d: KeyboardDetails): Key {
+function lightName(d: KeyboardDetails | ChromaDetails): Key {
   if (d.glow === "paint") return "light.own";
+  if (d.type === "chroma") return d.glow && d.effect ? `chroma.${d.effect.mode}` : "light.unknown";
   return EFFECTS.find((e) => d.glow && e.mode === d.effect?.mode)?.name ?? "light.unknown";
 }
 
@@ -31,6 +33,7 @@ function Quick({ device, snapshot }: { device: Device; snapshot: Snapshot }) {
         {d?.type === "keyboard" && (
           <Value label={t("tab.light")}>{!d.confirmed && device.connection === "dongle" ? t("keyboard.unconfirmed") : t(lightName(d))}</Value>
         )}
+        {d?.type === "chroma" && <Value label={t("tab.light")}>{t(lightName(d))}</Value>}
       </fieldset>
       {device.kind === "buds" && <ConnectRow device={device} snapshot={snapshot} />}
     </>
@@ -41,14 +44,17 @@ export function Devices({ snapshot, open, send }: { snapshot: Snapshot; open(pag
   const { t } = useText();
   const low = snapshot.settings.lowThresholds[0] ?? 0;
   return snapshot.devices.map((d) => {
-    const name = d.model ?? t(`device.${d.kind}`);
+    const name = d.model ?? modelOf(d.device)?.name ?? t(`device.${d.kind}`);
     const about = d.connection ? `${t(`device.${d.kind}`)}, ${t(`connection.${d.connection}`)}` : t(`device.${d.kind}`);
     return (
       <section key={d.device} className="group">
         <button onClick={() => open(d.device)} aria-label={t("action.openDevice", { name })}>
           <Icon name={d.kind} size={22} />
           <span>
-            <strong>{name}</strong>
+            <strong>
+              {name}
+              {!isTested(d.device) && <small className="tag">{t("untested.short")}</small>}
+            </strong>
             <small>{about}</small>
           </span>
           {(d.link !== "ready" || snapshot.writes[d.device]) && <DeviceState device={d} writes={snapshot.writes} />}

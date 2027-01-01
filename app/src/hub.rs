@@ -3,19 +3,21 @@
 use crate::live::Plan;
 use crate::system;
 use hub_core::battery::{LowBattery, LowBatteryWatch};
+use hub_core::catalog::Family;
 use hub_core::conflicts::{self, Conflict};
 use hub_core::journal::Journal;
 use hub_core::live::{Frame, LiveMode};
 use hub_core::settings::{Settings, Store, Wheel};
 use hub_core::sim::{Mode, Scenario};
-use hub_core::worker::{Device, Pace, Worker};
+use hub_core::worker::{Pace, Worker};
 use hub_core::{
     ButtonAction, Change, Connection, Details, DeviceId, DeviceKind, DeviceState, ErrorCode,
-    KeyboardDetails, Link, NoiseMode, WriteKind, originals,
+    KeyboardDetails, Link, NoiseMode, WriteKind, catalog, originals,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -32,6 +34,8 @@ const FIND_WATCH: Duration = Duration::from_secs(60);
 const FIND_CHECK: Duration = Duration::from_secs(3);
 /// Скільки чекати на вимкнення звуку перед виходом: у черзі може бути ціле читання.
 const QUIET_TIME: Duration = Duration::from_secs(30);
+/// Коли шукати нові пристрої вдруге: Windows показує не всі їхні частини одразу.
+const SECOND_LOOK: Duration = Duration::from_secs(4);
 /// Коди, яких немає серед `ErrorCode`: чому програма не почала запис.
 const CONSENT: &str = "consent";
 const OTHER_BUTTON: &str = "otherButton";
@@ -174,7 +178,10 @@ pub struct Hub {
     pub mode: Mode,
     store: Store,
     inner: Mutex<Inner>,
-    workers: OnceLock<BTreeMap<DeviceId, Worker>>,
+    workers: Mutex<BTreeMap<DeviceId, Arc<Worker>>>,
+    journal: Journal,
+    /// Скільки прохань пошукати нові пристрої ще не виконано.
+    scans: AtomicU32,
     listener: OnceLock<Listener>,
 }
 
@@ -184,8 +191,7 @@ impl Hub {
         let mut settings = store.load();
         settings.tidy();
         let inner = Inner {
-            devices: DeviceId::SUPPORTED
-                .into_iter()
+            devices: catalog::always()
                 .map(|id| (id, DeviceState::new(id)))
                 .collect(),
             settings,
@@ -210,7 +216,9 @@ impl Hub {
             mode,
             store,
             inner: Mutex::new(inner),
-            workers: OnceLock::new(),
+            workers: Mutex::default(),
+            journal: Journal::default(),
+            scans: AtomicU32::new(0),
             listener: OnceLock::new(),
         }
     }
@@ -229,34 +237,120 @@ impl Hub {
     pub fn start(self: &Arc<Self>, listener: Listener) {
         let _ = self.listener.set(listener);
         self.check_conflicts();
-        let journal = Journal::default();
-        let seen = self.settings().seen;
-        let workers = DeviceId::SUPPORTED.into_iter().map(|id| {
-            let (journal, sim) = (journal.clone(), self.mode.sim(id.kind));
-            let device: Box<dyn Device> = match id.kind {
-                DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
-                DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
-                DeviceKind::Keyboard => {
-                    let folder = Some(self.store.folder());
-                    let known = seen.contains(&id);
-                    let hub = Arc::downgrade(self);
-                    let told = move |percent| {
-                        if let Some(hub) = hub.upgrade() {
-                            hub.progressed(id, percent);
-                        }
-                    };
-                    Box::new(dev_aula::keyboard(journal, known, folder, sim).on_progress(told))
+        // Ті, що видно завжди, не чекають на пошук решти.
+        self.show(&catalog::always().collect::<Vec<_>>());
+        self.scan();
+    }
+
+    fn workers(&self) -> MutexGuard<'_, BTreeMap<DeviceId, Arc<Worker>>> {
+        self.workers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn worker(&self, id: DeviceId) -> Option<Arc<Worker>> {
+        self.workers().get(&id).cloned()
+    }
+
+    /// Шукає пристрої, яких не видно завжди. Справжні - в окремому потоці: приймач може мовчати.
+    fn scan(self: &Arc<Self>) {
+        if self.mode.is_sim() {
+            return self.show(&self.look());
+        }
+        if self.scans.fetch_add(1, Ordering::SeqCst) > 0 {
+            return;
+        }
+        let hub = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                let Some(now) = hub.upgrade() else { return };
+                let asked = now.scans.load(Ordering::SeqCst);
+                now.show(&now.look());
+                drop(now);
+                std::thread::sleep(SECOND_LOOK);
+                let Some(now) = hub.upgrade() else { return };
+                now.show(&now.look());
+                // Поки шукали, могли попросити ще раз.
+                let scans = &now.scans;
+                let done = scans.compare_exchange(asked, 0, Ordering::SeqCst, Ordering::SeqCst);
+                if done.is_ok() {
+                    return;
                 }
-            };
-            let hub = Arc::downgrade(self);
-            let report = move |state| {
-                if let Some(hub) = hub.upgrade() {
-                    hub.received(state);
-                }
-            };
-            (id, Worker::spawn(device, Pace::default(), report))
+            }
         });
-        let _ = self.workers.set(workers.collect());
+    }
+
+    fn look(&self) -> Vec<DeviceId> {
+        let now: Vec<_> = self.workers().keys().copied().collect();
+        hub_devices::find(&self.mode, &now, &self.journal)
+    }
+
+    /// Додає знайдені пристрої та прибирає зниклі. Ті, що видно завжди, лишаються.
+    fn show(self: &Arc<Self>, found: &[DeviceId]) {
+        // Замок потоків тримаємо весь час, щоб два пошуки не завели один пристрій двічі.
+        let mut workers = self.workers();
+        let mut changed = false;
+        let gone: Vec<DeviceId> = {
+            let mut inner = self.inner();
+            let busy = |id: &DeviceId| inner.waiting.get(id).is_some_and(|n| *n > 0);
+            let gone: Vec<_> = workers
+                .keys()
+                .filter(|id| !found.contains(id) && !busy(id))
+                .filter(|id| !catalog::always().any(|a| a == **id))
+                .copied()
+                .collect();
+            for id in &gone {
+                inner.devices.remove(id);
+                inner.writes.remove(id);
+                inner.waiting.remove(id);
+            }
+            gone
+        };
+        for id in gone {
+            workers.remove(&id);
+            changed = true;
+        }
+        for id in found {
+            if workers.contains_key(id) {
+                continue;
+            }
+            let Some(worker) = self.spawn(*id) else {
+                continue;
+            };
+            workers.insert(*id, Arc::new(worker));
+            changed = true;
+        }
+        drop(workers);
+        if changed {
+            let _ = self.change(|_| {});
+            self.emit(Event::Changed);
+        }
+    }
+
+    fn spawn(self: &Arc<Self>, id: DeviceId) -> Option<Worker> {
+        let hub = Arc::downgrade(self);
+        let told = move |percent| {
+            if let Some(hub) = hub.upgrade() {
+                hub.progressed(id, percent);
+            }
+        };
+        let context = hub_devices::Context {
+            journal: self.journal.clone(),
+            mode: self.mode.clone(),
+            folder: Some(self.store.folder().to_path_buf()),
+            seen: self.settings().seen.contains(&id),
+            progress: Some(Box::new(told)),
+            quiet: false,
+        };
+        let device = hub_devices::open(id, context)?;
+        // Стан має бути ще до першого звіту потоку.
+        let fresh = || DeviceState::new(id);
+        self.inner().devices.entry(id).or_insert_with(fresh);
+        let hub = Arc::downgrade(self);
+        let report = move |state| {
+            if let Some(hub) = hub.upgrade() {
+                hub.received(state);
+            }
+        };
+        Some(Worker::spawn(device, Pace::default(), report))
     }
 
     /// Чи записується зараз картинка: обривати її не варто.
@@ -295,7 +389,10 @@ impl Hub {
             let alert = low
                 .update(&state, &settings.low_thresholds)
                 .filter(|_| settings.low_battery);
-            devices.insert(id, state);
+            // Пристрій могли вже прибрати, поки його потік дочитував.
+            if let Some(known) = devices.get_mut(&id) {
+                *known = state;
+            }
             alert
         };
         if recognised && !self.settings().seen.contains(&id) {
@@ -310,12 +407,7 @@ impl Hub {
 
     pub fn snapshot(&self) -> Snapshot {
         let autostart = self.autostart();
-        let sim = self.mode.is_sim().then(|| {
-            DeviceId::SUPPORTED
-                .into_iter()
-                .filter_map(|id| Some((id, self.mode.sim(id.kind)?.get())))
-                .collect()
-        });
+        let sim = self.mode.scenarios();
         let inner = self.inner();
         Snapshot {
             devices: inner.devices.values().cloned().collect(),
@@ -342,11 +434,14 @@ impl Hub {
     }
 
     /// Перечитати всі пристрої: подія Windows, прохання власника, вихід зі сну.
-    pub fn refresh(&self) {
+    pub fn refresh(self: &Arc<Self>) {
         self.check_conflicts();
-        for worker in self.workers.get().into_iter().flat_map(BTreeMap::values) {
+        // Спершу копія: потік пристрою може саме чекати на цей замок.
+        let workers: Vec<_> = self.workers().values().cloned().collect();
+        for worker in workers {
             worker.refresh();
         }
+        self.scan();
     }
 
     /// Чи не запущено програми, що звертаються до тих самих пристроїв. Вони можуть з'явитися будь-коли.
@@ -371,6 +466,8 @@ impl Hub {
             let mut next = inner.settings.clone();
             edit(&mut next);
             next.tidy();
+            // Знайдені пристрої теж мають свій рядок у спливній панелі.
+            inner.devices.keys().for_each(|id| next.include(*id));
             if next == inner.settings {
                 return Ok(());
             }
@@ -466,6 +563,8 @@ impl Hub {
                 });
                 &read
             }
+            // Змінити там нічого не можна, тож і зберігати нічого.
+            Details::Basic => return Ok(()),
             other => other,
         };
         originals::keep(self.store.folder(), state.device, id, details).map_err(|_| ())
@@ -524,14 +623,12 @@ impl Hub {
         change: Change,
         over: Option<Connection>,
     ) -> Result<(), &'static str> {
-        change.check().map_err(ErrorCode::code)?;
-        let worker = self
-            .workers
-            .get()
-            .and_then(|w| w.get(&device))
-            .ok_or(ErrorCode::Io.code())?;
+        change.check(device).map_err(ErrorCode::code)?;
+        let worker = self.worker(device).ok_or(ErrorCode::Io.code())?;
         let seen = {
             let mut inner = self.inner();
+            let known = inner.devices.get(&device);
+            let seen = known.ok_or(ErrorCode::NotFound.code())?.details.clone();
             let waiting = inner.waiting.entry(device).or_default();
             // Друге натискання не має писати в ту саму пам'ять ще раз.
             if device.kind == DeviceKind::Keyboard && *waiting > 0 {
@@ -546,7 +643,7 @@ impl Hub {
                 inner.writes.insert(device, status);
             }
             inner.find_queued += u32::from(change == Change::Find { on: true });
-            inner.devices[&device].details.clone()
+            seen
         };
         self.emit(Event::Changed);
         let hub = Arc::downgrade(self);
@@ -571,10 +668,12 @@ impl Hub {
         self.check_conflicts();
         let (state, conflict, known) = {
             let inner = self.inner();
-            let state = inner.devices[&device].clone();
+            let state = inner.devices.get(&device).cloned();
+            let state = state.ok_or(ErrorCode::NotFound.code())?;
             let known = inner.settings.consents.get(&device);
             let known = known.is_some_and(|c| c.over(device, state.connection).contains(&write));
-            let conflict = inner.conflicts.iter().any(|c| c.kind == kind);
+            let family = catalog::of(device).map(|s| s.family);
+            let conflict = inner.conflicts.iter().any(|c| Some(c.family) == family);
             (state, conflict, known)
         };
         if conflict {
@@ -754,7 +853,7 @@ impl Hub {
             let _ = self.enqueue(buds, Change::Find { on: false }, None);
         } else if link != Link::Absent
             && elapsed < FIND_WATCH
-            && let Some(worker) = self.workers.get().and_then(|w| w.get(&buds))
+            && let Some(worker) = self.worker(buds)
         {
             worker.refresh();
         }
@@ -773,7 +872,7 @@ impl Hub {
 
     /// Перед виходом: без програми звук пошуку вже ніхто не вимкне.
     pub fn quiet(self: &Arc<Self>) {
-        let Some(worker) = self.workers.get().and_then(|w| w.get(&SOUNDING)) else {
+        let Some(worker) = self.worker(SOUNDING) else {
             return;
         };
         let start = Instant::now();
@@ -839,10 +938,9 @@ impl Hub {
     pub fn wheel_wanted(&self, fullscreen: bool) -> Result<Wheel, WheelState> {
         let inner = self.inner();
         let wheel = inner.settings.wheel;
-        let mut keyboards = inner.devices.values();
-        let present = keyboards.any(|d| {
-            d.kind == DeviceKind::Keyboard && !matches!(d.link, Link::Absent | Link::Unknown)
-        });
+        // Коліщатко є лише в S75 Pro.
+        let keyboard = inner.devices.get(&DeviceId::S75);
+        let present = keyboard.is_some_and(|d| !matches!(d.link, Link::Absent | Link::Unknown));
         if !wheel.on {
             Err(WheelState::Off)
         } else if !present {
@@ -875,7 +973,7 @@ impl Hub {
             Err(LiveState::Unchecked)
         } else if (state.link, state.connection) != (Link::Ready, Some(Connection::Cable)) {
             Err(LiveState::NoCable)
-        } else if inner.conflicts.iter().any(|c| c.kind == KEYBOARD.kind) {
+        } else if inner.conflicts.iter().any(|c| c.family == Family::Aula) {
             Err(LiveState::Taken)
         } else if matches!(&state.details, Some(Details::Keyboard(k)) if k.unsure.iter().any(|w| *w != WriteKind::KeyboardScreen))
         {
@@ -887,15 +985,14 @@ impl Hub {
 
     /// Починає спочатку: старі невдачі вже не рахуються.
     pub fn live_anew(&self) {
-        if let Some(w) = self.workers.get().and_then(|w| w.get(&DeviceId::S75)) {
+        if let Some(w) = self.worker(DeviceId::S75) {
             w.live_anew();
         }
     }
 
     /// Повертає, скільки кадрів поспіль не вийшло.
     pub fn live_frame(&self, frame: Frame) -> u32 {
-        let workers = self.workers.get();
-        let worker = workers.and_then(|w| w.get(&DeviceId::S75));
+        let worker = self.worker(DeviceId::S75);
         worker.map_or(0, |w| w.live(frame))
     }
 
@@ -912,14 +1009,15 @@ impl Hub {
     }
 
     /// Змінює сценарій імітації. Для справжніх пристроїв нічого не робить.
-    pub fn set_scenario(&self, device: DeviceId, scenario: Scenario) {
-        let Some(handle) = self.mode.sim(device.kind) else {
+    pub fn set_scenario(self: &Arc<Self>, device: DeviceId, scenario: Scenario) {
+        let Some(handle) = self.mode.sim(device) else {
             return;
         };
         handle.set(scenario);
-        if let Some(worker) = self.workers.get().and_then(|w| w.get(&device)) {
+        if let Some(worker) = self.worker(device) {
             worker.refresh();
         }
+        self.scan();
         self.emit(Event::Changed);
     }
 }
@@ -994,6 +1092,107 @@ mod tests {
         hub.set_scenario(KEYBOARD, Scenario::Absent);
         wait(&hub, "absent", |s| link(s, KEYBOARD) == Link::Absent);
         assert_eq!(hub.wheel_wanted(false), Err(WheelState::NoKeyboard));
+    }
+
+    /// Дві клавіатури водночас: у кожної свої дані, згоди, файли та стан запису.
+    #[test]
+    fn two_keyboards_work_side_by_side() {
+        const MINI: DeviceId = DeviceId::HUNTSMAN;
+        let (hub, _rx) = hub("two-keyboards", "keyboard,huntsman,k235");
+        let s = wait(&hub, "ready", |s| {
+            [DeviceId::S75, MINI, DeviceId::K235]
+                .iter()
+                .all(|id| link(s, *id) == Link::Ready)
+        });
+        assert_eq!(s.devices.len(), 5);
+        assert_eq!(s.settings.popup.len(), 5);
+        let over = Some(Connection::Cable);
+        let bright = Change::ChromaBrightness { level: 10 };
+        let light = Change::Lighting {
+            lighting: hub_core::Lighting {
+                mode: 1,
+                color: [1, 2, 3],
+                colorful: false,
+                brightness: 3,
+                speed: 3,
+                direction: 0,
+            },
+            again: false,
+        };
+        // Зміна не за адресою не доходить, а K235 не приймає жодної.
+        for (device, change) in [
+            (DeviceId::S75, &bright),
+            (MINI, &light),
+            (DeviceId::K235, &bright),
+            (DeviceId::K235, &light),
+        ] {
+            let result = hub.apply_over(device, change.clone(), true, over);
+            assert!(result.is_err(), "{device}");
+        }
+        // Згода на одну клавіатуру для другої не діє.
+        for (device, change) in [(DeviceId::S75, &light), (MINI, &bright)] {
+            let asked = hub.apply_over(device, change.clone(), false, over);
+            assert_eq!(asked, Err(CONSENT));
+        }
+        assert!(hub.snapshot().writes.is_empty());
+        // Обидві пишуть одночасно: чекати одна на одну їм не треба.
+        hub.apply_over(DeviceId::S75, light, true, over).unwrap();
+        hub.apply_over(MINI, bright.clone(), true, over).unwrap();
+        let done = |s: &Snapshot, id| {
+            s.writes
+                .get(&id)
+                .is_some_and(|w| w.state == WriteState::Applied)
+        };
+        let s = wait(&hub, "written", |s| done(s, DeviceId::S75) && done(s, MINI));
+        let consents = |id| s.settings.consents[&id].main.clone();
+        assert_eq!(consents(DeviceId::S75), [WriteKind::KeyboardLight]);
+        assert_eq!(consents(MINI), [WriteKind::ChromaBrightness]);
+        let mini = s.devices.iter().find(|d| d.device == MINI).unwrap();
+        assert!(matches!(&mini.details, Some(Details::Chroma(c)) if c.brightness == Some(10)));
+        // Ефект - окремий тип запису, тож і згода окрема.
+        let effect = Change::ChromaEffect {
+            effect: hub_core::ChromaEffect {
+                mode: hub_core::ChromaMode::Spectrum,
+                colors: vec![],
+                speed: 0,
+                direction: 0,
+            },
+            again: false,
+        };
+        let asked = hub.apply_over(MINI, effect.clone(), false, over);
+        assert_eq!(asked, Err(CONSENT));
+        hub.apply_over(MINI, effect, true, over).unwrap();
+        wait(&hub, "lit", |s| {
+            s.settings.consents[&MINI]
+                .main
+                .contains(&WriteKind::ChromaEffect)
+        });
+        for id in [DeviceId::S75, MINI] {
+            let file = hub.store.folder().join(format!("{}.json", id.file_name()));
+            assert!(file.is_file(), "{id}");
+        }
+    }
+
+    #[test]
+    fn untested_models_come_and_go_but_keep_their_settings() {
+        const MINI: DeviceId = DeviceId::HUNTSMAN;
+        let (hub, _rx) = hub("come-and-go", "mouse,huntsman");
+        wait(&hub, "ready", |s| link(s, MINI) == Link::Ready);
+        let here = |s: &Snapshot| s.devices.iter().any(|d| d.device == MINI);
+        let _ = hub.change(|s| s.popup.iter_mut().for_each(|d| d.shown = false));
+        hub.set_scenario(MINI, Scenario::Absent);
+        let s = wait(&hub, "gone", |s| !here(s));
+        // Три пристрої власника лишаються, навіть від'єднані.
+        assert_eq!((s.devices.len(), s.settings.popup.len()), (3, 4));
+        let change = Change::ChromaGame { on: true };
+        let result = hub.apply_over(MINI, change, true, Some(Connection::Cable));
+        assert_eq!(result, Err(ErrorCode::NotFound.code()));
+        hub.set_scenario(MINI, Scenario::Ready);
+        let s = wait(&hub, "back", |s| here(s) && link(s, MINI) == Link::Ready);
+        assert!(s.settings.popup.iter().all(|d| !d.shown));
+        // Повернення типової панелі знову показує й знайдену клавіатуру.
+        let _ = hub.change(|s| s.popup.clear());
+        assert_eq!(hub.settings().popup.len(), 4);
     }
 
     #[test]

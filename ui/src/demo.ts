@@ -16,17 +16,21 @@ const GESTURES = (["left", "right"] as const).flatMap((side): Gesture[] => [
   { side, tap: "longHold", action: "none", rows: [[1, 0]], options: ["none", "volumeUp", "volumeDown", "switchDevice"] },
 ]);
 
-export const IDS = { mouse: "mouse/1532:009C", buds: "buds/063810", keyboard: "keyboard/0C45:800A" } as const satisfies Record<Kind, DeviceId>;
+/** Назви ті самі, що й у `HUB_SIM`. */
+type Name = Kind | "huntsman" | "k235";
+export const IDS = { mouse: "mouse/1532:009C", buds: "buds/063810", keyboard: "keyboard/0C45:800A", huntsman: "keyboard/1532:0257", k235: "keyboard/K235" } as const satisfies Record<Name, DeviceId>;
 const KINDS: Kind[] = ["mouse", "buds", "keyboard"];
-/** Сценарій кожного пристрою. */
-export const scenarios = (of: Partial<Record<Kind, Scenario>> = {}) =>
-  Object.fromEntries(KINDS.map((k) => [IDS[k], of[k] ?? "ready"])) as Record<DeviceId, Scenario>;
+const NAMES = Object.keys(IDS) as Name[];
+const nameOf = (id: DeviceId) => NAMES.find((n) => IDS[n] === id)!;
+/** Сценарій кожного пристрою. Непідтверджених моделей немає, доки їх не назвали. */
+export const scenarios = (of: Partial<Record<Name, Scenario>> = {}) =>
+  Object.fromEntries(NAMES.flatMap((n) => (of[n] || (KINDS as Name[]).includes(n) ? [[IDS[n], of[n] ?? "ready"]] : []))) as Record<DeviceId, Scenario>;
 
 const POPUP: PopupDevice[] = KINDS.map((kind) => ({ device: IDS[kind], shown: true, data: ["battery"], buttons: [] }));
 
 const now = () => Math.floor(Date.now() / 1000);
 
-const READY: Record<Kind, Omit<Device, "device" | "kind" | "link" | "error" | "readAt">> = {
+const READY: Record<Name, Omit<Device, "device" | "kind" | "link" | "error" | "readAt">> = {
   mouse: {
     connection: "dongle",
     model: "DeathAdder V2 X HyperSpeed",
@@ -89,10 +93,28 @@ const READY: Record<Kind, Omit<Device, "device" | "kind" | "link" | "error" | "r
       unsure: [],
     },
   },
+  huntsman: {
+    connection: "cable",
+    model: "Razer Huntsman Mini",
+    id: "1532:0257",
+    firmware: "2.1",
+    battery: [],
+    details: { type: "chroma", brightness: 178, gameMode: false, effect: null, paint: null, glow: null },
+  },
+  k235: {
+    connection: "dongle",
+    model: "Wireless Keyboard K235",
+    // Справжнього ID джерела не називають.
+    id: "046D:FFFF",
+    firmware: "12.34.B0056",
+    battery: [{ part: "single", percent: 70, charging: null }],
+    details: { type: "basic" },
+  },
 };
 
-export function device(kind: Kind, scenario: Scenario): Device {
-  const ready: Device = { ...READY[kind], device: IDS[kind], kind, link: "ready", error: null, readAt: now() };
+export function device(name: Name, scenario: Scenario): Device {
+  const kind = kindOf(IDS[name]);
+  const ready: Device = { ...READY[name], device: IDS[name], kind, link: "ready", error: null, readAt: now() };
   switch (scenario) {
     case "ready":
     case "refusing":
@@ -100,7 +122,7 @@ export function device(kind: Kind, scenario: Scenario): Device {
     case "bluetooth":
       return kind === "buds" ? ready : { ...ready, connection: "bluetooth", battery: [{ part: "single", percent: 64, charging: null }] };
     case "low":
-      if (kind === "keyboard") return { ...ready, connection: "dongle", battery: [{ part: "single", percent: 9, charging: null }] };
+      if (name === "keyboard") return { ...ready, connection: "dongle", battery: [{ part: "single", percent: 9, charging: null }] };
       return { ...ready, battery: ready.battery.map((c) => ({ ...c, percent: 9 })) };
     case "asleep":
       return { ...ready, link: "asleep", error: "asleep", readAt: now() - 3600 };
@@ -172,6 +194,18 @@ function changed(details: Details, change: Change): Details {
         return { ...details, [change.layer === "fn" ? "fnLayer" : "base"]: change.binds };
     }
   }
+  if (details.type === "chroma") {
+    switch (change.type) {
+      case "chromaBrightness":
+        return { ...details, brightness: change.level };
+      case "chromaGame":
+        return { ...details, gameMode: change.on };
+      case "chromaEffect":
+        return { ...details, effect: change.effect, glow: "effect" };
+      case "chromaPaint":
+        return { ...details, paint: change.colors, glow: "paint" };
+    }
+  }
   return details;
 }
 
@@ -195,10 +229,10 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       live: { mode: "off", scheme: "rainbow", animation: "wave", color: [0, 160, 255], brightness: 5, speed: 3, sensitivity: 3, darkLocked: false, darkDisplay: false },
       helpers: { pauseFullscreen: true, list: [] },
       wheel: { on: false, turn: "volume", press: "screenshot", altTurn: "tracks", ctrlTurn: "arrows", shiftTurn: "scroll", ctrlAltTurn: "desktops", pauseFullscreen: true },
-      popup: POPUP,
+      popup: NAMES.filter((n) => sim[IDS[n]]).map((n) => POPUP.find((p) => p.device === IDS[n]) ?? { device: IDS[n], shown: true, data: [n === "k235" ? "battery" : "connection"], buttons: [] }),
     },
     autostart: false,
-    version: "0.1.1",
+    version: "0.2.0",
     portable: false,
     conflicts: [],
     writes: {},
@@ -213,7 +247,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     ...start,
     sim,
   };
-  const memory: Record<Kind, Details | null> = { mouse: READY.mouse.details, buds: READY.buds.details, keyboard: READY.keyboard.details };
+  const memory = Object.fromEntries(NAMES.map((n) => [n, READY[n].details])) as Record<Name, Details | null>;
   const calls = new Set<() => void>();
   const change = async (patch: Partial<Snapshot>) => {
     state = { ...state, ...patch };
@@ -221,11 +255,11 @@ export function demo(start: Partial<Snapshot> = {}): Api {
   };
   return {
     snapshot: async () => {
-      const now = (k: Kind) => {
+      const now = (k: Name) => {
         const d = device(k, state.sim![IDS[k]]!);
         return { ...d, details: d.details && memory[k] };
       };
-      return { ...state, devices: KINDS.map(now) };
+      return { ...state, devices: NAMES.filter((n) => (KINDS as Name[]).includes(n) || (state.sim![IDS[n]] ?? "absent") !== "absent").map(now) };
     },
     refresh: () => change({}),
     changeSettings: (patch) => change({ settings: { ...state.settings, ...patch, ...(patch.popup?.length === 0 && { popup: POPUP }) } }),
@@ -235,6 +269,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
     pickProgram: async () => "C:\\Example\\app.exe",
     setAutostart: (autostart) => change({ autostart }),
     apply: async (id, asked, confirmed, connection) => {
+      const name = nameOf(id);
       const kind = kindOf(id);
       if (asked.type === "connect" || asked.type === "disconnect") {
         return change({ sim: { ...state.sim!, [id]: asked.type === "connect" ? "ready" : "absent" } });
@@ -244,13 +279,13 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       const all = state.settings.consents[id] ?? { main: [], dongle: [] };
       const consents = all[list];
       const ask = asked.type === "find" ? asked.on : write && !consents.includes(write);
-      if (write && device(kind, state.sim![id]!).connection !== connection) throw "moved";
+      if (write && device(name, state.sim![id]!).connection !== connection) throw "moved";
       if (ask && !confirmed) throw "consent";
       if (state.sim![id] === "refusing") {
         return change({ writes: { ...state.writes, [id]: { state: "failed", error: { mouse: "notSupported", buds: "notWorn", keyboard: "refused" }[kind] } } });
       }
       if (asked.type === "find") state = { ...state, ringing: asked.on };
-      memory[kind] = changed(memory[kind]!, asked);
+      memory[name] = changed(memory[name]!, asked);
       const known = write && !consents.includes(write) ? [...consents, write] : consents;
       await change({
         settings: { ...state.settings, consents: { ...state.settings.consents, [id]: { ...all, [list]: known } } },

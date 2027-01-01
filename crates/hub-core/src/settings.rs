@@ -4,7 +4,7 @@ use crate::live::Live;
 use crate::macros::{MAX_REPEAT, Macro, MacroStep};
 use crate::sim::Mode;
 use crate::themes::{self, Theme};
-use crate::{Connection, DeviceId, DeviceKind, WriteKind};
+use crate::{Connection, DeviceId, DeviceKind, WriteKind, catalog};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -226,45 +226,41 @@ pub struct PopupDevice {
 }
 
 impl PopupDevice {
-    /// Лише заряд.
+    /// Лише заряд, а без батареї - з'єднання.
     fn new(device: DeviceId) -> Self {
+        let first = [PopupData::Battery, PopupData::Connection];
+        let (data, _) = PopupDevice::choices(device);
         Self {
             device,
             shown: true,
-            data: vec![PopupData::Battery],
+            data: first
+                .into_iter()
+                .find(|d| data.contains(d))
+                .into_iter()
+                .collect(),
             buttons: vec![],
         }
     }
 
     /// Дані й кнопки, які має цей пристрій, у тому порядку, у якому їх видно. Клавіатура кнопок не
     /// має: кожен запис у неї зношує пам'ять, тому його роблять лише у вікні.
-    pub fn choices(kind: DeviceKind) -> (&'static [PopupData], &'static [PopupButtons]) {
-        use PopupData::*;
-        match kind {
-            DeviceKind::Mouse => (
-                &[Battery, Dpi, Polling, Connection],
-                &[PopupButtons::Dpi, PopupButtons::Polling],
-            ),
-            DeviceKind::Buds => (
-                &[Battery, Noise, Equalizer, Connection],
-                &[PopupButtons::Noise, PopupButtons::Connect],
-            ),
-            DeviceKind::Keyboard => (&[Battery, Lighting, Connection], &[]),
-        }
+    pub fn choices(device: DeviceId) -> (&'static [PopupData], &'static [PopupButtons]) {
+        catalog::of(device).map_or((&[], &[]), |s| (&s.data, &s.buttons))
     }
 
-    /// Кожен пристрій рівно один раз, без чужих даних і повторів.
+    /// Кожен пристрій не більше ніж один раз, без чужих даних і повторів. Ті, що видно завжди, у
+    /// списку завжди. Решту дописує `include`, коли її знайдено, і далі налаштування лишаються.
     fn tidy(list: &mut Vec<PopupDevice>) {
         let mut seen = vec![];
-        list.retain(|d| DeviceId::SUPPORTED.contains(&d.device));
+        list.retain(|d| catalog::of(d.device).is_some());
         list.retain(|d| !seen.contains(&d.device) && (seen.push(d.device), true).1);
-        for device in DeviceId::SUPPORTED {
+        for device in catalog::always() {
             if !seen.contains(&device) {
                 list.push(PopupDevice::new(device));
             }
         }
         for d in list {
-            let (data, buttons) = PopupDevice::choices(d.device.kind);
+            let (data, buttons) = PopupDevice::choices(d.device);
             d.data = pick(data, &d.data);
             d.buttons = pick(buttons, &d.buttons);
         }
@@ -361,12 +357,19 @@ impl Default for Settings {
             helpers: Helpers::default(),
             wheel: Wheel::default(),
             live: Live::default(),
-            popup: DeviceId::SUPPORTED.map(PopupDevice::new).to_vec(),
+            popup: catalog::always().map(PopupDevice::new).collect(),
         }
     }
 }
 
 impl Settings {
+    /// Знайдений пристрій отримує свій рядок у спливній панелі.
+    pub fn include(&mut self, device: DeviceId) {
+        if catalog::of(device).is_some() && !self.popup.iter().any(|d| d.device == device) {
+            self.popup.push(PopupDevice::new(device));
+        }
+    }
+
     /// Прибирає з налаштувань те, чого програма не вміє показати чи виконати.
     pub fn tidy(&mut self) {
         self.low_thresholds.retain(|t| (1..=90).contains(t));
@@ -511,8 +514,8 @@ fn read(path: &Path) -> Read {
     }
 }
 
-/// Схема 1 знала лише родини, і в кожній був рівно один пристрій. Усе, що їм належало, переходить до
-/// цих самих трьох пристроїв.
+/// Схема 1 знала лише види, і кожного був рівно один пристрій. Усе, що їм належало, переходить до
+/// цих самих трьох пристроїв, а не до моделей, доданих пізніше.
 fn upgrade(value: &mut Value) {
     let Some(all) = value.as_object_mut() else {
         return;
@@ -524,8 +527,7 @@ fn upgrade(value: &mut Value) {
         };
         for write in list {
             // Назва типу запису починається з родини: `mousePolling`.
-            let owner = DeviceId::SUPPORTED
-                .into_iter()
+            let owner = catalog::always()
                 .find(|d| write.as_str().is_some_and(|w| w.starts_with(d.kind.id())));
             if let Some(owner) = owner {
                 let known = consents.entry(owner).or_insert_with(|| json!({}));
@@ -547,9 +549,7 @@ fn upgrade(value: &mut Value) {
         .flatten()
     {
         let kind = d["kind"].as_str().and_then(DeviceKind::from_id);
-        let owner = DeviceId::SUPPORTED
-            .into_iter()
-            .find(|id| Some(id.kind) == kind);
+        let owner = catalog::always().find(|id| Some(id.kind) == kind);
         if let (Some(owner), Some(d)) = (owner, d.as_object_mut()) {
             d.remove("kind");
             d.insert("device".into(), json!(owner));
@@ -682,6 +682,48 @@ mod tests {
         fs::write(s.folder.join(FILE), r#"{"schema":9,"theme":"neon"}"#).unwrap();
         assert_eq!(s.load(), Settings::default());
         assert!(s.folder.join("settings.v9.json").exists());
+    }
+
+    /// Файл версії 0.1.1: три пристрої, згоди й порядок панелі. Нові моделі нічого з цього не чіпають.
+    #[test]
+    fn a_file_of_the_previous_version_keeps_everything() {
+        let old = r#"{
+            "schema": 2, "theme": "dark", "language": "en", "sideWidth": 222,
+            "seen": ["keyboard/0C45:800A"],
+            "consents": {
+                "keyboard/0C45:800A": {"main": ["keyboardFn"], "dongle": ["keyboardLight"]},
+                "mouse/1532:009C": {"main": ["mousePolling"], "dongle": []}
+            },
+            "popup": [
+                {"device": "keyboard/0C45:800A", "shown": false, "data": ["lighting"], "buttons": []},
+                {"device": "buds/063810", "shown": true, "data": ["noise"], "buttons": ["connect"]},
+                {"device": "mouse/1532:009C", "shown": true, "data": [], "buttons": ["dpi"]}
+            ]
+        }"#;
+        let s = store("previous");
+        fs::create_dir_all(&s.folder).unwrap();
+        fs::write(s.folder.join(FILE), old).unwrap();
+        let before = s.load();
+        let mut now = before.clone();
+        now.tidy();
+        assert_eq!(now, before);
+        assert_eq!(
+            (now.popup.len(), &*now.theme, now.side_width),
+            (3, "dark", 222)
+        );
+        assert_eq!(now.seen, [DeviceId::S75]);
+        let keyboard = &now.consents[&DeviceId::S75];
+        assert_eq!(keyboard.main, [WriteKind::KeyboardFn]);
+        assert_eq!(keyboard.dongle, [WriteKind::KeyboardLight]);
+        // Знайдена клавіатура стає в кінець і згод не успадковує.
+        now.include(DeviceId::HUNTSMAN);
+        now.include(DeviceId::HUNTSMAN);
+        now.tidy();
+        assert_eq!(now.popup[..3], before.popup[..]);
+        assert_eq!(now.popup[3], PopupDevice::new(DeviceId::HUNTSMAN));
+        assert_eq!((now.popup.len(), now.consents.len()), (4, 2));
+        s.save(&now).unwrap();
+        assert_eq!(s.load(), now);
     }
 
     /// Файл такої самої форми, як писала програма до схеми 2. Значення вигадані.

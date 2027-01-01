@@ -3,6 +3,7 @@ import type { Cell, Device, Link, Snapshot, WriteKind } from "../api";
 import { useChanges } from "../changes";
 import { css, fromCss, type Rgb } from "../effects";
 import { type Key, useText } from "../i18n";
+import { modelOf } from "../models";
 import { Icon, type IconName } from "./Icon";
 
 interface RowProps {
@@ -195,6 +196,9 @@ export function Battery({ device, low }: { device: Device; low: number }) {
       </span>
     );
   }
+  const model = modelOf(device.device);
+  if (model && !model.battery) return null;
+  if (device.details?.type === "basic") return <span className="muted">{t("device.noBattery")}</span>;
   if (device.kind === "keyboard" && device.connection) {
     return <span className="muted">{t(device.connection === "cable" ? "battery.cable" : device.connection === "dongle" ? "battery.dongle" : "battery.none")}</span>;
   }

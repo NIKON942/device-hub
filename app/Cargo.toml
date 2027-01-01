@@ -15,6 +15,7 @@ dev-oppo = { path = "../crates/dev-oppo" }
 dev-razer = { path = "../crates/dev-razer" }
 hub-actions = { path = "../crates/hub-actions" }
 hub-core = { path = "../crates/hub-core" }
+hub-devices = { path = "../crates/hub-devices" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }

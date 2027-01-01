@@ -1,25 +1,29 @@
 //! Діагностика: `hub-cli status` і `hub-cli probe`. Лише читання.
 
-use hub_core::i18n::{t, tf};
+use hub_core::i18n::{device_name, t, tf};
 use hub_core::journal::{Access, Journal};
 use hub_core::settings::{Lang, Store, data_dir};
 use hub_core::sim::Mode;
-use hub_core::worker::{Device, read};
-use hub_core::{Cell, Details, DeviceId, DeviceKind, DeviceState, Link, Part, conflicts, unix_now};
+use hub_core::worker::read;
+use hub_core::{
+    Cell, Details, DeviceId, DeviceState, ErrorCode, Link, Part, catalog, conflicts, unix_now,
+};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
     // `--only mouse,keyboard`: до решти пристроїв не звертаємося зовсім.
-    let mut devices = DeviceId::SUPPORTED.to_vec();
+    let mut only = None;
     if let Some(at) = args.iter().position(|a| *a == "--only") {
         let list: Vec<&str> = args.get(at + 1).map_or(vec![], |l| l.split(',').collect());
-        devices.retain(|d| list.contains(&d.kind.id()));
+        let named = catalog::all().iter().filter(|s| list.contains(&&*s.sim));
+        let devices: Vec<DeviceId> = named.map(|s| s.device).collect();
         if list.is_empty() || devices.len() != list.len() {
             args.clear();
         } else {
             args.drain(at..at + 2);
+            only = Some(devices);
         }
     }
     let (command, lang) = match args.as_slice() {
@@ -39,45 +43,47 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let all = only.is_none();
+    dev_logi::as_second_program();
+    let journal = Journal::default();
+    let devices = only.unwrap_or_else(|| hub_devices::find(&mode, &[], &journal));
     if mode.is_sim() {
         println!("{}\n", t(lang, "app.sim"));
     } else {
-        for c in conflicts::running()
-            .iter()
-            .filter(|c| devices.iter().any(|d| d.kind == c.kind))
-        {
+        for c in conflicts::running().iter().filter(|c| {
+            devices
+                .iter()
+                .any(|d| catalog::of(*d).is_some_and(|s| s.family == c.family))
+        }) {
             println!("! {}", tf(lang, "conflict.text", &[("name", c.name)]));
         }
     }
 
-    let (journal, mode) = (Journal::default(), &mode);
+    let mode = &mode;
     // Пристрої незалежні, тому читаємо водночас: сонна миша не затримує навушники.
     let states: Vec<DeviceState> = std::thread::scope(|scope| {
         let threads: Vec<_> = devices
-            .into_iter()
-            .map(|id| {
-                let (journal, sim) = (journal.clone(), mode.sim(id.kind));
+            .iter()
+            .map(|&id| {
+                let journal = journal.clone();
                 scope.spawn(move || {
-                    let mut device: Box<dyn Device> = match id.kind {
-                        DeviceKind::Mouse => Box::new(dev_razer::mouse(journal, sim)),
-                        DeviceKind::Buds => Box::new(dev_oppo::buds(journal, sim)),
-                        DeviceKind::Keyboard => {
-                            Box::new(
-                                dev_aula::keyboard(
-                                    journal,
-                                    // Донгл питаємо, лише якщо програма вже впізнала клавіатуру.
-                                    Store::new(data_dir(mode)).load().seen.contains(&id),
-                                    // Лише щоб знати про обірваний запис.
-                                    Some(&data_dir(mode)),
-                                    sim,
-                                )
-                                // Device Hub може саме записувати, а черги команд спільної немає.
-                                .quiet(),
-                            )
-                        }
+                    let folder = data_dir(mode);
+                    let context = hub_devices::Context {
+                        journal,
+                        mode: mode.clone(),
+                        // Донгл клавіатури питаємо, лише якщо програма вже впізнала її.
+                        seen: Store::new(folder.clone()).load().seen.contains(&id),
+                        // Лише щоб знати про обірваний запис.
+                        folder: Some(folder),
+                        progress: None,
+                        // Device Hub може саме записувати, а черги команд спільної немає.
+                        quiet: true,
                     };
                     let mut state = DeviceState::new(id);
-                    state.apply(read(device.as_mut()), unix_now());
+                    let device = hub_devices::open(id, context);
+                    let result =
+                        device.map_or(Err(ErrorCode::NotSupported), |mut d| read(d.as_mut()));
+                    state.apply(result, unix_now());
                     state
                 })
             })
@@ -89,16 +95,31 @@ fn main() -> ExitCode {
     });
 
     for state in &states {
-        println!("{}", describe(state, lang));
+        println!("{}", describe(state, &devices, lang));
     }
     if command == "probe" {
+        // Незнайомі теж: за назвою та ID до них можна додати підтримку.
+        if all || devices.contains(&DeviceId::K235) {
+            println!("{}", t(lang, "cli.logitech"));
+            let found = dev_logi::keyboards(&journal, mode.sim(DeviceId::K235));
+            if found.is_empty() {
+                println!("  {}", t(lang, "link.absent"));
+            }
+            for k in found {
+                let name = Some(k.name).filter(|n| !n.is_empty());
+                let name = name.unwrap_or_else(|| t(lang, "about.unknown"));
+                println!("  {name}  {}", k.id);
+            }
+            println!();
+        }
         for e in journal.entries() {
             let sign = match e.access {
                 Access::Read => "?",
                 Access::Write => "!",
                 Access::Reply => "<",
             };
-            println!("{sign} {:8} {}", e.device.kind.id(), e.hex());
+            let name = catalog::of(e.device).map_or("", |s| &*s.sim);
+            println!("{sign} {name:8} {}", e.hex());
         }
         println!();
     }
@@ -116,7 +137,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn describe(state: &DeviceState, lang: Lang) -> String {
+fn describe(state: &DeviceState, among: &[DeviceId], lang: Lang) -> String {
     let t = |key: &str| t(lang, key);
     let link = match state.link {
         Link::Unknown => "link.unknown",
@@ -127,9 +148,12 @@ fn describe(state: &DeviceState, lang: Lang) -> String {
     };
     let mut lines = vec![format!(
         "{}: {}",
-        t(&format!("device.{}", state.kind.id())),
+        device_name(lang, state.device, among),
         t(link)
     )];
+    if catalog::of(state.device).is_some_and(|s| !s.tested) {
+        lines.push(t("untested.short"));
+    }
     if let Some(error) = state.error {
         lines.push(t(&format!("error.{}", error.code())));
     }
@@ -241,7 +265,26 @@ fn describe(state: &DeviceState, lang: Lang) -> String {
                 }),
             );
         }
-        None => {}
+        Some(Details::Chroma(c)) => {
+            let level = c.brightness.map(|b| (u32::from(b) * 100 + 127) / 255);
+            let level = level.map(|p| tf(lang, "battery.percent", &[("percent", &p.to_string())]));
+            row(
+                "light.brightness",
+                level.unwrap_or_else(|| t("about.unknown")),
+            );
+            row(
+                "chroma.game",
+                t(match c.game_mode {
+                    Some(true) => "cli.yes",
+                    Some(false) => "cli.no",
+                    None => "about.unknown",
+                }),
+            );
+        }
+        Some(Details::Basic) if state.battery.is_empty() => {
+            row("battery.title", t("battery.none"));
+        }
+        Some(Details::Basic) | None => {}
     }
     lines.join("\n  ") + "\n"
 }

@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { Family } from "./models";
 
 // Типи повторюють crates/hub-core/src/{model,change,settings}.rs та app/src/hub.rs.
 export type Kind = "mouse" | "buds" | "keyboard";
@@ -112,8 +113,13 @@ export interface Lighting {
   speed: number;
   direction: number;
 }
+/** `key` - HID usage клавіші. */
+export interface KeyColor {
+  key: number;
+  color: [number, number, number];
+}
 export interface Paint {
-  colors: { key: number; color: [number, number, number] }[];
+  colors: KeyColor[];
   brightness: number;
 }
 export type KeyClick = "left" | "right" | "middle" | "double" | "scrollUp" | "scrollDown" | "back" | "forward";
@@ -179,7 +185,27 @@ export interface KeyboardDetails {
   /** Записи, що обірвалися. */
   unsure: WriteKind[];
 }
-export type Details = MouseDetails | BudsDetails | KeyboardDetails;
+export type ChromaMode = "off" | "static" | "breathing" | "spectrum" | "wave" | "reactive" | "starlight";
+export interface ChromaEffect {
+  mode: ChromaMode;
+  colors: [number, number, number][];
+  speed: number;
+  direction: number;
+}
+/** Клавіатура Razer. Ефект і кольори - останні, що записала програма: прочитати їх не можна. */
+export interface ChromaDetails {
+  type: "chroma";
+  brightness: number | null;
+  gameMode: boolean | null;
+  effect: ChromaEffect | null;
+  paint: KeyColor[] | null;
+  glow: "effect" | "paint" | null;
+}
+/** Крім назви, прошивки й заряду, пристрій нічого не каже. */
+export interface BasicDetails {
+  type: "basic";
+}
+export type Details = MouseDetails | BudsDetails | KeyboardDetails | ChromaDetails | BasicDetails;
 
 export type Change =
   | { type: "stages"; stages: Dpi[]; active: number }
@@ -200,6 +226,10 @@ export type Change =
   | { type: "screen"; picture: Picture; again: boolean }
   | ({ type: "keyboardOptions" } & KeyboardOptions)
   | { type: "keyboardClock" | "resetKeyboard" | "liveTry" }
+  | { type: "chromaBrightness"; level: number }
+  | { type: "chromaGame"; on: boolean }
+  | { type: "chromaEffect"; effect: ChromaEffect; again: boolean }
+  | { type: "chromaPaint"; colors: KeyColor[]; again: boolean }
   | { type: "connect" | "disconnect" | "takeSound" };
 
 /** Тип команди запису. Дії Windows його не мають: пристрою вони нічого не пишуть. */
@@ -225,6 +255,10 @@ export const WRITE_KINDS = {
   resetKeyboard: "keyboardReset",
   screen: "keyboardScreen",
   liveTry: "keyboardLive",
+  chromaBrightness: "chromaBrightness",
+  chromaGame: "chromaGame",
+  chromaEffect: "chromaEffect",
+  chromaPaint: "chromaPaint",
 } as const;
 export type WriteKind = (typeof WRITE_KINDS)[keyof typeof WRITE_KINDS] | "keyboardBase" | "keyboardFn";
 
@@ -334,7 +368,7 @@ export interface Snapshot {
   devices: Device[];
   settings: Settings;
   autostart: boolean;
-  conflicts: { kind: Kind; name: string }[];
+  conflicts: { family: Family; name: string }[];
   sim: Record<DeviceId, Scenario> | null;
   /** Як закінчилася остання зміна пристрою. */
   writes: Partial<Record<DeviceId, { state: "pending" | "applied" | "failed"; error: string | null }>>;

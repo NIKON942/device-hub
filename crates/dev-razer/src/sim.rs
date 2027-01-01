@@ -1,6 +1,7 @@
 //! Імітація на рівні байтів: справжні кодування й розбір працюють так само, як із мишею.
 //! Записане зберігається, доки працює програма.
 
+use crate::chroma;
 use crate::device::{Port, Transport};
 use crate::protocol::{Query, REPORT_LEN, Report, button_code, is_known_write, is_read, reply};
 use hub_core::bluetooth::Nearby;
@@ -150,5 +151,80 @@ impl Transport for SimMouse {
             .unwrap_or_else(PoisonError::into_inner)
             .answer(request);
         Ok(reply(request, status, &data))
+    }
+}
+
+/// Huntsman Mini: пам'ятає лише те, що справжня вміє віддати.
+pub struct KeyboardPort {
+    handle: SimHandle,
+    /// Яскравість і режим гри.
+    memory: Arc<Mutex<[u8; 2]>>,
+}
+
+impl KeyboardPort {
+    pub fn new(handle: SimHandle) -> Self {
+        Self {
+            handle,
+            memory: Arc::new(Mutex::new([178, 0])),
+        }
+    }
+}
+
+impl Port for KeyboardPort {
+    fn open(&self) -> Result<Box<dyn Transport>, ErrorCode> {
+        match self.handle.get() {
+            Scenario::Absent | Scenario::Bluetooth => Err(ErrorCode::NotFound),
+            scenario => Ok(Box::new(SimKeyboard {
+                scenario,
+                memory: self.memory.clone(),
+                last: [0; REPORT_LEN],
+            })),
+        }
+    }
+}
+
+struct SimKeyboard {
+    scenario: Scenario,
+    memory: Arc<Mutex<[u8; 2]>>,
+    last: Report,
+}
+
+impl Transport for SimKeyboard {
+    fn send(&mut self, report: &Report) -> Result<(), ErrorCode> {
+        if !chroma::is_known_read(report) && !chroma::is_known_write(report) {
+            return Err(ErrorCode::NotSupported);
+        }
+        self.last = *report;
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Report, ErrorCode> {
+        let r = &self.last;
+        match self.scenario {
+            Scenario::Asleep => return Ok(reply(r, 4, &[])),
+            Scenario::Busy => {
+                let mut other = *r;
+                other[7] ^= 1;
+                return Ok(reply(&other, 2, &[]));
+            }
+            Scenario::Refusing if !is_read(r) => return Ok(reply(r, 5, &[])),
+            _ => {}
+        }
+        let mut memory = self.memory.lock().unwrap_or_else(PoisonError::into_inner);
+        let [light, game] = &mut *memory;
+        let data = match command(r) {
+            (0x00, 0x81) => vec![2, 1],
+            (0x0F, 0x84) => vec![r[8], r[9], *light],
+            (0x03, 0x80) => vec![r[8], r[9], *game],
+            (class, _) => {
+                match (class, r[7]) {
+                    (0x0F, 0x04) => *light = r[10],
+                    (0x03, 0x00) => *game = r[10],
+                    _ => {}
+                }
+                r[8..8 + usize::from(r[5])].to_vec()
+            }
+        };
+        Ok(reply(r, 2, &data))
     }
 }

@@ -1,26 +1,22 @@
 import { useEffect, useState } from "react";
-import { type DeviceId, type Kind, type PopupButtons, type PopupData, type PopupDevice, kindOf } from "../api";
+import { type DeviceId, type PopupDevice, kindOf } from "../api";
 import { Switch, Toggles } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { useText } from "../i18n";
+import { modelOf, nameOf } from "../models";
 import type { Props } from "./Settings";
-
-/** Те саме, що `PopupDevice::choices` у Rust: зайве програма відкидає. */
-const CHOICES: Record<Kind, { data: PopupData[]; buttons: PopupButtons[] }> = {
-  mouse: { data: ["battery", "dpi", "polling", "connection"], buttons: ["dpi", "polling"] },
-  buds: { data: ["battery", "noise", "equalizer", "connection"], buttons: ["noise", "connect"] },
-  keyboard: { data: ["battery", "lighting", "connection"], buttons: [] },
-};
 
 export function PopupSettings({ snapshot, api, run }: Props) {
   const { t } = useText();
-  const list = snapshot.settings.popup;
+  const all = snapshot.settings.popup;
+  // Налаштування від'єднаної моделі лишаються, але показувати їх нема чого.
+  const ids = snapshot.devices.map((d) => d.device);
+  const list = all.filter((d) => ids.includes(d.device));
   const save = (popup: PopupDevice[]) => run(api.changeSettings({ popup }));
-  const change = (id: DeviceId, patch: Partial<PopupDevice>) => save(list.map((d) => (d.device === id ? { ...d, ...patch } : d)));
+  const change = (id: DeviceId, patch: Partial<PopupDevice>) => save(all.map((d) => (d.device === id ? { ...d, ...patch } : d)));
   const move = (from: number, to: number) => {
-    const next = [...list];
-    next.splice(to, 0, ...next.splice(from, 1));
-    save(next);
+    const [a, b] = [list[from]!, list[to]!];
+    save(all.map((d) => (d === a ? b : d === b ? a : d)));
   };
   return (
     <>
@@ -28,8 +24,8 @@ export function PopupSettings({ snapshot, api, run }: Props) {
         <div>
           {list.map((d, i) => {
             const kind = kindOf(d.device);
-            const device = t(`device.${kind}`);
-            const { data, buttons } = CHOICES[kind];
+            const device = nameOf(t, d.device, ids);
+            const { data, buttons } = modelOf(d.device) ?? { data: [], buttons: [] };
             return (
               <section key={d.device} aria-label={device}>
                 <div className="popup-head">

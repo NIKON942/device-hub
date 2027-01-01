@@ -3,8 +3,12 @@
 
 pub mod battery;
 pub mod bluetooth;
+pub mod catalog;
 pub mod change;
+pub mod chroma;
 pub mod conflicts;
+#[cfg(windows)]
+pub mod hid;
 pub mod i18n;
 pub mod id;
 pub mod journal;
@@ -19,6 +23,7 @@ pub mod themes;
 pub mod worker;
 
 pub use change::{Change, WriteKind};
+pub use chroma::{ChromaDetails, ChromaEffect, ChromaMode};
 pub use id::{DeviceId, Model};
 pub use macros::{Macro, MacroStep};
 pub use model::*;

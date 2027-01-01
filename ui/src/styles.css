@@ -261,7 +261,8 @@
   .group > button > svg {
     color: var(--muted);
   }
-  .group > button > :last-child {
+  /* Заряд праворуч. Без нього останньою є назва: вона лишається зліва. */
+  .group > button > :nth-child(n + 3):last-child {
     margin-left: auto;
   }
   .group strong {
@@ -271,6 +272,7 @@
   }
   .group small {
     font-size: 12px;
+    font-weight: 400;
     color: var(--muted);
   }
   .group .row,

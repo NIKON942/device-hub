@@ -41,11 +41,8 @@ pub fn read(device: &mut dyn Device) -> Result<Reading, ErrorCode> {
 }
 
 fn write(device: &mut dyn Device, change: &Change) -> Result<Written, ErrorCode> {
-    change.check()?;
     // Зміна не за адресою до пристрою не доходить.
-    if change.family() != device.id().kind {
-        return Err(ErrorCode::Invalid);
-    }
+    change.check(device.id())?;
     alone(device, |d| d.write(change))
 }
 

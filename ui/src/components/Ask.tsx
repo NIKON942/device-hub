@@ -10,6 +10,8 @@ const first = (kind: WriteKind): Key => {
   if (kind === "keyboardClock") return "consent.first.clock";
   if (kind === "keyboardLive") return "consent.first.live";
   if (kind === "keyboardScreen") return "consent.first.screen";
+  if (kind === "chromaBrightness" || kind === "chromaGame") return "consent.first.chroma";
+  if (kind.startsWith("chroma")) return "consent.first.chromaLight";
   if (kind.startsWith("keyboard")) return "consent.first.keyboard";
   return kind.startsWith("mouse") ? "consent.first.mouse" : "consent.first.buds";
 };

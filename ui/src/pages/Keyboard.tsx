@@ -72,16 +72,16 @@ function blocked({ connection, details }: Device): Key | null {
 }
 
 /** Низ вкладки: усе вище - лише перегляд, у клавіатуру пише тільки "Застосувати". */
-export function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; known: boolean; repeat?: boolean; saved: boolean; dirty: boolean; good?: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
+export function Foot(p: { device: Device; snapshot: Snapshot; write: WriteKind; /** Що сказати, коли все записано. */ stored?: Key; known: boolean; repeat?: boolean; saved: boolean; dirty: boolean; good?: boolean; cancel?(): void; change(again: boolean): Change; children?: ReactNode }) {
   const { t } = useText();
   const { send } = useChanges();
-  const unsure = (p.device.details as KeyboardDetails).unsure.includes(p.write);
+  const unsure = p.device.details?.type === "keyboard" && p.device.details.unsure.includes(p.write);
   // Непрочитаного програма не перезаписує. Після обірваного запису втрачати вже нічого.
   const ready = (p.known || unsure) && p.device.link === "ready" && !blocked(p.device) && p.snapshot.writes[p.device.device]?.state !== "pending" && p.good !== false;
   const fresh = p.saved && !p.dirty && !unsure;
   return (
     <div className="foot">
-      <span>{t(fresh ? "keyboard.stored" : unsure && !p.dirty ? "keyboard.unsure" : "keyboard.draft")}</span>
+      <span>{t(fresh ? (p.stored ?? "keyboard.stored") : unsure && !p.dirty ? "keyboard.unsure" : "keyboard.draft")}</span>
       {p.children}
       {p.dirty && p.cancel && (
         <button className="key" onClick={p.cancel}>

@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import type { Lighting } from "../api";
 import { css, frame, ink, KEYS, type Rgb } from "../effects";
+import huntsman from "../../../layouts/razer-huntsman-mini.json";
 import { useText } from "../i18n";
 
+export interface Board {
+  keys: { code: number; name: string; x: number; y: number; w: number; h: number }[];
+  /** Корпус разом із полями. */
+  body: [number, number];
+  /** Кругле коліщатко праворуч угорі. */
+  wheel?: boolean;
+}
+const S75: Board = { keys: KEYS, body: [644, 264], wheel: true };
+export const HUNTSMAN: Board = { keys: huntsman.keys, body: [huntsman.size[0]! + 26, huntsman.size[1]! + 26] };
+
 interface Props {
+  board?: Board;
   /** Ефект, який показувати в русі. */
   effect?: Lighting;
   /** Кольори клавіш за HID usage. */
@@ -15,15 +27,15 @@ interface Props {
 const FRAME = 50;
 
 /** Без ефекту й кольорів клавіші просто сірі: що світиться насправді, клавіатура не каже. */
-export function KeyboardPicture({ effect, colors, keys }: Props) {
+export function KeyboardPicture({ board: look = S75, effect, colors, keys }: Props) {
   const { t } = useText();
   const board = useRef<SVGGElement>(null);
   /** Клавіша, на яку веде Tab. Між клавішами ходять стрілками, інакше їх довелося б пройти всі. */
   const [at, setAt] = useState<number>();
-  const open = [at, keys?.selected].find((code) => code !== undefined && code !== keys?.off) ?? KEYS.find((k) => k.code !== keys?.off)?.code;
+  const open = [at, keys?.selected].find((code) => code !== undefined && code !== keys?.off) ?? look.keys.find((k) => k.code !== keys?.off)?.code;
   useEffect(() => {
     const show = (time: number) => {
-      const now = effect ? frame(effect, time) : KEYS.map((k) => colors?.get(k.code) ?? null);
+      const now = effect ? frame(effect, time) : look.keys.map((k) => colors?.get(k.code) ?? null);
       now.forEach((color, i) => {
         const [cap, name] = board.current!.children[i]!.children as unknown as [SVGElement, SVGElement];
         cap.style.fill = color ? css(color) : "";
@@ -36,19 +48,20 @@ export function KeyboardPicture({ effect, colors, keys }: Props) {
     const start = performance.now();
     const timer = setInterval(() => !document.hidden && show((performance.now() - start) / 1000), FRAME);
     return () => clearInterval(timer);
-  }, [effect, colors]);
+  }, [look, effect, colors]);
   return (
     <svg
       className={keys ? "board pick" : "board"}
-      width="570"
-      viewBox="-14 -14 646 266"
+      // Клавіші всіх клавіатур однакового розміру.
+      width={Math.round((570 * (look.body[0] + 2)) / 646)}
+      viewBox={`-14 -14 ${look.body[0] + 2} ${look.body[1] + 2}`}
       role={keys ? "group" : "img"}
       aria-label={t("keyboard.picture")}
     >
-      <rect className="body" x="-13" y="-13" width="644" height="264" rx="12" />
-      <circle className="zone" cx="590" cy="15" r="16" />
+      <rect className="body" x="-13" y="-13" width={look.body[0]} height={look.body[1]} rx="12" />
+      {look.wheel && <circle className="zone" cx="590" cy="15" r="16" />}
       <g ref={board}>
-        {KEYS.map(({ code, name, x, y, w, h }) => {
+        {look.keys.map(({ code, name, x, y, w, h }) => {
           const press = keys && code !== keys.off ? () => keys.press(code) : undefined;
           return (
             <g

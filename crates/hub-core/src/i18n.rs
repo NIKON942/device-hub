@@ -1,6 +1,7 @@
 //! Тексти з `locales/*.json`, спільних для Rust і TypeScript.
 
 use crate::settings::Lang;
+use crate::{DeviceId, catalog};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -26,6 +27,15 @@ pub fn t(lang: Lang, key: &str) -> String {
         .unwrap_or_else(|| key.to_string())
 }
 
+/// "Клавіатура", а коли таких пристроїв серед `among` кілька - коротка назва моделі.
+pub fn device_name(lang: Lang, device: DeviceId, among: &[DeviceId]) -> String {
+    let same = among.iter().filter(|d| d.kind == device.kind).count();
+    match catalog::of(device) {
+        Some(spec) if same > 1 => spec.short.clone(),
+        _ => t(lang, &format!("device.{}", device.kind.id())),
+    }
+}
+
 /// Текст із підставленими значеннями замість `{назва}`.
 pub fn tf(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
     args.iter().fold(t(lang, key), |text, (name, value)| {
@@ -36,7 +46,7 @@ pub fn tf(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceKind, ErrorCode, NoiseMode};
+    use crate::{ChromaMode, DeviceKind, ErrorCode, NoiseMode, WriteKind};
 
     fn holes(text: &str) -> Vec<&str> {
         let mut found: Vec<&str> = text
@@ -71,6 +81,19 @@ mod tests {
         NoiseMode::ALL
             .iter()
             .for_each(|m| has(format!("noise.{}", m.id())));
+        WriteKind::ALL
+            .iter()
+            .for_each(|w| has(format!("kind.{}", w.id())));
+        ChromaMode::ALL
+            .iter()
+            .for_each(|m| has(format!("chroma.{}", m.id())));
+    }
+
+    #[test]
+    fn two_keyboards_are_told_apart_by_model() {
+        let name = |among: &[DeviceId]| device_name(Lang::Uk, DeviceId::S75, among);
+        assert_eq!(name(&[DeviceId::S75, DeviceId::ENCO]), "Клавіатура");
+        assert_eq!(name(&[DeviceId::S75, DeviceId::K235]), "S75 Pro");
     }
 
     #[test]

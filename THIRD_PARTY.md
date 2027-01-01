@@ -10,7 +10,9 @@ Device Hub має ліцензію [GPL-3.0](LICENSE) (`GPL-3.0-only`). Усі �
 |---|---|---|
 | [QuickBuds](https://github.com/spizganed/QuickBuds) | GPL-3.0-or-later | крейт `buds-core` без змін збирається в `crates/dev-oppo`<br>*the `buds-core` crate is built into `crates/dev-oppo` unmodified* |
 | [AULA Toolkit](https://github.com/livvaa/AulaToolkit) | GPL-3.0-or-later | протокол клавіатури перенесено з TypeScript у Rust: `crates/dev-aula`; розташування клавіш `layouts/aula-s75-pro.json`; перелік і можливості ефектів та назви в `ui/src/effects.ts` і `locales`; еталонні байти для тестів<br>*keyboard protocol ported from TypeScript to Rust; key layout; the list, capabilities and names of effects; reference bytes for tests* |
-| [OpenRazer](https://github.com/openrazer/openrazer) | GPL-2.0-or-later, тут за GPL-3.0 / *used under GPL-3.0* | команди миші в `crates/dev-razer`<br>*mouse commands* |
+| [OpenRazer](https://github.com/openrazer/openrazer) | GPL-2.0-or-later, тут за GPL-3.0 / *used under GPL-3.0* | команди миші та клавіатури Huntsman Mini в `crates/dev-razer`<br>*mouse and Huntsman Mini keyboard commands* |
+| [openrazer-win](https://github.com/Ar4ikov/openrazer-win) | GPL-2.0-or-later, тут за GPL-3.0 / *used under GPL-3.0* | перелік команд Huntsman Mini, вибір колекції HID у Windows і місця клавіш у матриці: `crates/dev-razer`, `layouts/razer-huntsman-mini.json`<br>*the Huntsman Mini command list, choosing the HID collection in Windows and key positions in the matrix* |
+| [Solaar](https://github.com/pwr-Solaar/Solaar) | GPL-2.0-or-later, тут за GPL-3.0 / *used under GPL-3.0* | факти про протокол HID++ та ID приймачів для `crates/dev-logi`, код свій<br>*facts about the HID++ protocol and receiver IDs, the code is our own* |
 | [freenapse](https://github.com/MatthewSaintBull/freenapse) | MIT | формат призначення кнопок миші та приклади для тестів<br>*mouse button assignment format and test examples* |
 | [open-rzr](https://github.com/aspidovss/open-rzr) | MIT | звірка команд миші<br>*cross-check of mouse commands* |
 | [Aula_S75_Pro](https://github.com/osmanyalaz/Aula_S75_Pro) | MIT | напрями ефектів, запит моделі через донгл і факти про прошивку клавіатури<br>*effect directions, the model query over the dongle and keyboard firmware facts* |
@@ -24,7 +26,9 @@ Device Hub має ліцензію [GPL-3.0](LICENSE) (`GPL-3.0-only`). Усі �
 | Джерело / Source | Ліцензія / Licence |
 |---|---|
 | [EncoDeck](https://github.com/TIANLI0/EncoDeck) | GPL-3.0-only |
-| [openrazer-win](https://github.com/Ar4ikov/openrazer-win) | GPL-2.0-or-later |
+
+У файлі `COPYRIGHT` Solaar сказано лише "version 2", а в заголовку кожного взятого файла - "version 2 of the License, or (at your option) any later version". Спираємося на заголовки.
+*Solaar's `COPYRIGHT` file says only "version 2", while the header of every file used says "version 2 of the License, or (at your option) any later version". We rely on the headers.*
 
 Спосіб розміщення блока на панелі завдань і перемикання звуку - з Enco Widget, власної програми автора Device Hub.
 *The taskbar block placement and sound switching come from Enco Widget, the Device Hub author's own program.*
@@ -39,5 +43,5 @@ Device Hub має ліцензію [GPL-3.0](LICENSE) (`GPL-3.0-only`). Усі �
 
 Повний перелік / *Full list*: `cargo metadata --format-version 1`, `npm ls --all`.
 
-Назви Razer, OPPO, HeyMelody та AULA належать їхнім власникам. Логотипів, зображень і прошивок цих компаній у репозиторії немає.
-*Razer, OPPO, HeyMelody and AULA are names of their respective owners. The repository contains none of their logos, images or firmware.*
+Назви Razer, OPPO, HeyMelody, AULA та Logitech належать їхнім власникам. Логотипів, зображень і прошивок цих компаній у репозиторії немає.
+*Razer, OPPO, HeyMelody, AULA and Logitech are names of their respective owners. The repository contains none of their logos, images or firmware.*
