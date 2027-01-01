@@ -236,7 +236,7 @@ export function demo(start: Partial<Snapshot> = {}): Api {
       popup: NAMES.filter((n) => sim[IDS[n]]).map((n) => POPUP.find((p) => p.device === IDS[n]) ?? { device: IDS[n], shown: true, data: [n === "k235" ? "battery" : "connection"], buttons: [] }),
     },
     autostart: false,
-    version: "0.3.0",
+    version: "0.4.0",
     portable: false,
     conflicts: [],
     writes: {},
