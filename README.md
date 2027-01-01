@@ -96,7 +96,7 @@ You need Windows 11 x64 and WebView2, which Windows 11 already includes. The fil
 
 The two copies keep separate settings and do not run at the same time: starting the second one opens the window of the first.
 
-To update, press "Check for updates" in the settings, then "Update": the program downloads the new version, checks its signature, waits for any write to a device to finish and opens again as the new version. This works for the installed program from the version after 0.2.1 on and has not been tried with a real release yet. You can always install the new version over the old one by hand. For the portable one, quit the program and replace everything except the `data` folder.
+To update, press "Check for updates" in the settings, then "Update": the program downloads the new version, checks its signature, waits for any write to a device to finish and opens again as the new version. This works for the installed program from version 0.3.0 on and has not been tried with a real release yet. You can always install the new version over the old one by hand. For the portable one, quit the program and replace everything except the `data` folder.
 
 To remove an installed program, use Windows settings, Installed apps. Your settings stay unless you tick deleting the application data. For the portable one, turn off starting with Windows in its settings if you turned it on, quit it from the tray menu and delete its folder.
 
