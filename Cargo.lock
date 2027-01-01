@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "dev-aula"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hidapi",
  "hub-core",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "dev-logi"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hidapi",
  "hub-core",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "dev-oppo"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "buds-core",
  "hub-core",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "dev-razer"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hidapi",
  "hub-core",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "device-hub"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -1245,7 +1245,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hub-actions"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hub-core",
  "windows",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "hub-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "dev-logi",
  "hub-core",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "hub-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "hub-devices"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "dev-aula",
  "dev-logi",
