@@ -51,7 +51,7 @@ Other models are not supported, even similar ones, such as the Huntsman Mini Ana
 - a picture or GIF on the keyboard screen: cropping, preview, size and write progress; the screen clock set from the computer (the clock works, pictures not tested on the keyboard yet)
 - a library of pictures and GIFs for the screen: each keeps its cropping, all files stay on the computer
 - shows the real key colours as they are right now, over the cable (not tested on the keyboard yet)
-- turns the side lighting on and off (not tested on the keyboard yet)
+- turns the side lighting on and off (tested over the cable)
 - live lighting: to music, five animations, keys off with the display and while locked; does not wear the memory, needs the cable and the program running (the keyboard accepts it, how it looks not checked yet)
 - blocks Alt + F4 or Win and Alt + Tab, changes the sleep time and the double-press protection (only the sleep time tested on the keyboard)
 - saves everything from the keyboard to a file and opens it as a preview, resets the keyboard to factory state after a separate confirmation (reset not tested yet)

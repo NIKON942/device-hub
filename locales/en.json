@@ -104,6 +104,7 @@
   "mouse.button.back": "Side back",
   "buds.picture": "Earbuds",
   "buds.hold": "Hold switches",
+  "buds.hold.hint": "Touch an earbud and hold: the noise mode changes to the next one marked here.",
   "buds.wear": "Pause when an earbud is taken out",
   "buds.game": "Low latency, experimental",
   "buds.sound": "Windows sound goes to the earbuds",

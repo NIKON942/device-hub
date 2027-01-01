@@ -89,6 +89,7 @@ export function BudsSound({ buds }: { buds: BudsDetails }) {
       <div>
         <NoiseRow buds={buds} first />
         {buds.holdCycle && <HoldRow cycle={buds.holdCycle} />}
+        {buds.holdCycle && <p className="hint">{t("buds.hold.hint")}</p>}
         {buds.equalizer && (
           <Row label={t("equalizer.title")} write="budsEqualizer">
             <Segments
