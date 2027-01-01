@@ -21,12 +21,18 @@ pub trait Port: Send {
     /// Чи йде звук Windows на навушники. `None`, якщо дізнатися не вдалося.
     fn has_sound(&self) -> Option<bool>;
     fn take_sound(&self) -> Result<(), ErrorCode>;
+    /// Звук від'єднано, але зв'язок Windows ще тримає.
+    fn lingers(&self) -> bool {
+        false
+    }
 }
 
 const REPLY_TIME: Duration = Duration::from_secs(2);
 /// Одразу після запису навушники ще можуть віддавати старе значення (docs/PROTOCOLS.md).
 const CONFIRM_TIME: Duration = Duration::from_secs(3);
 const CONFIRM_PAUSE: Duration = Duration::from_millis(200);
+/// Скільки після "Відключити" не відкривати канал: він повернув би зв'язок, який Windows закриває.
+const LEAVING: Duration = Duration::from_secs(60);
 
 pub struct Buds {
     port: Box<dyn Port>,
@@ -37,6 +43,8 @@ pub struct Buds {
     confirm_time: Duration,
     /// Останнє прочитане: запис змінює в ньому лише перечитане поле.
     last: Option<BudsDetails>,
+    /// Коли навушники від'єднали звідси, доки зв'язок справді не закрився.
+    left: Option<Instant>,
 }
 
 impl Buds {
@@ -48,6 +56,7 @@ impl Buds {
             reply_time: REPLY_TIME,
             confirm_time: CONFIRM_TIME,
             last: None,
+            left: None,
         }
     }
 
@@ -206,6 +215,15 @@ impl Talk<'_> {
 }
 
 impl Buds {
+    /// Для власника навушники вже від'єднані, хоч Windows ще й показує зв'язок.
+    fn is_leaving(&mut self) -> bool {
+        let leaving = self.left.is_some_and(|at| at.elapsed() < LEAVING) && self.port.lingers();
+        if !leaving {
+            self.left = None;
+        }
+        leaving
+    }
+
     /// Вимикає гучний звук. Умов якнайменше: ні моделі, ні попереднього читання. Повтори рахує той,
     /// хто просить.
     fn silence(&self) -> Result<(), ErrorCode> {
@@ -331,10 +349,18 @@ impl Device for Buds {
         DeviceId::ENCO
     }
 
+    /// Звук можуть повернути й з Windows, а події про це немає.
+    fn unsettled(&self) -> bool {
+        self.left.is_some()
+    }
+
     /// Канал тримаємо лише на час читання, щоб він не заважав HeyMelody на телефоні.
     fn read(&mut self) -> Result<Reading, ErrorCode> {
         // Старі дані не для запису.
         self.last = None;
+        if self.is_leaving() {
+            return Err(ErrorCode::NotFound);
+        }
         let mut talk = self.talk()?;
         let Inbound::Battery(found) = talk.ask(Query::Battery)? else {
             return Err(ErrorCode::BadReply);
@@ -374,11 +400,22 @@ impl Device for Buds {
             wrote,
         };
         match change {
-            Change::Connect => return self.port.connect().map(|()| again(false)),
-            Change::Disconnect => return self.port.disconnect().map(|()| again(false)),
+            Change::Connect => {
+                self.port.connect()?;
+                self.left = None;
+                return Ok(again(false));
+            }
+            Change::Disconnect => {
+                self.port.disconnect()?;
+                self.left = Some(Instant::now());
+                return Ok(again(false));
+            }
             Change::TakeSound => return self.port.take_sound().map(|()| again(false)),
             Change::Find { on: false } => return self.silence().map(|()| again(true)),
             _ => {}
+        }
+        if self.is_leaving() {
+            return Err(before(change, ErrorCode::NotFound));
         }
         if self.last.is_none() {
             self.read().map_err(|error| before(change, error))?;
@@ -645,6 +682,66 @@ mod tests {
         assert_eq!(journal.counts(), before);
         assert!(buds.read().is_ok());
         assert_eq!(buds.write(&Change::TakeSound), done);
+    }
+
+    /// Windows закриває зв'язок не одразу. До того навушники вже від'єднані, і канал не чіпаємо.
+    #[test]
+    fn disconnected_buds_stay_away_while_windows_keeps_the_link() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        struct Slow(Arc<AtomicBool>, crate::sim::SimPort);
+        impl Port for Slow {
+            fn open(&self) -> Result<Box<dyn Transport>, ErrorCode> {
+                self.1.open()
+            }
+            fn connect(&self) -> Result<(), ErrorCode> {
+                self.0.store(false, SeqCst);
+                Ok(())
+            }
+            fn disconnect(&self) -> Result<(), ErrorCode> {
+                self.0.store(true, SeqCst);
+                Ok(())
+            }
+            fn has_sound(&self) -> Option<bool> {
+                None
+            }
+            fn take_sound(&self) -> Result<(), ErrorCode> {
+                Ok(())
+            }
+            fn lingers(&self) -> bool {
+                self.0.load(SeqCst)
+            }
+        }
+        let lingers = Arc::new(AtomicBool::new(false));
+        let port = Slow(
+            lingers.clone(),
+            crate::sim::SimPort::new(SimHandle::new(Scenario::Ready)),
+        );
+        let journal = Journal::default();
+        let mut buds = Buds::new(Box::new(port), journal.clone(), Duration::ZERO);
+        buds.reply_time = Duration::from_millis(30);
+        assert!(buds.read().is_ok());
+        buds.write(&Change::Disconnect).unwrap();
+        let before = journal.counts();
+        let noise = Change::Noise {
+            mode: NoiseMode::Off,
+        };
+        assert_eq!(buds.read(), Err(ErrorCode::NotFound));
+        assert_eq!(buds.write(&noise), Err(ErrorCode::NotFound));
+        assert!(buds.unsettled());
+        assert_eq!(journal.counts(), before);
+        // Гучний звук вимикаємо навіть тоді.
+        assert!(buds.write(&Change::Find { on: false }).unwrap().wrote);
+        // Зв'язок закрився й з'явився знову: це вже нове під'єднання.
+        lingers.store(false, SeqCst);
+        assert!(buds.read().is_ok());
+        assert!(!buds.unsettled());
+        lingers.store(true, SeqCst);
+        assert!(buds.read().is_ok());
+        buds.write(&Change::Disconnect).unwrap();
+        assert_eq!(buds.read(), Err(ErrorCode::NotFound));
+        buds.write(&Change::Connect).unwrap();
+        assert!(buds.read().is_ok());
     }
 
     /// Виконує запис, але не відповідає на нього перші `lost` разів.

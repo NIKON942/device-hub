@@ -979,8 +979,8 @@ impl Shell {
             }
             WM_MOUSEMOVE => hover(hit()),
             WM_LBUTTONUP => {
-                if let Some(i) = hit() {
-                    self.run_action(panel.items[i].action);
+                if let Some(action) = hit().and_then(|i| panel.items[i].press()) {
+                    self.run_action(action);
                 }
             }
             WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
@@ -992,8 +992,8 @@ impl Shell {
                     hover(Some(current.map_or(count - 1, |i| (i + count - 1) % count)))
                 }
                 VK_RETURN | VK_SPACE => {
-                    if let Some(i) = current {
-                        self.run_action(panel.items[i].action);
+                    if let Some(action) = current.and_then(|i| panel.items.get(i)?.press()) {
+                        self.run_action(action);
                     }
                 }
                 _ => return None,

@@ -302,6 +302,8 @@ enum Look {
     Device(DeviceId),
     /// Клавіша; натиснута - вибране значення.
     Key { label: String, pressed: bool },
+    /// Клавіша, яка чекає на пристрій і не натискається.
+    Waiting(String),
 }
 
 pub struct Panel {
@@ -366,6 +368,7 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
                 top += height;
                 for keys in card_keys(state, &chosen.buttons, lang) {
                     let step = (width - 32.0 + KEY_GAP) / keys.len() as f32;
+                    let busy = is_pending(snapshot, id);
                     for (i, (label, pressed, action)) in keys.into_iter().enumerate() {
                         items.push(Item {
                             left: 16.0 + i as f32 * step,
@@ -373,7 +376,12 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
                             width: step - KEY_GAP,
                             height: KEY,
                             action,
-                            look: Look::Key { label, pressed },
+                            look: match action {
+                                Action::Connect(_) | Action::Disconnect(_) if busy => {
+                                    Look::Waiting(label)
+                                }
+                                _ => Look::Key { label, pressed },
+                            },
                         });
                     }
                     top += KEY_LINE;
@@ -391,6 +399,11 @@ pub fn panel(popup: Popup, snapshot: &Snapshot) -> Panel {
         height: top + padding,
         items,
     }
+}
+
+fn is_pending(snapshot: &Snapshot, id: DeviceId) -> bool {
+    let write = snapshot.writes.get(&id);
+    write.is_some_and(|w| w.state == WriteState::Pending)
 }
 
 type Key = (String, bool, Action);
@@ -449,6 +462,13 @@ fn card_keys(state: &DeviceState, chosen: &[PopupButtons], lang: Lang) -> Vec<Ve
     chosen.iter().flat_map(lines).collect()
 }
 
+impl Item {
+    /// Що зробить натискання. `None` - попереднє ще не завершилося.
+    pub fn press(&self) -> Option<Action> {
+        (!matches!(self.look, Look::Waiting(_))).then_some(self.action)
+    }
+}
+
 impl Panel {
     /// Який рядок під точкою вікна разом із полем тіні.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -499,8 +519,27 @@ pub fn popup(
     for (i, item) in panel.items.iter().enumerate() {
         let (left, top, hover) = (SHADOW + item.left, SHADOW + item.top, hover == Some(i));
         let (w, h) = (item.width, item.height);
-        if hover && !matches!(item.look, Look::Key { .. }) {
+        if hover && !matches!(item.look, Look::Key { .. } | Look::Waiting(_)) {
             c.rounded(left, top, w, h, RADIUS, palette.line);
+        }
+        if hover && matches!(item.look, Look::Key { .. } | Look::Waiting(_)) {
+            // Та сама обводка, що й фокус клавіатури у вікні.
+            c.rounded(
+                left - 2.0,
+                top - 2.0,
+                w + 4.0,
+                h + 5.0,
+                RADIUS + 2.0,
+                palette.accent,
+            );
+            c.rounded(
+                left - 1.0,
+                top - 1.0,
+                w + 2.0,
+                h + 3.0,
+                RADIUS + 1.0,
+                palette.panel,
+            );
         }
         match &item.look {
             Look::Line(text) => c.text(text, SHADOW + 15.0, top, h, BODY, palette.text),
@@ -509,31 +548,18 @@ pub fn popup(
                     card_row(&mut c, state, snapshot, palette, top, h);
                 }
             }
+            Look::Waiting(label) => {
+                c.rounded(left, top + 2.0, w, h, RADIUS, palette.edge);
+                c.rounded(left, top, w, h, RADIUS, palette.cap);
+                let middle = left + (w - text_width(label, BODY)) / 2.0;
+                c.text(label, middle, top, h, BODY, palette.muted);
+            }
             Look::Key { label, pressed } => {
                 let (cap, edge, text, down) = if *pressed {
                     (palette.accent, palette.accent_edge, palette.on, 1.0)
                 } else {
                     (palette.cap, palette.edge, palette.text, 0.0)
                 };
-                if hover {
-                    // Та сама обводка, що й фокус клавіатури у вікні.
-                    c.rounded(
-                        left - 2.0,
-                        top - 2.0,
-                        w + 4.0,
-                        h + 5.0,
-                        RADIUS + 2.0,
-                        palette.accent,
-                    );
-                    c.rounded(
-                        left - 1.0,
-                        top - 1.0,
-                        w + 2.0,
-                        h + 3.0,
-                        RADIUS + 1.0,
-                        palette.panel,
-                    );
-                }
                 c.rounded(left, top + 2.0, w, h, RADIUS, edge);
                 c.rounded(left, top + down, w, h, RADIUS, cap);
                 let middle = left + (w - text_width(label, BODY)) / 2.0;
@@ -1016,6 +1042,25 @@ mod tests {
                 Action::Open(Page::Device(DeviceId::S75))
             ]
         );
+    }
+
+    /// Поки навушники відключаються, друге натискання нічого не робить.
+    #[test]
+    fn the_connect_key_waits_for_the_device() {
+        let mut s = full(snapshot("buds", Lang::Uk));
+        let pressed = |s: &Snapshot| -> Vec<Action> {
+            let all = panel(Popup::Card, s).items;
+            all.iter().filter_map(Item::press).collect()
+        };
+        let off = Action::Disconnect(DeviceId::ENCO);
+        assert!(pressed(&s).contains(&off));
+        let status = crate::hub::WriteStatus {
+            state: WriteState::Pending,
+            error: None,
+        };
+        s.writes.insert(DeviceId::ENCO, status);
+        assert!(!pressed(&s).contains(&off));
+        assert!(pressed(&s).contains(&Action::Noise(DeviceId::ENCO, NoiseMode::Off)));
     }
 
     /// Малюнки для перевірки очима: `cargo test -p device-hub pictures -- --ignored`.

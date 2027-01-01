@@ -27,6 +27,11 @@ pub trait Device: Send {
     }
     /// Наступне читання має піти до самого пристрою, навіть якщо щось уже відомо.
     fn forget(&mut self) {}
+    /// Пристрій зараз змінює під'єднання: питати ще, навіть якщо подій від Windows немає.
+    /// Має колись скінчитися, інакше відсутній пристрій опитувався б без кінця.
+    fn unsettled(&self) -> bool {
+        false
+    }
     /// Кольори, якими клавіші світять цієї миті. Лише читання.
     fn glance(&mut self) -> Result<Vec<KeyColor>, ErrorCode> {
         Err(ErrorCode::NotSupported)
@@ -146,11 +151,11 @@ impl Worker {
                     report(state.clone());
                 }
                 loop {
-                    let settling = again > 0 && state.link != Link::Ready;
+                    let settling = state.link != Link::Ready && (again > 0 || device.unsettled());
                     match wait(&inbox, &mut queue, state.link, settling, pace, checked) {
                         Wake::Stop => return,
                         Wake::Event => again = AGAIN,
-                        Wake::Time => again = if settling { again - 1 } else { 0 },
+                        Wake::Time => again = again.saturating_sub(1),
                         Wake::Frame => {
                             let frame = shown
                                 .frame
@@ -339,6 +344,38 @@ mod tests {
     use crate::model::tests::reading;
 
     const LONG: Duration = Duration::from_secs(5);
+
+    /// Поки під'єднання змінюється, питаємо й після звичайних спроб, а потім лише чекаємо подій.
+    #[test]
+    fn a_device_that_is_still_leaving_is_asked_again() {
+        struct Leaving(u32, Arc<AtomicU32>);
+        impl Device for Leaving {
+            fn id(&self) -> DeviceId {
+                DeviceId::ENCO
+            }
+            fn read(&mut self) -> Result<Reading, ErrorCode> {
+                self.0 = self.0.saturating_sub(1);
+                self.1.fetch_add(1, Ordering::SeqCst);
+                Err(ErrorCode::NotFound)
+            }
+            fn unsettled(&self) -> bool {
+                self.0 > 0
+            }
+        }
+        let reads = Arc::new(AtomicU32::new(0));
+        let pace = Pace {
+            ready: LONG,
+            retry: LONG,
+            settle: Duration::from_millis(5),
+        };
+        let _worker = Worker::spawn(Box::new(Leaving(10, reads.clone())), pace, |_| {});
+        let started = Instant::now();
+        while reads.load(Ordering::SeqCst) < 10 && started.elapsed() < LONG {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(reads.load(Ordering::SeqCst), 10);
+    }
 
     /// Віддає задані відповіді по черзі, остання повторюється. `None` - паніка в коді пристрою.
     struct Script(DeviceId, Mutex<Vec<Step>>, Vec<Change>);

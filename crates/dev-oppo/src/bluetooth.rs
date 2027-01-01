@@ -101,6 +101,12 @@ impl Port for RfcommPort {
         Audio::new().ok()?.is_default(&enco(true)?).ok()
     }
 
+    fn lingers(&self) -> bool {
+        enco(true).is_some_and(|device| {
+            Audio::new().and_then(|audio| audio.is_connected(&device)) == Ok(false)
+        })
+    }
+
     fn take_sound(&self) -> Result<(), ErrorCode> {
         let device = enco(true).ok_or(ErrorCode::NotFound)?;
         let audio = Audio::new().map_err(windows_error)?;
