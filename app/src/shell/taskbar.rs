@@ -3,6 +3,7 @@
 
 use crate::system::registry_number;
 use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
@@ -168,16 +169,58 @@ pub fn find() -> Option<Taskbar> {
     })
 }
 
-/// Чи займає активне вікно весь головний екран (відео, гра): тоді блок ховається.
+/// Чи займає активне вікно весь головний екран (відео, гра).
 pub fn fullscreen_app() -> bool {
+    // SAFETY: без вказівників.
+    fills_screen(unsafe { GetForegroundWindow() })
+}
+
+/// Чи закрита панель завдань повноекранною програмою: тоді блок ховається. Вирішує порядок вікон, а
+/// не активне вікно: гра на щойно відкритому робочому столі ще неактивна, а відео після виходу з
+/// повного екрана якусь мить має старий розмір, хоча панель уже над ним.
+pub fn covered() -> bool {
+    // SAFETY: без вказівників.
+    let active = unsafe { GetForegroundWindow() };
+    let mut above = handle();
+    while let Some(window) = above {
+        // SAFETY: лише обхід порядку вікон, зникле вікно дає помилку й кінець обходу.
+        above = unsafe { GetWindow(window, GW_HWNDPREV).ok() };
+        if above.is_some_and(|w| (w == active || is_program(w)) && fills_screen(w)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Видиме вікно програми, а не прозорий шар поверх екрана, як в ігрових оверлеїв.
+fn is_program(hwnd: HWND) -> bool {
+    // SAFETY: вказівник на місцеву змінну з її справжнім розміром, решта без вказівників.
+    unsafe {
+        let style = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
+        if !IsWindowVisible(hwnd).as_bool() || is_overlay(style) {
+            return false;
+        }
+        // Вікна з інших робочих столів лишаються видимими, але приховані від показу.
+        let mut cloaked = 0u32;
+        let size = size_of::<u32>() as u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size);
+        cloaked == 0
+    }
+}
+
+fn is_overlay(style: WINDOW_EX_STYLE) -> bool {
+    let marks = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    (style & marks).0 != 0
+}
+
+fn fills_screen(hwnd: HWND) -> bool {
+    let Some(rect) = rect_of(hwnd) else {
+        return false;
+    };
     // SAFETY: буфер назви належить нам, його довжину API знає зі зрізу.
     unsafe {
-        let active = GetForegroundWindow();
-        let Some(rect) = rect_of(active) else {
-            return false;
-        };
         let mut name = [0u16; 64];
-        let size = GetClassNameW(active, &mut name).max(0) as usize;
+        let size = GetClassNameW(hwnd, &mut name).max(0) as usize;
         !SHELL.contains(&String::from_utf16_lossy(&name[..size]).as_str())
             && rect.left <= 0
             && rect.top <= 0
@@ -274,6 +317,16 @@ unsafe fn buttons_of(bar: HWND) -> windows::core::Result<Vec<(i32, i32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlays_do_not_cover_the_bar() {
+        assert!(is_overlay(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST
+        ));
+        assert!(is_overlay(WS_EX_NOACTIVATE));
+        assert!(!is_overlay(WS_EX_TOPMOST | WS_EX_APPWINDOW));
+        assert!(!is_overlay(WINDOW_EX_STYLE(0)));
+    }
 
     #[test]
     fn a_video_is_not_a_game() {

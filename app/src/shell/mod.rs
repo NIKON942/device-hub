@@ -184,6 +184,10 @@ struct Shell {
     wheel: RefCell<Option<(Wheel, Hook)>>,
     /// Жива підсвітка й план, з яким її запущено.
     live: RefCell<Option<(Plan, Runner)>>,
+    /// Чи закривала панель повноекранна програма, коли блок востаннє ставили.
+    covered: Cell<bool>,
+    /// Чи була активною гра на весь екран, коли востаннє вирішували про коліщатко.
+    gaming: Cell<bool>,
     locked: Cell<bool>,
     /// Монітор згас.
     unlit: Cell<bool>,
@@ -245,6 +249,8 @@ fn run(
             leaving: Cell::default(),
             wheel: RefCell::new(None),
             live: RefCell::new(None),
+            covered: Cell::default(),
+            gaming: Cell::default(),
             locked: Cell::new(false),
             unlit: Cell::new(false),
         };
@@ -392,9 +398,9 @@ impl Shell {
             self.scale.set(bar.scale);
         }
         let bar = bar.filter(|b| !b.is_away());
+        self.covered.set(taskbar::covered());
         let snapshot = self.hub.snapshot();
-        let Some(bar) = bar.filter(|_| snapshot.settings.block && !taskbar::fullscreen_app())
-        else {
+        let Some(bar) = bar.filter(|_| snapshot.settings.block && !self.covered.get()) else {
             // SAFETY: вікно наше.
             let _ = unsafe { ShowWindow(self.block, SW_HIDE) };
             return;
@@ -435,6 +441,20 @@ impl Shell {
             let _ = ShowWindow(self.block, SW_SHOWNOACTIVATE);
         }
         taskbar::raise_above(self.block);
+    }
+
+    /// Вікно стає повноекранним і перестає ним бути й без зміни активного вікна: відео, F11, гра на
+    /// іншому робочому столі. Тоді змінюється лише порядок вікон.
+    fn follow_cover(&self) {
+        if taskbar::fullscreen_game() != self.gaming.get() {
+            self.arm_wheel();
+        }
+        if taskbar::covered() == self.covered.get() {
+            taskbar::raise_above(self.block);
+        } else {
+            self.dock();
+            self.after(SETTLE, SETTLE_PAUSE);
+        }
     }
 
     fn refresh_tray(&self) {
@@ -585,7 +605,8 @@ impl Shell {
 
     /// Вмикає, міняє або знімає перехоплення коліщатка.
     fn arm_wheel(&self) {
-        let state = match self.hub.wheel_wanted(taskbar::fullscreen_game()) {
+        self.gaming.set(taskbar::fullscreen_game());
+        let state = match self.hub.wheel_wanted(self.gaming.get()) {
             Err(state) => {
                 self.wheel.take();
                 state
@@ -1018,9 +1039,7 @@ impl Shell {
                 }
             }
             // Порядок вікон верхнього рівня змінює сам робочий стіл.
-            EVENT_OBJECT_REORDER if hwnd == unsafe { GetDesktopWindow() } => {
-                taskbar::raise_above(self.block)
-            }
+            EVENT_OBJECT_REORDER if hwnd == unsafe { GetDesktopWindow() } => self.follow_cover(),
             EVENT_OBJECT_LOCATIONCHANGE if Some(hwnd) == taskbar::handle() => self.dock(),
             _ => {}
         }
