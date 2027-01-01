@@ -61,7 +61,7 @@ Other models are not supported, even similar ones, such as the Huntsman Mini Ana
 **Razer Huntsman Mini keyboard** (not tested on a real device)
 - firmware version, brightness, game mode
 - seven lighting modes: static, breathing, spectrum, wave, reactive, starlight, off
-- a separate colour for every key, until the keyboard is unplugged
+- a separate colour for every key, until the keyboard is unplugged; the picture shows only the US layout, without the extra European and Japanese keys
 - the keyboard does not report its lighting, so the program shows the last thing it wrote; keys cannot be reassigned in the keyboard's memory
 
 **Logitech K235 keyboard** (not tested on a real device)

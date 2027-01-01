@@ -42,6 +42,7 @@ function Light({ device, snapshot, d, draft, edit }: Tab & { draft: ChromaEffect
   return (
     <>
       <KeyboardPicture board={HUNTSMAN} colors={solid} />
+      <p className="hint">{t("chroma.ansi")}</p>
       <p className="hint">
         {t("chroma.unread")}
         <Unverified write="chromaEffect" />
@@ -117,6 +118,7 @@ function Painting({ device, snapshot, d, draft, edit }: Tab & { draft: KeyColor[
   return (
     <>
       <KeyboardPicture board={HUNTSMAN} colors={new Map(now.map((c) => [c.key, c.color]))} keys={{ label: (key) => t("paint.key", { key }), press, paint: true }} />
+      <p className="hint">{t("chroma.ansi")}</p>
       <p className="hint">
         {t("paint.hint")}
         <Unverified write="chromaPaint" />

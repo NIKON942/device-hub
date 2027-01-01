@@ -606,6 +606,7 @@
   "chroma.second": "Second color",
   "chroma.forward": "Direction 1",
   "chroma.back": "Direction 2",
+  "chroma.ansi": "The picture shows the US layout. Extra keys of the European and Japanese ones are missing here.",
   "chroma.unread": "The keyboard does not report its effect or colors. This is the last thing the app wrote: the Fn keys may have changed it since.",
   "chroma.stored": "The effect is stored in the keyboard and works without the app",
   "chroma.shown": "The colors stay until the keyboard is unplugged: they are not stored in its memory",

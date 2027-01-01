@@ -106,6 +106,7 @@ test("Huntsman Mini: ефект пише лише \"Застосувати\" і 
   const apply = vi.spyOn(api, "apply");
   await start(api);
   go("Huntsman Mini");
+  expect(screen.getByText(uk["chroma.ansi"])).toBeTruthy();
   // Заміни клавіш у пам'яті цієї клавіатури немає.
   expect(screen.getAllByRole("tab").map((x) => x.textContent)).toEqual([uk["tab.light"], uk["tab.paint"], uk["tab.options"], uk["tab.about"]]);
   fireEvent.click(screen.getByRole("button", { name: uk["chroma.starlight"] }));
