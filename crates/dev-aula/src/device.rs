@@ -280,6 +280,28 @@ impl Keyboard {
         pause: Duration,
         noted: bool,
     ) -> Result<Vec<KeyColor>, ErrorCode> {
+        let block = self.lamps_from(cable, pause, noted)?;
+        protocol::colors(&block).ok_or(ErrorCode::BadReply)
+    }
+
+    /// Відповідь про всі світлодіоди як є, разом із тими, що не під клавішами. Лише для діагностики.
+    pub fn lamps(&self) -> Result<[u8; BLOCK], ErrorCode> {
+        if self.port.is_taken() || self.is_broken() {
+            return Err(ErrorCode::Conflict);
+        }
+        let mut cable = self.port.cable()?;
+        let block = self.lamps_from(cable.as_mut(), self.pace.read, true)?;
+        // Зсунутий блок назвав би чужі номери.
+        protocol::colors(&block).ok_or(ErrorCode::BadReply)?;
+        Ok(block)
+    }
+
+    fn lamps_from(
+        &self,
+        cable: &mut dyn Cable,
+        pause: Duration,
+        noted: bool,
+    ) -> Result<[u8; BLOCK], ErrorCode> {
         let ask = |cable: &mut dyn Cable, packet: &Packet| {
             if noted {
                 return self.ask(cable, packet, Access::Read, pause);
@@ -314,7 +336,7 @@ impl Keyboard {
         // Читання завжди закриваємо, навіть невдале: так робить і драйвер AULA.
         let end = ask(cable, &protocol::command(END, 0));
         result.and(end)?;
-        protocol::colors(&block).ok_or(ErrorCode::BadReply)
+        Ok(block)
     }
 
     /// Читає збережене в пам'яті клавіатури. Лише через кабель і лише команди з `Stored`.

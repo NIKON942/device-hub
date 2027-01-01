@@ -579,6 +579,7 @@ fn stored_reads_check_the_sum_and_a_broken_write() {
     lock(&b.memory).cut_after = None;
     let sent = b.journal.counts();
     assert_eq!(b.keyboard.stored(Stored::Info), Err(ErrorCode::Conflict));
+    assert_eq!(b.keyboard.lamps(), Err(ErrorCode::Conflict));
     assert_eq!(b.journal.counts(), sent);
 }
 
@@ -1570,4 +1571,17 @@ fn a_glance_only_reads_and_never_asks_between_live_frames() {
     b.handle.set(Scenario::Low);
     b.details();
     assert_eq!(b.keyboard.glance(), Err(ErrorCode::OnlyCable));
+}
+
+#[test]
+fn lamps_are_only_read() {
+    let b = bench("lamps");
+    let block = b.keyboard.lamps().unwrap();
+    assert!(crate::protocol::colors(&block).is_some());
+    let sent: Vec<_> = b.journal.entries();
+    let asked = sent.iter().filter(|e| e.access != Access::Reply);
+    let asked: Vec<_> = asked.map(|e| e.hex()[..5].to_lowercase()).collect();
+    assert_eq!(asked, ["04 f5", "04 02"]);
+    assert_eq!((b.journal.counts().1, b.flash_writes()), (0, 0));
+    assert_eq!(fake(&[CABLE], true, true).lamps(), Err(ErrorCode::Conflict));
 }

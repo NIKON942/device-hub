@@ -785,7 +785,7 @@ pub fn fn_index() -> u8 {
 }
 
 /// HID usage клавіші та її місце в блоках. Для кольорів і призначень воно на S75 Pro однакове.
-fn layout() -> &'static [(u8, u8)] {
+pub fn layout() -> &'static [(u8, u8)] {
     #[derive(Deserialize)]
     struct File {
         keys: Vec<Key>,
