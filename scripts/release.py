@@ -44,7 +44,6 @@ def sign(setup: Path, version: str) -> None:
         "[Net.NetworkCredential]::new('', $s).Password"
     )
     password = run("powershell", "-NoProfile", "-Command", stored).strip()
-    assert password, "no password: run scripts/key.ps1"
     tauri = ROOT / "node_modules/@tauri-apps/cli/tauri.js"
     command = ["node", tauri, "signer", "sign", "-f", key, "--app-version", version]
     subprocess.run(
